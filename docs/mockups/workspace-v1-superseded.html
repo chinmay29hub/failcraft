@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-accent="violet">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Look and feel</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  /* Geist-inspired semantic scale: 100 bg, 200 hover, 300 active, 400 border, 500 hover border,
+     600 active border, 700 high-contrast bg, 900 secondary text, 1000 primary text */
+  :root, [data-theme="dark"] {
+    --bg-100:#0a0a0a; --bg-200:#000;
+    --gray-100:#1a1a1a; --gray-200:#1f1f1f; --gray-300:#292929; --gray-400:#2e2e2e;
+    --gray-500:#454545; --gray-600:#5e5e5e; --gray-700:#8f8f8f; --gray-900:#a1a1a1; --gray-1000:#ededed;
+    --red:#ff6166; --red-bg:rgba(255,97,102,.10); --green:#62c073; --green-bg:rgba(98,192,115,.10);
+    --amber:#f2a40d; --amber-bg:rgba(242,164,13,.10);
+    --shadow: 0 0 0 1px var(--gray-400);
+  }
+  [data-theme="light"] {
+    --bg-100:#fff; --bg-200:#fafafa;
+    --gray-100:#f2f2f2; --gray-200:#ebebeb; --gray-300:#e6e6e6; --gray-400:#eaeaea;
+    --gray-500:#c9c9c9; --gray-600:#a8a8a8; --gray-700:#8f8f8f; --gray-900:#666; --gray-1000:#171717;
+    --red:#da2f35; --red-bg:rgba(218,47,53,.08); --green:#2a7e3b; --green-bg:rgba(42,126,59,.08);
+    --amber:#a35200; --amber-bg:rgba(163,82,0,.08);
+  }
+  [data-accent="violet"] { --accent:#8b5cf6; --accent-fg:#fff; }
+  [data-theme="dark"][data-accent="violet"] { --accent:#a78bfa; --accent-fg:#0a0a0a; }
+  [data-accent="cyan"] { --accent:#0891b2; --accent-fg:#fff; }
+  [data-theme="dark"][data-accent="cyan"] { --accent:#22d3ee; --accent-fg:#0a0a0a; }
+  [data-accent="mono"] { --accent:var(--gray-1000); --accent-fg:var(--bg-100); }
+
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg-200); color:var(--gray-1000); font-family:Geist, system-ui, sans-serif;
+         font-size:14px; line-height:20px; -webkit-font-smoothing:antialiased; }
+  .mono { font-family:"Geist Mono", ui-monospace, monospace; }
+  .tab { font-variant-numeric:tabular-nums; }
+  .muted { color:var(--gray-900); }
+
+  /* ---------- brainstorm control strip (not part of the product) ---------- */
+  .strip { max-width:1440px; margin:0 auto; padding:20px 24px 12px; display:flex; gap:28px; align-items:flex-end; flex-wrap:wrap; }
+  .strip h1 { font-size:20px; line-height:28px; font-weight:600; letter-spacing:-.02em; }
+  .strip p { color:var(--gray-900); font-size:13px; }
+  .group { display:flex; flex-direction:column; gap:6px; }
+  .group .lbl { font-size:12px; color:var(--gray-900); }
+  .seg { display:inline-flex; box-shadow:var(--shadow); border-radius:6px; overflow:hidden; }
+  .seg button { all:unset; cursor:pointer; padding:5px 12px; font-size:13px; color:var(--gray-900); }
+  .seg button + button { border-left:1px solid var(--gray-400); }
+  .seg button.on { background:var(--gray-1000); color:var(--bg-100); }
+  .sw { width:10px; height:10px; border-radius:50%; display:inline-block; margin-right:6px; vertical-align:-1px; }
+
+  /* ---------- product frame ---------- */
+  .app { max-width:1440px; margin:0 auto 32px; background:var(--bg-100); border-radius:12px;
+         box-shadow:var(--shadow); overflow:hidden; display:grid;
+         grid-template-rows:48px 1fr 272px; height:900px; }
+  header { display:flex; align-items:center; gap:16px; padding:0 16px; border-bottom:1px solid var(--gray-400); }
+  .logo { display:flex; align-items:center; gap:8px; font-weight:600; letter-spacing:-.01em; }
+  .mark { width:18px; height:18px; border-radius:5px; background:var(--accent); position:relative; }
+  .mark::after { content:""; position:absolute; inset:5px; border-radius:2px; background:var(--bg-100); }
+  .crumb { color:var(--gray-900); font-size:13px; display:flex; gap:8px; }
+  .crumb b { color:var(--gray-1000); font-weight:500; }
+  .pill { font-size:12px; padding:2px 8px; border-radius:999px; box-shadow:var(--shadow); color:var(--gray-900); white-space:nowrap; }
+  .pill.live { color:var(--accent); box-shadow:0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
+  .dot { width:6px; height:6px; border-radius:50%; background:currentColor; display:inline-block; margin-right:6px; vertical-align:1px; }
+  .sp { flex:1; }
+  .btn { all:unset; cursor:pointer; font-size:14px; font-weight:500; height:32px; padding:0 12px; border-radius:6px;
+         display:inline-flex; align-items:center; gap:6px; box-shadow:var(--shadow); }
+  .btn:hover { background:var(--gray-100); }
+  .btn.primary { background:var(--accent); color:var(--accent-fg); box-shadow:none; }
+  .kbd { font-family:"Geist Mono", monospace; font-size:11px; padding:0 4px; border-radius:4px; box-shadow:var(--shadow); color:var(--gray-900); }
+
+  main { display:grid; grid-template-columns:220px 1fr 300px; min-height:0; }
+  aside { border-right:1px solid var(--gray-400); padding:12px; overflow:auto; }
+  aside.right { border-right:0; border-left:1px solid var(--gray-400); padding:16px; }
+  .search { height:32px; border-radius:6px; box-shadow:var(--shadow); display:flex; align-items:center; padding:0 10px;
+            color:var(--gray-900); font-size:13px; gap:8px; margin-bottom:12px; }
+  .cat { font-size:12px; color:var(--gray-900); margin:14px 4px 6px; }
+  .item { display:flex; align-items:center; gap:8px; padding:5px 6px; border-radius:6px; font-size:13px; }
+  .item:hover { background:var(--gray-100); }
+  .ico { width:18px; height:18px; border-radius:4px; box-shadow:var(--shadow); font-family:"Geist Mono"; font-size:10px;
+         display:grid; place-items:center; color:var(--gray-900); }
+
+  .canvas { position:relative; background-color:var(--bg-100);
+            background-image:radial-gradient(var(--gray-400) 1px, transparent 1px); background-size:16px 16px; }
+  .canvas svg { width:100%; height:100%; display:block; }
+  .canvas .float { position:absolute; left:16px; top:12px; display:flex; gap:8px; }
+  .canvas .zoom { position:absolute; right:12px; bottom:12px; display:flex; gap:0; box-shadow:var(--shadow); border-radius:6px; background:var(--bg-100); }
+  .canvas .zoom span { padding:4px 10px; font-size:12px; color:var(--gray-900); }
+  .canvas .zoom span + span { border-left:1px solid var(--gray-400); }
+
+  .node rect.box { fill:var(--bg-100); stroke:var(--gray-400); }
+  .node.sel rect.box { stroke:var(--accent); stroke-width:1.5; }
+  .node.hot rect.box { stroke:var(--red); }
+  .t1 { fill:var(--gray-1000); font-size:13px; font-weight:500; font-family:Geist; }
+  .t2 { fill:var(--gray-900); font-size:11px; font-family:"Geist Mono"; }
+  .tred { fill:var(--red); font-size:11px; font-family:"Geist Mono"; }
+  .tamb { fill:var(--amber); font-size:11px; font-family:"Geist Mono"; }
+  .edge { fill:none; stroke:var(--gray-500); stroke-width:1; }
+  .edge.hot { stroke:var(--red); stroke-opacity:.6; }
+  .tok { fill:var(--accent); }
+  .tok.r { fill:var(--red); }
+  .podbox { fill:var(--gray-100); stroke:var(--gray-400); }
+
+  .sec { padding:12px 0; border-bottom:1px solid var(--gray-400); }
+  .sec:last-child { border-bottom:0; }
+  .sec h4 { font-size:12px; font-weight:500; color:var(--gray-900); margin-bottom:8px; }
+  .row { display:flex; justify-content:space-between; align-items:center; font-size:13px; padding:4px 0; }
+  .select { height:32px; border-radius:6px; box-shadow:var(--shadow); display:flex; align-items:center; justify-content:space-between;
+            padding:0 10px; font-size:13px; }
+  .opts { margin-top:6px; border-radius:12px; box-shadow:var(--shadow), 0 8px 24px rgba(0,0,0,.25); padding:4px; background:var(--bg-100); }
+  .opts div { padding:6px 8px; border-radius:6px; font-size:13px; display:flex; justify-content:space-between; }
+  .opts div.cur { background:var(--gray-200); }
+  .opts small { color:var(--gray-900); font-family:"Geist Mono"; font-size:11px; }
+  .seg2 { display:flex; box-shadow:var(--shadow); border-radius:6px; overflow:hidden; font-size:12px; }
+  .seg2 span { flex:1; text-align:center; padding:5px 0; color:var(--gray-900); }
+  .seg2 span + span { border-left:1px solid var(--gray-400); }
+  .seg2 span.on { background:var(--gray-200); color:var(--gray-1000); }
+  .tog { width:28px; height:16px; border-radius:999px; background:var(--gray-400); position:relative; }
+  .tog::after { content:""; position:absolute; top:2px; left:2px; width:12px; height:12px; border-radius:50%; background:var(--gray-1000); }
+  .tog.on { background:var(--accent); }
+  .tog.on::after { left:14px; background:var(--accent-fg); }
+
+  .bottom { border-top:1px solid var(--gray-400); display:grid; grid-template-rows:44px 1fr; min-height:0; }
+  .timeline { display:flex; align-items:center; gap:12px; padding:0 16px; border-bottom:1px solid var(--gray-400); }
+  .track { flex:1; height:24px; position:relative; }
+  .track .bar { position:absolute; top:11px; left:0; right:0; height:2px; background:var(--gray-300); border-radius:2px; }
+  .track .done { position:absolute; top:11px; left:0; width:32%; height:2px; background:var(--accent); border-radius:2px; }
+  .track .head { position:absolute; top:4px; left:32%; width:2px; height:16px; background:var(--gray-1000); }
+  .track .mark2 { position:absolute; top:6px; width:6px; height:12px; border-radius:2px; background:var(--red); }
+  .track .tick { position:absolute; top:-2px; font-size:10px; color:var(--gray-900); font-family:"Geist Mono"; }
+  .panes { display:grid; grid-template-columns:1.25fr 1.1fr .9fr; min-height:0; }
+  .pane { padding:12px 16px; border-right:1px solid var(--gray-400); overflow:hidden; }
+  .pane:last-child { border-right:0; }
+  .pane h4 { font-size:12px; font-weight:500; color:var(--gray-900); margin-bottom:10px; display:flex; justify-content:space-between; }
+  .metrics { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; }
+  .m { border-radius:6px; box-shadow:var(--shadow); padding:10px; }
+  .m .k { font-size:12px; color:var(--gray-900); }
+  .m .v { font-size:20px; line-height:28px; font-weight:600; letter-spacing:-.02em; font-variant-numeric:tabular-nums; }
+  .m.bad { box-shadow:0 0 0 1px color-mix(in srgb, var(--red) 50%, transparent); background:var(--red-bg); }
+  .m.bad .v { color:var(--red); }
+  .m.warn .v { color:var(--amber); }
+  .log { font-family:"Geist Mono"; font-size:12px; line-height:22px; }
+  .log div { display:grid; grid-template-columns:78px 74px 52px 1fr; white-space:nowrap; }
+  .log .t { color:var(--gray-700); }
+  .log .bad { color:var(--red); }
+  .log .hl { background:var(--red-bg); border-radius:4px; }
+  .check { display:flex; align-items:center; gap:8px; font-size:13px; padding:5px 0; }
+  .badge { font-family:"Geist Mono"; font-size:11px; padding:1px 6px; border-radius:4px; min-width:44px; text-align:center; }
+  .badge.f { color:var(--red); background:var(--red-bg); }
+  .badge.p { color:var(--green); background:var(--green-bg); }
+  .badge.w { color:var(--amber); background:var(--amber-bg); }
+  .check .n { margin-left:auto; color:var(--gray-900); font-family:"Geist Mono"; font-size:12px; }
+  .foot { font-size:12px; color:var(--gray-900); margin-top:8px; }
+</style>
+</head>
+<body>
+
+<div class="strip">
+  <div class="group" style="flex:1; min-width:320px">
+    <h1>Look and feel: Geist-inspired, our own brand</h1>
+    <p>The main workspace, mid-run: a naive checkout during an Alibaba-2012-style rush. Switch theme and accent, then tell me in the terminal what you think.</p>
+  </div>
+  <div class="group">
+    <span class="lbl">Theme</span>
+    <div class="seg" id="theme">
+      <button class="on" data-choice="theme-dark" data-v="dark">Dark</button>
+      <button data-choice="theme-light" data-v="light">Light</button>
+    </div>
+  </div>
+  <div class="group">
+    <span class="lbl">Accent (red / green / amber stay reserved for pass, fail, warn)</span>
+    <div class="seg" id="accent">
+      <button class="on" data-choice="accent-violet" data-v="violet"><span class="sw" style="background:#a78bfa"></span>Violet</button>
+      <button data-choice="accent-cyan" data-v="cyan"><span class="sw" style="background:#22d3ee"></span>Cyan</button>
+      <button data-choice="accent-mono" data-v="mono"><span class="sw" style="background:#ededed;box-shadow:0 0 0 1px #5e5e5e"></span>Mono</button>
+    </div>
+  </div>
+</div>
+
+<div class="app">
+  <header>
+    <div class="logo"><span class="mark"></span>&lt;app&gt;</div>
+    <div class="crumb">Flash sale <span>/</span> Alibaba 2012 <span>/</span> <b>naive-checkout</b></div>
+    <span class="pill live"><span class="dot"></span>Running · exact engine</span>
+    <span class="pill mono">seed 8f3a</span>
+    <span class="pill">profile: M3 Pro (calibrated)</span>
+    <div class="sp"></div>
+    <span class="kbd">⌘K</span>
+    <button class="btn">Experiment</button>
+    <button class="btn">Compare</button>
+    <button class="btn">Share</button>
+    <button class="btn primary">❚❚ Pause</button>
+  </header>
+
+  <main>
+    <aside>
+      <div class="search">⌕ Add smart box…</div>
+      <div class="cat">Traffic</div>
+      <div class="item"><span class="ico">B</span>Buyers</div>
+      <div class="item"><span class="ico">b</span>Bots</div>
+      <div class="cat">Edge</div>
+      <div class="item"><span class="ico">C</span>CDN</div>
+      <div class="item"><span class="ico">W</span>Waiting room</div>
+      <div class="item"><span class="ico">R</span>Rate limiter</div>
+      <div class="item"><span class="ico">L</span>Load balancer</div>
+      <div class="cat">Kubernetes</div>
+      <div class="item"><span class="ico">D</span>Deployment</div>
+      <div class="item"><span class="ico">H</span>Autoscaler</div>
+      <div class="cat">Services</div>
+      <div class="item"><span class="ico">✓</span>Checkout</div>
+      <div class="item"><span class="ico">w</span>Worker</div>
+      <div class="item"><span class="ico">$</span>Payment gateway</div>
+      <div class="cat">Data</div>
+      <div class="item"><span class="ico">P</span>Postgres</div>
+      <div class="item"><span class="ico">M</span>MySQL</div>
+      <div class="item"><span class="ico">V</span>Valkey / Redis</div>
+      <div class="item"><span class="ico">K</span>Kafka</div>
+      <div class="item"><span class="ico">⇄</span>PgBouncer</div>
+    </aside>
+
+    <div class="canvas">
+      <div class="float">
+        <span class="pill">2,000 buyers · 500 stock · spike at t=0</span>
+      </div>
+      <svg viewBox="0 0 1000 520" preserveAspectRatio="xMidYMid meet">
+        <!-- edges -->
+        <path id="e1" class="edge" d="M170 260 H230"/>
+        <path id="e2" class="edge" d="M370 260 H420"/>
+        <path id="e3" class="edge" d="M590 230 H640"/>
+        <path id="e4" class="edge hot" d="M780 230 H820"/>
+        <path id="e5" class="edge" d="M505 330 V380 H640"/>
+
+        <!-- tokens -->
+        <circle r="3" class="tok"><animateMotion dur="0.9s" repeatCount="indefinite"><mpath href="#e1"/></animateMotion></circle>
+        <circle r="3" class="tok"><animateMotion dur="0.9s" begin="0.3s" repeatCount="indefinite"><mpath href="#e1"/></animateMotion></circle>
+        <circle r="3" class="tok"><animateMotion dur="0.9s" begin="0.6s" repeatCount="indefinite"><mpath href="#e1"/></animateMotion></circle>
+        <circle r="3" class="tok"><animateMotion dur="0.8s" repeatCount="indefinite"><mpath href="#e2"/></animateMotion></circle>
+        <circle r="3" class="tok"><animateMotion dur="0.8s" begin="0.4s" repeatCount="indefinite"><mpath href="#e2"/></animateMotion></circle>
+        <circle r="3" class="tok"><animateMotion dur="1.4s" repeatCount="indefinite"><mpath href="#e3"/></animateMotion></circle>
+        <circle r="3" class="tok r"><animateMotion dur="1.8s" repeatCount="indefinite"><mpath href="#e4"/></animateMotion></circle>
+        <circle r="3" class="tok r"><animateMotion dur="1.8s" begin="0.6s" repeatCount="indefinite"><mpath href="#e4"/></animateMotion></circle>
+        <circle r="3" class="tok r"><animateMotion dur="1.8s" begin="1.2s" repeatCount="indefinite"><mpath href="#e4"/></animateMotion></circle>
+        <circle r="3" class="tok"><animateMotion dur="2.2s" repeatCount="indefinite"><mpath href="#e5"/></animateMotion></circle>
+
+        <!-- Buyers -->
+        <g class="node"><rect class="box" x="20" y="222" width="150" height="76" rx="6"/>
+          <text class="t1" x="34" y="248">Buyers</text>
+          <text class="t2" x="34" y="268">2,000 · spike</text>
+          <text class="t2" x="34" y="284">bots 10% · retry: none</text></g>
+
+        <!-- Load balancer -->
+        <g class="node"><rect class="box" x="230" y="222" width="140" height="76" rx="6"/>
+          <text class="t1" x="244" y="248">Load balancer</text>
+          <text class="t2" x="244" y="268">least-conn</text>
+          <text class="t2" x="244" y="284">1,812 req/s</text></g>
+
+        <!-- Checkout deployment -->
+        <g class="node"><rect class="box" x="420" y="150" width="170" height="180" rx="12" stroke-dasharray="4 3"/>
+          <text class="t1" x="434" y="174">checkout</text>
+          <text class="t2" x="434" y="192">deployment · 3 pods</text>
+          <rect class="podbox" x="434" y="206" width="142" height="30" rx="6"/>
+          <text class="t2" x="444" y="225">pod-a  cpu 64%</text>
+          <rect class="podbox" x="434" y="242" width="142" height="30" rx="6"/>
+          <text class="tamb" x="444" y="261">pod-b  cpu 92%</text>
+          <rect class="podbox" x="434" y="278" width="142" height="30" rx="6"/>
+          <text class="t2" x="444" y="297">pod-c  cpu 71%</text></g>
+
+        <!-- PgBouncer -->
+        <g class="node"><rect class="box" x="640" y="192" width="140" height="76" rx="6"/>
+          <text class="t1" x="654" y="218">PgBouncer</text>
+          <text class="t2" x="654" y="238">pool 20 / 20</text>
+          <text class="tamb" x="654" y="254">37 waiting</text></g>
+
+        <!-- Postgres (selected, hot) -->
+        <g class="node sel"><rect class="box" x="820" y="170" width="165" height="124" rx="6"/>
+          <text class="t1" x="834" y="196">Postgres</text>
+          <text class="t2" x="834" y="214">stock store</text>
+          <text class="tred" x="834" y="236">● hot row: sku_42</text>
+          <text class="tred" x="834" y="254">lock waits 340</text>
+          <text class="t2" x="834" y="272">naive read-modify-write</text></g>
+
+        <!-- Payment -->
+        <g class="node"><rect class="box" x="640" y="344" width="160" height="76" rx="6"/>
+          <text class="t1" x="654" y="370">Payment gateway</text>
+          <text class="t2" x="654" y="390">p95 2.1s · fail 3%</text>
+          <text class="t2" x="654" y="406">hold TTL 10m</text></g>
+      </svg>
+      <div class="zoom"><span>−</span><span class="mono">100%</span><span>+</span><span>Fit</span></div>
+    </div>
+
+    <aside class="right">
+      <div class="sec" style="padding-top:0">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div><div style="font-weight:600">Postgres</div><div class="muted" style="font-size:12px">Stock store · smart box</div></div>
+          <span class="badge f">HOT</span>
+        </div>
+      </div>
+      <div class="sec">
+        <h4>Inventory strategy</h4>
+        <div class="select">Naive read-modify-write <span class="muted">⌄</span></div>
+        <div class="opts">
+          <div class="cur">Naive read-modify-write <small>oversells</small></div>
+          <div>SELECT … FOR UPDATE <small>row lock</small></div>
+          <div>Optimistic + retry <small>version col</small></div>
+          <div>Conditional UPDATE <small>atomic</small></div>
+          <div>Row per unit · SKIP LOCKED <small>Shopify '26</small></div>
+        </div>
+      </div>
+      <div class="sec">
+        <h4>Isolation level</h4>
+        <div class="seg2"><span class="on">Read committed</span><span>Repeatable</span><span>Serializable</span></div>
+      </div>
+      <div class="sec">
+        <div class="row"><span>max_connections</span><span class="mono tab">100</span></div>
+        <div class="row"><span>Read replicas</span><span class="mono tab">1 · lag 120ms</span></div>
+      </div>
+      <div class="sec">
+        <h4>Faults</h4>
+        <div class="row"><span>Slow disk</span><span class="tog"></span></div>
+        <div class="row"><span>Failover at t=5s</span><span class="tog"></span></div>
+        <div class="row"><span>Replica lag spike</span><span class="tog on"></span></div>
+      </div>
+    </aside>
+  </main>
+
+  <section class="bottom">
+    <div class="timeline">
+      <button class="btn" style="height:28px">⏮</button>
+      <button class="btn" style="height:28px">❚❚</button>
+      <span class="pill mono">0.25×</span>
+      <div class="track">
+        <div class="bar"></div><div class="done"></div>
+        <div class="mark2" style="left:24%" title="first oversell"></div>
+        <div class="mark2" style="left:27%"></div>
+        <div class="head"></div>
+      </div>
+      <span class="mono tab muted" style="font-size:12px">3.204s / 10.000s</span>
+    </div>
+    <div class="panes">
+      <div class="pane">
+        <h4><span>Metrics</span><span class="mono">t = 3.204s</span></h4>
+        <div class="metrics">
+          <div class="m"><div class="k">Orders</div><div class="v">504</div></div>
+          <div class="m"><div class="k">Stock left</div><div class="v">−4</div></div>
+          <div class="m bad"><div class="k">Oversold</div><div class="v">4</div></div>
+          <div class="m warn"><div class="k">p99 latency</div><div class="v">840ms</div></div>
+          <div class="m warn"><div class="k">Pool wait p95</div><div class="v">210ms</div></div>
+          <div class="m"><div class="k">Rejected</div><div class="v">1,233</div></div>
+        </div>
+      </div>
+      <div class="pane">
+        <h4><span>Events · why it oversold</span><span class="mono">filter: sku_42</span></h4>
+        <div class="log">
+          <div><span class="t">2.401203</span><span>req#4512</span><span>READ</span><span>stock=1</span></div>
+          <div><span class="t">2.401209</span><span>req#4513</span><span>READ</span><span>stock=1 <span class="muted">← same value</span></span></div>
+          <div><span class="t">2.406118</span><span>req#4512</span><span>WRITE</span><span>stock=0 · order#500</span></div>
+          <div class="hl"><span class="t">2.406377</span><span class="bad">req#4513</span><span class="bad">WRITE</span><span class="bad">stock=0 · order#501 ✗ OVERSOLD</span></div>
+          <div><span class="t">2.407020</span><span>req#4519</span><span>READ</span><span>stock=0</span></div>
+          <div><span class="t">2.407544</span><span>req#4519</span><span>REJECT</span><span>sold out</span></div>
+        </div>
+      </div>
+      <div class="pane">
+        <h4><span>Correctness checks</span><span class="mono">live</span></h4>
+        <div class="check"><span class="badge f">FAIL</span>Oversold<span class="n">4</span></div>
+        <div class="check"><span class="badge p">PASS</span>Duplicate orders<span class="n">0</span></div>
+        <div class="check"><span class="badge p">PASS</span>Per-user limit<span class="n">0</span></div>
+        <div class="check"><span class="badge w">WARN</span>Fairness<span class="n">71%</span></div>
+        <div class="check"><span class="badge p">PASS</span>Payment ↔ order<span class="n">0</span></div>
+        <div class="foot">Exact engine: counts are exact, not estimates.</div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+  function bind(id, attr) {
+    document.querySelectorAll('#' + id + ' button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        document.querySelectorAll('#' + id + ' button').forEach(function (x) { x.classList.remove('on'); });
+        b.classList.add('on');
+        document.documentElement.setAttribute(attr, b.dataset.v);
+      });
+    });
+  }
+  bind('theme', 'data-theme');
+  bind('accent', 'data-accent');
+</script>
+</body>
+</html>
