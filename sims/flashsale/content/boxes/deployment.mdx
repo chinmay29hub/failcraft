@@ -1,0 +1,46 @@
+---
+kind: deployment
+title: "Deployment (group)"
+category: kubernetes
+summary: "Wraps a service box as replicas with resource requests and limits, and models rolling-update capacity dips."
+real_default: "Kubernetes Deployment"
+real_alternatives: ["Argo Rollouts v1.10 (canary / blue-green)"]
+model_only: false
+available_from: "P2d"
+sources:
+  - title: "Failcraft design spec, section 7.3"
+    url: "2026-11-29-failcraft-design.md"
+  - title: "Research: compute, orchestration, resilience"
+    url: "docs/research/2026-11-29-tech-compute.md"
+  - title: "Argo Rollouts releases"
+    url: "https://github.com/argoproj/argo-rollouts/releases"
+  - title: "Zalando scalability talk (InfoQ)"
+    url: "https://www.infoq.com/presentations/scalability-zalando/"
+  - title: "GitHub availability report, August 2026"
+    url: "https://github.blog/news-insights/company-news/github-availability-report-august-2026/"
+---
+
+## What it models
+
+- A group drawn around a service box, for example checkout times 3 pods.
+- Replicas and requests/limits.
+- RollingUpdate with the default 25% maxSurge and 25% maxUnavailable: a capacity dip during rollout.
+- A new ReplicaSet that is smaller than an HPA-scaled old one.
+- `preStop` drain.
+
+## Settings
+
+Planned — arrives in P2d: replica count, CPU and memory requests and limits, rollout strategy (RollingUpdate, canary, blue-green), maxSurge and maxUnavailable, and drain time.
+
+## Failure modes
+
+- Deploying at peak shrinks headroom. Zalando: a deploy at peak started the new version with 4 instances against 6 old ones and overloaded the service. GitHub, 2026-08-06: a routine deploy briefly reduced pods and exhausted headroom, leading to sidecar CPU throttling and an OOM cascade.
+- Raising minimum replicas can overload downstream stores with connections (Zalando: 6 to 60 replicas overloaded Cassandra).
+
+## Real mode
+
+Default: a Kubernetes Deployment with RollingUpdate. Alternative: **Argo Rollouts** v1.10 for canary and blue-green (about 0.15 GB RAM, estimate). On the Docker target a group means container replicas. Kubernetes behaviours (HPA interplay, Rollouts) apply on the Kubernetes target only.
+
+## Sources
+
+See the frontmatter list.

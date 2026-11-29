@@ -1,0 +1,7 @@
+{
+  "box_id": "pay",
+  "latency": { "kind": "constant", "ns": 2000000 },
+  "fail_prob": 0.1,
+  "error_prob": 0,
+  "unknown_outcome_prob": 0
+}

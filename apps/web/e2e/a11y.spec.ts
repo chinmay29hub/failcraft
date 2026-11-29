@@ -1,0 +1,46 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test } from "@playwright/test";
+import { boxes, stories } from "./content";
+
+test.skip(({ browserName }) => browserName !== "chromium", "axe runs once");
+
+const paths = [
+  "/",
+  "/scenarios/",
+  `/stories/${stories()[0].slug}/`,
+  "/docs/",
+  "/docs/boxes/",
+  `/docs/boxes/${boxes()[0].kind}/`,
+  "/no-such-page/",
+];
+
+for (const path of paths) {
+  test(`axe finds no WCAG A/AA violations on ${path}`, async ({ page }) => {
+    await page.goto(path);
+    const { violations } = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+      .analyze();
+    expect(violations.map((v) => `${v.id}: ${v.nodes.length}`)).toEqual([]);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+  });
+}
+
+test("the first Tab reaches the skip link", async ({ page }) => {
+  await page.goto("/");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "Skip to content" })).toBeFocused();
+});
+
+test.describe("phone width", () => {
+  test.use({ viewport: { width: 375, height: 812 } });
+  test("the menu works from the keyboard", async ({ page }) => {
+    await page.goto("/");
+    const menu = page.getByRole("button", { name: "Menu" });
+    await menu.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(menu).toBeFocused();
+  });
+});

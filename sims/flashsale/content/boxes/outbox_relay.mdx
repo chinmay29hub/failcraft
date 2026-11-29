@@ -1,0 +1,50 @@
+---
+kind: outbox_relay
+title: "Outbox relay / CDC"
+category: services
+summary: "Moves events from the database outbox to a queue by polling or change data capture, trading latency against DB load."
+real_default: "Failcraft polling relay"
+real_alternatives: ["Debezium Server 3.7"]
+model_only: false
+available_from: "P2b"
+sources:
+  - title: "Failcraft design spec, section 7.3"
+    url: "2026-11-29-failcraft-design.md"
+  - title: "Research: messaging, async, payments"
+    url: "docs/research/2026-11-29-tech-messaging.md"
+  - title: "Confluent: the transactional outbox pattern"
+    url: "https://developer.confluent.io/courses/microservices/the-transactional-outbox-pattern/"
+  - title: "Debezium releases"
+    url: "https://debezium.io/releases/"
+  - title: "Shopify: capturing every change"
+    url: "https://shopify.engineering/capturing-every-change-shopify-sharded-monolith"
+  - title: "Zalando: contributing to Debezium"
+    url: "https://engineering.zalando.com/posts/2025/12/contributing-to-debezium.html"
+---
+
+## What it models
+
+- The outbox pattern: write the order and the event in one DB transaction, then relay, avoiding dual-write drift.
+- Poll interval against DB load.
+- CDC lag.
+- WAL retention filling the disk when the connector is down.
+- Duplicates after a restart.
+
+## Settings
+
+Planned — arrives in P2b: mode (polling or CDC), poll interval and batch size, and relay crash or outage schedule.
+
+## Failure modes
+
+- Long poll intervals delay downstream effects; short ones add DB load on the hot database.
+- Connector down: the replication slot retains WAL and the database disk fills (a Zalando pain point).
+- Restart replays events: consumers must be idempotent.
+- Ordering is per primary key only.
+
+## Real mode
+
+Default: Failcraft's polling relay (Go). Alternative: **Debezium Server 3.7**, which needs no Kafka (about 0.3 to 1 GB RAM, estimate). Shopify runs about 150 connectors with p99 under 10 s (company scale reference, not a Failcraft target).
+
+## Sources
+
+See the frontmatter list.

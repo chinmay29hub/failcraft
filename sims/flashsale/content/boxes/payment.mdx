@@ -1,0 +1,65 @@
+---
+kind: payment
+title: "Payment gateway"
+category: services
+summary: "A payment provider with latency, failure probability and timeout, growing into a full stateful fake with Stripe-style idempotency and asynchronous outcomes."
+real_default: "fakepay (Failcraft service)"
+real_alternatives: []
+model_only: false
+available_from: "P2a"
+sources:
+  - title: "P2a architecture brief (payment, restore)"
+    url: "docs/superpowers/plans/2026-11-29-failcraft-p2a-architecture-brief.md"
+  - title: "Failcraft design spec, section 7.3"
+    url: "2026-11-29-failcraft-design.md"
+  - title: "Research: messaging, async, payments"
+    url: "docs/research/2026-11-29-tech-messaging.md"
+  - title: "Stripe: idempotent requests"
+    url: "https://docs.stripe.com/api/idempotent_requests"
+  - title: "Stripe: webhooks"
+    url: "https://docs.stripe.com/webhooks"
+  - title: "Razorpay: late authorization"
+    url: "https://razorpay.com/docs/payment-gateway/payments/late-authorization/"
+  - title: "NPCI UPI consolidated circular"
+    url: "https://www.npci.org.in/uploads/UPI_Consolidated_Circular_f9c023a0ef.pdf"
+---
+
+## What it models
+
+In P2a (simple):
+
+- After the stock decrement commits and the order is pending, checkout calls payment.
+- Success confirms the order (a short transaction that does not touch the stock row).
+- Failure or timeout cancels the order and **restores** stock using the same strategy's write path. A naive restore can lose updates and cause undersell.
+
+From P2b (fakepay semantics):
+
+- Stripe-style idempotency: the first response is stored, including 500s, and replayed.
+- Webhooks duplicated, out of order and delayed (Stripe retries for up to 3 days).
+- Authorise versus capture; Adyen pending results; Razorpay late authorisation and auto-refund; UPI pending with status checks (NPCI: status check API 10 s; first check at least 60 s after start, at most 3 times).
+- Unknown outcome: the provider commits but the response is dropped, forcing an idempotent retry and status query.
+- Knobs: latency, decline, 5xx, 429, outage windows.
+
+## Settings
+
+- `latency` (Dist, ns)
+- `fail_prob` (f64, 0 to 1)
+- `timeout_ms` (u32)
+
+A checkout links to it with the `payment_provider` role (at most one).
+
+## Failure modes
+
+- Timeouts while the provider actually succeeded: a capture with no confirmed order (`payment_order_match` fails).
+- Slow payments with short reservation TTLs lose holds (see reservation expiry).
+- Failure restores stock; with naive restore this makes undersold units.
+
+## Real mode
+
+Default: **fakepay**, Failcraft's own stateful fake provider, behind Toxiproxy. stripe-mock (stateless, no errors or webhooks), Prism and similar cannot model this. fakepay behaviour is specified once and tested against both the model and the Go service. Under 0.1 GB RAM (estimate).
+
+Unverified in research and not stated here: exact Razorpay auto-refund window and Adyen webhook retry duration.
+
+## Sources
+
+See the frontmatter list.

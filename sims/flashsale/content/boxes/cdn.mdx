@@ -1,0 +1,45 @@
+---
+kind: cdn
+title: "CDN / edge cache"
+category: edge
+summary: "Caches product pages and static assets at the edge, absorbing read traffic and exposing stampede and convoy behaviour."
+real_default: "Varnish 9.1"
+real_alternatives: ["nginx proxy_cache", "Apache Traffic Server (later)"]
+model_only: false
+available_from: "P2c"
+sources:
+  - title: "Failcraft design spec, section 7.3 (smart-box catalogue)"
+    url: "2026-11-29-failcraft-design.md"
+  - title: "Research: edge and traffic layer"
+    url: "docs/research/2026-11-29-tech-edge.md"
+  - title: "Wikimedia CDN stack"
+    url: "https://wikitech.wikimedia.org/wiki/CDN"
+  - title: "Memcache leases paper, NSDI 2013"
+    url: "https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf"
+---
+
+## What it models
+
+- Hit ratio for cacheable reads.
+- Request collapsing (default in CloudFront and Fastly): concurrent misses for one object become one origin fetch.
+- Stale-while-revalidate, in two flavours: naive (a client waits for revalidation) and async (served stale while a background fetch runs). Cloudflare has been async-only since 2026-02.
+- TTL-expiry stampede, and the convoy effect when an object is uncacheable and there is no hit-for-miss.
+- Cloudflare, Fastly and CloudFront behaviour is modelled, not run.
+
+## Settings
+
+Planned — arrives in P2c: cache hit ratio or TTL, collapsing on or off, stale-while-revalidate mode (none, naive, async), and object cacheability. Cache-stampede protection (leases or XFetch) is a scenario-level toggle (spec 7.4).
+
+## Failure modes
+
+- TTL expiry on a hot object sends a thundering herd to the origin. Memcache leases cut one reported workload from 17K to 1.3K QPS.
+- Uncacheable responses without hit-for-miss serialise behind one fetch (convoy): latency climbs while the origin sits idle.
+- Naive stale-while-revalidate makes the unlucky client pay full origin latency.
+
+## Real mode
+
+Default: **Varnish 9.1** (BSD-2; request collapsing is the default, grace acts as stale-while-revalidate). Varnish OSS was renamed Vinyl Cache in 2025-09; the `varnish:9.1` image is still BSD-2. Alternative: nginx `proxy_cache` with `proxy_cache_lock` and `use_stale updating`. Apache Traffic Server later. A lean compose edge (Varnish with 256 MB storage, OpenResty, Redis, CrowdSec) is estimated at about 0.6 to 0.9 GB RAM. Runs on all targets.
+
+## Sources
+
+See the frontmatter list.

@@ -1,0 +1,51 @@
+// Package images holds the pinned container images Failcraft runs.
+package images
+
+import (
+	_ "embed"
+	"encoding/json"
+	"fmt"
+)
+
+// Image is one entry of images.json.
+type Image struct {
+	Tag       string           `json:"tag"`
+	Ref       string           `json:"ref"`
+	DevRef    string           `json:"dev_ref,omitempty"`
+	License   string           `json:"license"`
+	Sizes     map[string]int64 `json:"sizes,omitempty"`
+	BuildOnly bool             `json:"build_only,omitempty"`
+}
+
+// Table maps a short image name to its entry.
+type Table map[string]Image
+
+//go:embed images.json
+var raw []byte
+
+// Load reads the embedded images.json.
+func Load() (Table, error) {
+	var t Table
+	if err := json.Unmarshal(raw, &t); err != nil {
+		return nil, fmt.Errorf("images.json: %w", err)
+	}
+	return t, nil
+}
+
+// Resolve returns the pinned ref, or the dev ref (dev == true) for images built locally.
+func (t Table) Resolve(name string) (ref string, dev bool, err error) {
+	im, ok := t[name]
+	if !ok {
+		return "", false, fmt.Errorf("unknown image %q", name)
+	}
+	if im.Ref == "" {
+		return im.DevRef, true, nil
+	}
+	return im.Ref, false, nil
+}
+
+// DownloadBytes returns the compressed size of an image for a platform such as "linux/arm64".
+func (t Table) DownloadBytes(name, platform string) (int64, bool) {
+	n, ok := t[name].Sizes[platform]
+	return n, ok && n > 0
+}

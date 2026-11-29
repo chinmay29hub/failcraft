@@ -1,0 +1,14 @@
+[package]
+name = "failcraft-schema"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+schemars = "1.2"
+
+[[bin]]
+name = "export-schemas"
+path = "src/bin/export_schemas.rs"

@@ -1,0 +1,44 @@
+---
+kind: health_probes
+title: "Health probes"
+category: kubernetes
+summary: "Liveness, readiness and startup probe settings, including the misconfigurations that turn a DB hiccup into a restart storm."
+real_default: "Failcraft service (probe toggles)"
+real_alternatives: []
+model_only: false
+available_from: "P2d"
+sources:
+  - title: "Failcraft design spec, section 7.3"
+    url: "2026-11-29-failcraft-design.md"
+  - title: "Research: compute, orchestration, resilience"
+    url: "docs/research/2026-11-29-tech-compute.md"
+  - title: "Liveness probes are dangerous (Henning Jacobs)"
+    url: "https://srcco.de/posts/kubernetes-liveness-probes-are-dangerous.html"
+---
+
+## What it models
+
+- Correct liveness, readiness and startup probes, plus "bad probe" toggles.
+- Defaults: period 10 s, timeout 1 s, failureThreshold 3.
+- A liveness probe that checks the DB: one DB hiccup restarts all pods.
+- No startup probe, so slow-starting pods are killed.
+- CrashLoopBackOff growing from 10 s to 300 s.
+- Restarts taking 30 s or more push their load onto the remaining pods; probes do not respect PodDisruptionBudgets.
+
+## Settings
+
+Planned — arrives in P2d: per-probe enable, what each probe checks (process, DB), period, timeout, and failure threshold.
+
+## Failure modes
+
+- Restart storm: all replicas fail liveness together, capacity drops to zero, backoff delays recovery.
+- Remaining pods overload and fail their own probes (cascade).
+- Tight 1 s timeouts under load mark healthy-but-slow pods as failed.
+
+## Real mode
+
+Default: toggles in the Failcraft services (for example "liveness checks DB"). No third-party tool. The probe semantics need the Kubernetes target; elsewhere model only.
+
+## Sources
+
+See the frontmatter list.

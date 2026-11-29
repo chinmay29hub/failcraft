@@ -1,0 +1,45 @@
+---
+kind: mysql
+title: "MySQL"
+category: data
+summary: "Stock store with InnoDB semantics: REPEATABLE READ default, gap locks, deadlocks and silent lost updates."
+real_default: "MySQL 9.7 LTS"
+real_alternatives: ["MariaDB (later)"]
+model_only: false
+available_from: "P2b"
+sources:
+  - title: "Failcraft design spec, section 7.3"
+    url: "2026-11-29-failcraft-design.md"
+  - title: "Research: data layer"
+    url: "docs/research/2026-11-29-tech-data.md"
+  - title: "MySQL 8.4: InnoDB deadlock detection"
+    url: "https://dev.mysql.com/doc/refman/8.4/en/innodb-deadlock-detection.html"
+  - title: "GitHub: upgrading github.com to MySQL 8.0"
+    url: "https://github.blog/engineering/infrastructure/upgrading-github-com-to-mysql-8-0/"
+---
+
+## What it models
+
+- REPEATABLE READ default; gap and next-key locks block inserts and cause deadlocks. READ COMMITTED drops gap locks.
+- Naive read-modify-write at REPEATABLE READ **silently loses updates**, where Postgres raises an error instead.
+- Deadlock detection slows under many waiters; a wait-for list over 200 is treated as a deadlock (a hot-row failure).
+- `max_connections` 151 by default; the thread pool is Enterprise-only.
+- MariaDB (later): since 11.6.2 `innodb_snapshot_isolation` defaults on, giving error 1020 instead of a lost update: same SQL, different outcome.
+
+## Settings
+
+Planned — arrives in P2b: isolation level, `max_connections`, CPU cores, statement and commit times, and the stock strategy, restricted to what the capability matrix allows for MySQL.
+
+## Failure modes
+
+- Oversell from naive RMW with no error to warn you.
+- Deadlock errors and detection slowdown under a hot row.
+- Gap locks block unrelated inserts.
+
+## Real mode
+
+Default: **MySQL 9.7 LTS** (released 2026-04; 8.0 is end of life). About 0.5 GB RAM (estimate). MariaDB toggle later. A named swap target for the stock store (Postgres, MySQL, distributed SQL, Valkey/Redis, where the strategy allows). Runs on all targets. Operators for MySQL HA come later.
+
+## Sources
+
+See the frontmatter list.

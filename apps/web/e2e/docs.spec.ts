@@ -1,0 +1,79 @@
+import { expect, test } from "@playwright/test";
+import { REPO_URL } from "../lib/site";
+import { boxes } from "./content";
+
+const BOX_H2 = ["What it models", "Settings", "Failure modes", "Real mode", "Sources"];
+const LABELS = {
+  traffic: "Traffic",
+  edge: "Edge",
+  kubernetes: "Kubernetes",
+  services: "Services",
+  data: "Data",
+} as const;
+
+test("docs render inside the Failcraft theme", async ({ page }) => {
+  await page.goto("/docs/");
+  await expect(page.getByRole("heading", { level: 1, name: "Failcraft docs" })).toBeVisible();
+  await expect(page.locator("main")).toHaveCount(1);
+  expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
+    "rgb(0, 0, 0)",
+  );
+  await expect(page.locator('#nd-sidebar [data-active="true"]').first()).toHaveCSS(
+    "color",
+    "rgb(34, 211, 238)",
+  );
+  await expect(page.getByRole("banner")).toHaveCSS("position", "sticky");
+  expect(
+    await page.locator("#nd-sidebar").evaluate((el) => el.getBoundingClientRect().top),
+  ).toBeGreaterThanOrEqual(64);
+});
+
+test("sidebar lists the docs sections", async ({ page }) => {
+  await page.goto("/docs/");
+  for (const name of ["Concepts", "Run locally", "Box reference", "Contributing"])
+    await expect(page.locator("#nd-sidebar").getByText(name, { exact: true })).toBeVisible();
+});
+
+test("box reference groups every box by category", async ({ page }) => {
+  await page.goto("/docs/boxes/");
+  const present = (Object.keys(LABELS) as (keyof typeof LABELS)[]).filter((c) =>
+    boxes().some((b) => b.category === c),
+  );
+  await expect(page.getByRole("main").getByRole("heading", { level: 2 })).toHaveText(
+    present.map((c) => LABELS[c]),
+  );
+  for (const b of boxes())
+    await expect(
+      page.getByRole("main").getByRole("link", { name: b.title, exact: true }).first(),
+    ).toHaveAttribute("href", `/docs/boxes/${b.kind}/`);
+});
+
+for (const b of boxes()) {
+  test(`box ${b.kind} renders with its sources`, async ({ page }) => {
+    await page.goto(`/docs/boxes/${b.kind}/`);
+    const main = page.getByRole("main");
+    await expect(main.getByRole("heading", { level: 1 })).toHaveText(b.title);
+    for (const name of BOX_H2)
+      await expect(main.getByRole("heading", { level: 2, name })).toBeVisible();
+    for (const s of b.sources)
+      await expect(main.getByRole("link", { name: s.title, exact: true }).first()).toHaveAttribute(
+        "href",
+        /^https?:\/\//.test(s.url) ? s.url : `${REPO_URL}/blob/main/${s.url}`,
+      );
+  });
+}
+
+test("search finds a box through the static index", async ({ page }) => {
+  const b = boxes()[0];
+  await page.goto("/docs/");
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.getByRole("dialog").locator("input").fill(b.title);
+  await page.getByRole("dialog").getByText(b.title, { exact: true }).first().click();
+  await expect(page).toHaveURL(new RegExp(`/docs/boxes/${b.kind}/$`));
+});
+
+test("run locally is labelled as in development", async ({ page }) => {
+  await page.goto("/docs/run-locally/");
+  await expect(page.getByRole("heading", { level: 1, name: "Run locally" })).toBeVisible();
+  await expect(page.getByRole("main").getByText("In development").first()).toBeVisible();
+});

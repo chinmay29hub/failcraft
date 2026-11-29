@@ -1,0 +1,45 @@
+---
+kind: reservation_expiry
+title: "Reservation expiry"
+category: services
+summary: "Releases unpaid stock holds after a TTL and handles payments that arrive after the hold expired."
+real_default: "Failcraft service"
+real_alternatives: []
+model_only: false
+available_from: "P2b"
+sources:
+  - title: "Failcraft design spec, section 7.1 and 7.3"
+    url: "2026-11-29-failcraft-design.md"
+  - title: "Research notes: reservation TTL, Shopify inventory reservations"
+    url: "docs/research/2026-11-29-research-notes.md"
+  - title: "Shopify: scaling inventory reservations"
+    url: "https://shopify.engineering/scaling-inventory-reservations"
+  - title: "AWS Builders' Library: load shedding (research source for the reported Lightning Deals hold; unverified)"
+    url: "https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/"
+  - title: "Ticketmaster: The Eras Tour onsale explained (research source for the reported 10 minute hold; unverified)"
+    url: "https://business.ticketmaster.com/press-release/taylor-swift-the-eras-tour-onsale-explained/"
+---
+
+## What it models
+
+- Holds have a TTL; unpaid holds are released and stock returns to the pool.
+- Late payment after expiry leads to a refund path. The research marks this as inferred, so treat the exact behaviour as unverified.
+- Reference holds, reported and unverified (see the Amazon Lightning Deals and Ticketmaster stories): a 15 minute cart hold then a waitlist for Amazon Lightning Deals, and a 10 minute hold for Ticketmaster. The research lists both against the sources below, but Failcraft has not confirmed them there.
+
+## Settings
+
+Planned — arrives in P2b: hold TTL, sweep interval, and the policy for payments arriving after expiry. The scenario compares payment latency and failure against TTL (spec 7.4).
+
+## Failure modes
+
+- TTL shorter than payment latency: holds expire mid-payment, buyers pay for nothing and need refunds.
+- TTL too long: stock sits in holds and the sale looks sold out while units are unpaid (false sold-out, `undersold`).
+- Expiry racing with payment confirmation can oversell or double-release.
+
+## Real mode
+
+Default: the Failcraft reservation expiry service (Go). No alternatives. Runs on all targets.
+
+## Sources
+
+See the frontmatter list.

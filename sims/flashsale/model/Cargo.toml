@@ -1,0 +1,12 @@
+[package]
+name = "failcraft-sim-flashsale"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+failcraft-engine-core = { path = "../../../engine/core" }
+failcraft-schema = { path = "../../../schema" }
+serde_json.workspace = true
+libm = "0.2"
+hdrhistogram = { version = "7.6", default-features = false }

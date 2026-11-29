@@ -1,0 +1,63 @@
+---
+kind: postgres
+title: "Postgres"
+category: data
+summary: "Stock store with Postgres semantics: isolation levels, row locks, a connection limit, CPU cores, and the stock strategy that runs against it."
+real_default: "PostgreSQL 18/19"
+real_alternatives: ["Patroni (Docker HA)", "CloudNativePG (Kubernetes HA)"]
+model_only: false
+available_from: "P2a"
+sources:
+  - title: "P2a architecture brief (strategies, locks, resources)"
+    url: "docs/superpowers/plans/2026-11-29-failcraft-p2a-architecture-brief.md"
+  - title: "Failcraft design spec, section 7.3"
+    url: "2026-11-29-failcraft-design.md"
+  - title: "PostgreSQL: transaction isolation"
+    url: "https://www.postgresql.org/docs/current/transaction-iso.html"
+  - title: "Research: data layer"
+    url: "docs/research/2026-11-29-tech-data.md"
+  - title: "PostgreSQL 19 released"
+    url: "https://www.postgresql.org/about/news/postgresql-19-released-3449/"
+  - title: "Shopify: scaling inventory reservations"
+    url: "https://shopify.engineering/scaling-inventory-reservations"
+  - title: "Alibaba AliSQL 5.6.32 changes"
+    url: "https://github.com/alibaba/AliSQL/wiki/Changes-in-AliSQL-5.6.32-(2016-10-14)"
+---
+
+## What it models
+
+- Per-row (per SKU) locks in a FIFO wait queue, held until commit or abort; each row has a version.
+- `max_connections` gate: above it, connect fails with `too_many_clients` (retryable). Process per connection.
+- `cpu_cores` FCFS servers for statement and commit time; lock waits use no CPU.
+- READ COMMITTED (default) versus REPEATABLE READ and SERIALIZABLE (40001 on conflict).
+- Strategies (the strategy lives on this box):
+  - `naive_rmw`: unlocked read, app round trip, write. Lost updates under READ COMMITTED (oversell); 40001 under REPEATABLE READ or SERIALIZABLE.
+  - `select_for_update`: lock held across the app round trip. Correct; throughput is about 1 over the expected lock hold.
+  - `optimistic`: version column, retry up to `max_retries`.
+  - `conditional_update`: `UPDATE ... WHERE stock >= 1`. Under READ COMMITTED the WHERE is re-checked after the lock wait, so no retry is needed; under REPEATABLE READ it gives 40001.
+- Locks as strategy: `FOR UPDATE` now; `SKIP LOCKED`, `NOWAIT` and advisory locks later. Session advisory locks leak under PgBouncer transaction pooling.
+- Later: read replicas with lag, failover losing async commits.
+
+## Settings
+
+- `isolation`: `read_committed`, `repeatable_read` or `serializable`
+- `max_connections` (u32)
+- `cpu_cores` (u32)
+- `stmt_time` (Dist, ns)
+- `commit_time` (Dist, ns)
+- `strategy`: `naive_rmw`, `select_for_update`, `optimistic` with `max_retries` (u32), or `conditional_update`
+
+## Failure modes
+
+- Oversell from `naive_rmw` at READ COMMITTED (witnesses show the overlapping reads and writes).
+- Lock queue on the hot row: latency climbs, pool wait grows at checkout.
+- `too_many_clients` when replicas times pool size exceeds `max_connections`.
+- Retry storms with `optimistic`; 40001 errors at stricter isolation.
+
+## Real mode
+
+Default: **PostgreSQL 18/19** (19 GA 2026-11-19; pin 18.x for a conservative choice). HA: **Patroni** on Docker (3 Postgres, 3 etcd, HAProxy); **CloudNativePG** on Kubernetes (CNCF Incubating, v1.30; Kubernetes only). RAM estimates: Postgres, PgBouncer, Valkey and app 1 to 1.5 GB; Patroni adds 1 to 1.5 GB; kind with CloudNativePG 2 to 3 GB. Blog figures for single-row Postgres TPS are not authoritative; measure locally.
+
+## Sources
+
+See the frontmatter list.

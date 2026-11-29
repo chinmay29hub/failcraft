@@ -1,0 +1,58 @@
+---
+kind: checkout
+title: "Checkout service"
+category: services
+summary: "Runs the stock strategy configured on the connected stock store, through a thread pool and a DB connection pool."
+real_default: "Failcraft checkout service (Go)"
+real_alternatives: ["Java Spring Boot 4 runtime (later)"]
+model_only: false
+available_from: "P2a"
+sources:
+  - title: "P2a architecture brief (checkout semantics)"
+    url: "docs/superpowers/plans/2026-11-29-failcraft-p2a-architecture-brief.md"
+  - title: "Failcraft design spec, section 7.3 and 8.8"
+    url: "2026-11-29-failcraft-design.md"
+  - title: "Research: compute, orchestration, resilience"
+    url: "docs/research/2026-11-29-tech-compute.md"
+  - title: "HikariCP: about pool sizing"
+    url: "https://github.com/brettwooldridge/HikariCP/wiki/About-Pool-Sizing"
+  - title: "Stripe: idempotent requests"
+    url: "https://docs.stripe.com/api/idempotent_requests"
+---
+
+## What it models
+
+- A FIFO thread queue per replica; requests wait while all threads are busy. `app_time` is CPU time.
+- Then a DB connection from the replica pool (FIFO), recorded as `pool_wait`.
+- Executes the stock strategy set on the connected stock store, then calls payment, then confirms or cancels and restores stock.
+- Idempotency: a completed key returns the stored result; an in-flight key waits.
+- Per-user limit check (none, racy naive, or correct unique constraint).
+- Later: timeouts, retry budget, circuit breaker, adaptive concurrency, hedging.
+
+## Settings
+
+- `replicas` (u32)
+- `threads_per_replica` (u32)
+- `pool_size` (u32, per replica)
+- `app_time` (Dist, ns)
+- `idempotency` (bool)
+- `per_user_limit_check`: `none`, `naive` or `unique_constraint`
+- `db_timeout_ms` (u32)
+- `retry` (RetryPolicy: `max_attempts` and `backoff`, one of `none`, `fixed{ms}`, `exponential{base_ms, cap_ms}` or `full_jitter{base_ms, cap_ms}`). Covers DB errors such as 40001 and timeouts.
+
+Rules: each checkout has exactly one `stock_store` link and at most one `payment_provider` link; `replicas` times `pool_size` must not exceed 100,000. The strategy itself is set on the store box, not here.
+
+## Failure modes
+
+- Thread queue and pool wait grow when the store is slow; latency rises while the store looks fine.
+- Idempotency off plus double-click gives duplicate orders.
+- `naive` per-user limit lets buyers exceed the limit under concurrency.
+- Aggressive retries amplify load on a struggling store.
+
+## Real mode
+
+Default: the Failcraft checkout service in Go (pgx v5 for Postgres, failsafe-go for resilience). Go pods are about 30 to 80 MB each (estimate). A Spring Boot 4 option comes later (about 300 to 500 MB per pod, estimate) to teach virtual-thread pinning, HikariCP choke points and JIT warm-up against HPA. Runs on all targets.
+
+## Sources
+
+See the frontmatter list.

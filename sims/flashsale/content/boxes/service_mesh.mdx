@@ -1,0 +1,47 @@
+---
+kind: service_mesh
+title: "Service mesh (optional)"
+category: kubernetes
+summary: "Sidecar or ambient mesh with retries, outlier ejection and connection-pool limits, including sidecar concurrency ceilings."
+real_default: "Istio ambient"
+real_alternatives: ["Linkerd (later)"]
+model_only: false
+available_from: "P2d"
+sources:
+  - title: "Failcraft design spec, section 7.3 and 7.7"
+    url: "2026-11-29-failcraft-design.md"
+  - title: "Research: compute, orchestration, resilience"
+    url: "docs/research/2026-11-29-tech-compute.md"
+  - title: "GitHub availability report, August 2026"
+    url: "https://github.blog/news-insights/company-news/github-availability-report-august-2026/"
+  - title: "Uber: protecting against retry storms"
+    url: "https://www.uber.com/us/en/blog/protecting-against-retry-storms/"
+  - title: "Istio ambient reaches GA"
+    url: "https://istio.io/latest/blog/2024/ambient-reaches-ga/"
+  - title: "Linkerd releases"
+    url: "https://linkerd.io/releases/"
+---
+
+## What it models
+
+- Retries, outlier ejection and connection-pool limits.
+- A sidecar concurrency limit that does not scale with the app (GitHub, August 2026).
+- Retry amplification: 1 retry per hop gives 8x at depth 3; a 10% retry budget per hop compounds to 1.33x (Uber, 2026).
+
+## Settings
+
+Planned — arrives in P2d: retries per hop and budget, outlier-ejection thresholds, connection-pool limits, and sidecar concurrency.
+
+## Failure modes
+
+- GitHub 2026-08-17: a sidecar hit its concurrency limit and did not scale; load-balancer flow limits were exhausted; a latent client retry bug amplified traffic (56% of edge requests errored or lagged).
+- GitHub 2026-08-06: reduced headroom caused sidecar CPU throttling and an OOM cascade.
+- Layered retries (client, gateway, mesh) multiply load.
+
+## Real mode
+
+Default: **Istio ambient** (GA), full profile only, estimated at 0.5 to 1 GB RAM; needs a 32 GB class laptop with the full profile (10 to 14 GB estimate). Linkerd later (no stable open-source artifacts since 2.15). Cilium mesh is skipped. Kubernetes target only; elsewhere model only.
+
+## Sources
+
+See the frontmatter list.

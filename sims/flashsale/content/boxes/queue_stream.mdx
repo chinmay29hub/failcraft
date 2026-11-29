@@ -1,0 +1,52 @@
+---
+kind: queue_stream
+title: "Stream / queue"
+category: data
+summary: "Message brokers (Kafka, RabbitMQ, NATS JetStream, Redis Streams, SQS semantics) with their ordering, redelivery and backpressure behaviours."
+real_default: "Kafka 4.4 (stream), RabbitMQ 4.4 (queue)"
+real_alternatives: ["NATS JetStream 2.15", "Redis Streams", "ElasticMQ (SQS semantics)", "Redpanda (opt-in)", "RocketMQ (later)", "Pulsar (later)"]
+model_only: false
+available_from: "P2b"
+sources:
+  - title: "Failcraft design spec, section 7.3 and 7.7"
+    url: "2026-11-29-failcraft-design.md"
+  - title: "Research: messaging, async, payments"
+    url: "docs/research/2026-11-29-tech-messaging.md"
+  - title: "Apache Kafka 4.4.0 release"
+    url: "https://kafka.apache.org/blog/2026/10/22/apache-kafka-4.4.0-release-announcement/"
+  - title: "RabbitMQ quorum queues"
+    url: "https://www.rabbitmq.com/docs/quorum-queues"
+  - title: "CNCF: NATS graduation"
+    url: "https://www.cncf.io/announcements/2026/11/10/cncf-announces-nats-graduation-solidifying-a-production-ready-foundation-for-messaging-across-cloud-and-edge/"
+  - title: "Walmart: processing trillions of Kafka messages"
+    url: "https://medium.com/walmartglobaltech/reliably-processing-trillions-of-kafka-messages-per-day-23494f553ef9"
+---
+
+## What it models
+
+- **Kafka:** per-partition ordering; a hot partition when keyed by one SKU; classic stop-the-world rebalance versus KIP-848 incremental (GA in 4.0, opt-in); consumer lag; idempotent producer and transactions; share groups (queue semantics, GA in 4.2; 30 s lock, 5 attempts; broker dead-letter queue in 4.4).
+- **RabbitMQ:** quorum-queue delivery limit 20 then drop unless dead-lettered; `consumer_timeout` 30 min; prefetch as backpressure; silent loss without publisher confirms on broker kill; memory alarm blocks publishers; poison-message requeue loops.
+- **NATS JetStream:** AckWait 30 s redelivery; MaxDeliver; MaxAckPending 1000 can stall delivery; no DLQ (advisory only); `Nats-Msg-Id` dedup over about 2 minutes.
+- **Redis Streams:** pending-entries list grows when consumers die; manual `XAUTOCLAIM`; no DLQ; RAM-bounded; async replication loses acknowledged entries on failover.
+- **SQS semantics (ElasticMQ):** visibility timeout, FIFO dedup and redrive DLQ. The exact figures come from third-party summaries and are unverified, so they are omitted.
+
+## Settings
+
+Planned — arrives in P2b: broker flavour, partition count, replication and acknowledgement mode, consumer group protocol, prefetch or ack limits, and dead-letter policy.
+
+## Failure modes
+
+- Hot partition: one SKU key serialises all orders onto one consumer.
+- Rebalance stalls pause consumption; lag spikes.
+- Broker kill without confirms or `acks` loses messages.
+- Poison messages loop or block the head of the line.
+
+## Real mode
+
+Defaults: **Kafka 4.4** (KRaft-only since 4.0; `apache/kafka`, with `apache/kafka-native` for the lite profile) and **RabbitMQ 4.4** quorum queues (MPL-2.0). Alternatives: NATS JetStream 2.15 (Apache-2.0, CNCF graduated 2026-11), Redis Streams, ElasticMQ (about 30 MB). Redpanda is source-available (not OSI), opt-in. RocketMQ and Pulsar later. Named swap: Kafka, RabbitMQ, NATS, Redis Streams.
+
+RAM estimates: Kafka about 1 GB, RabbitMQ about 0.3 GB; lite (kafka-native or Redpanda about 0.5 GB, NATS under 0.1 GB); Pulsar needs 4 GB or more; RocketMQ about 1 to 1.5 GB.
+
+## Sources
+
+See the frontmatter list.

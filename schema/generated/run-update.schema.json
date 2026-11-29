@@ -1,0 +1,218 @@
+{
+  "$defs": {
+    "BucketSnapshot": {
+      "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
+      "properties": {
+        "counters": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        "end_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gauges": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "object"
+        },
+        "histograms": {
+          "additionalProperties": {
+            "$ref": "#/$defs/HistSummary"
+          },
+          "type": "object"
+        },
+        "start_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start_ns",
+        "end_ns",
+        "counters",
+        "gauges",
+        "histograms"
+      ],
+      "type": "object"
+    },
+    "HistSummary": {
+      "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
+      "properties": {
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p50_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p95_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p99_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "count",
+        "p50_ns",
+        "p95_ns",
+        "p99_ns",
+        "max_ns"
+      ],
+      "type": "object"
+    },
+    "RunSummary": {
+      "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
+      "properties": {
+        "end_time_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "engine_version": {
+          "type": "string"
+        },
+        "events_processed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output_hash": {
+          "description": "16-char lowercase hex fingerprint of the output: FNV-1a over the JSON of every emitted\n`BucketSnapshot` in order, then over the other summary fields (sorted keys, no hashes).",
+          "type": "string"
+        },
+        "result_hash": {
+          "description": "16-char lowercase hex fingerprint of the event trace (time and trace key of every event).",
+          "type": "string"
+        },
+        "seed": {
+          "$ref": "#/$defs/Seed"
+        },
+        "sim": {
+          "type": "string"
+        },
+        "sim_summary": true,
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "engine_version",
+        "sim",
+        "seed",
+        "end_time_ns",
+        "events_processed",
+        "truncated",
+        "result_hash",
+        "output_hash",
+        "sim_summary"
+      ],
+      "type": "object"
+    },
+    "Seed": {
+      "pattern": "^[0-9a-f]{16}$",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
+  "oneOf": [
+    {
+      "properties": {
+        "events_processed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "now_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "progress",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "now_ns",
+        "events_processed"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "buckets": {
+          "items": {
+            "$ref": "#/$defs/BucketSnapshot"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "metrics",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "buckets"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "summary": {
+          "$ref": "#/$defs/RunSummary"
+        },
+        "type": {
+          "const": "done",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "summary"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "type": {
+          "const": "error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "message"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "RunUpdate"
+}

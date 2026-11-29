@@ -1,0 +1,42 @@
+---
+slug: nike-snkrs-draw
+title: "Nike SNKRS: from first-come-first-served to a random draw"
+company: Nike
+year: null
+summary: "Why a limited release moves from a click race to a draw, and what a draw buys and costs."
+presets: [10-lottery]
+scenario: null
+tags: [lottery, bots, fairness, flash-sale, demand]
+sources: []
+verified: false
+---
+
+## What happened
+
+**Unverified.** The research notes list this story from a secondary source only and record no primary URL, so no link is given here. The notes give no year, so this page carries no date and does not tie the change to a dated incident.
+
+The reported pattern is that Nike SNKRS moved limited releases from first-come-first-served sales to a random draw, with bot filtering applied to entries.
+
+## Why it broke
+
+A first-come-first-served sale for scarce, hyped stock rewards speed. Fast connections, scripts and bots win, and ordinary buyers see the item vanish. Server load also peaks in the first seconds, because everyone has to click at the same moment, and that sale is decided by network and automation advantage rather than by who wanted it first.
+
+## How they fixed it
+
+A draw separates demand from stock. Instead of racing, buyers enter during a window. Winners are chosen at random after the window closes, so entering at second one has no advantage over entering at minute ten. The load spike is spread across the entry window, and the stock check happens once per winner rather than once per click.
+
+Bot filtering matters in a draw because entries can be cheap to produce: the filter has to run before the draw, or bots simply buy many tickets. Costs of the design include buyers who find a draw less satisfying, more entries to verify, and the need to issue some kind of purchase token or invite to winners.
+
+These points describe how draws work in general, not documented details of Nike's implementation.
+
+## Reproduce it in Failcraft
+
+- Use preset `10-lottery`: entry window, draw, token issuance and a bot filter before the draw.
+- Compare against an FCFS design such as `04-conditional-update` under the same demand. Watch bot win share, stock-check load, and how outcome varies with arrival time.
+- Turn the bot filter off and see how much of the draw bots capture. Raise its false-positive rate and watch real buyers get filtered.
+
+## Sources
+
+- No primary source URL is recorded in the research for this story. It is unverified.
+
+> Failcraft is not affiliated with Nike. This page summarises public sources; it is not a reproduction of Nike's systems.

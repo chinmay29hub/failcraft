@@ -1,0 +1,456 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "captures-and-replays",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 0,
+        "error_prob": 0,
+        "unknown_outcome_prob": 0
+      },
+      "steps": [
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "amount": 100,
+          "expect": { "status": 200, "payment_status": "captured" }
+        },
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "amount": 100,
+          "expect": { "status": 200, "payment_status": "captured", "same_body_as": 0 }
+        },
+        {
+          "op": "snapshot",
+          "expect": { "payments": [{ "key": "k1", "status": "captured" }], "inflight": 0 }
+        }
+      ]
+    },
+    {
+      "name": "stores-500s",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 0,
+        "error_prob": 1,
+        "unknown_outcome_prob": 0
+      },
+      "steps": [
+        { "op": "pay", "key": "k1", "order": 1, "amount": 100, "expect": { "status": 500 } },
+        { "op": "config", "config": { "error_prob": 0 } },
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "amount": 100,
+          "expect": { "status": 500, "same_body_as": 0 }
+        },
+        {
+          "op": "pay",
+          "key": "k2",
+          "order": 2,
+          "amount": 100,
+          "expect": { "status": 200, "payment_status": "captured" }
+        }
+      ]
+    },
+    {
+      "name": "key-reuse-different-params",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 0,
+        "error_prob": 0,
+        "unknown_outcome_prob": 0
+      },
+      "steps": [
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "amount": 100,
+          "expect": { "status": 200, "payment_status": "captured" }
+        },
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "amount": 200,
+          "expect": { "status": 400, "code": "idempotency_key_reuse" }
+        }
+      ]
+    },
+    {
+      "name": "concurrent-duplicate",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 200000000 },
+        "fail_prob": 0,
+        "error_prob": 0,
+        "unknown_outcome_prob": 0
+      },
+      "steps": [
+        {
+          "op": "pay_concurrent",
+          "count": 2,
+          "key": "k1",
+          "order": 1,
+          "amount": 100,
+          "expect_statuses": [200, 409]
+        }
+      ]
+    },
+    {
+      "name": "declines",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 1,
+        "error_prob": 0,
+        "unknown_outcome_prob": 0
+      },
+      "steps": [
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "amount": 100,
+          "expect": { "status": 402, "code": "card_declined" }
+        },
+        {
+          "op": "snapshot",
+          "expect": { "payments": [{ "key": "k1", "status": "declined" }], "inflight": 0 }
+        }
+      ]
+    },
+    {
+      "name": "unknown-outcome",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 0,
+        "error_prob": 0,
+        "unknown_outcome_prob": 1
+      },
+      "steps": [
+        { "op": "pay", "key": "k1", "order": 1, "amount": 100, "expect": { "no_response": true } },
+        {
+          "op": "snapshot",
+          "expect": { "payments": [{ "key": "k1", "status": "captured" }], "inflight": 0 }
+        },
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "amount": 100,
+          "expect": { "status": 200, "payment_status": "captured" }
+        }
+      ]
+    },
+    {
+      "name": "deterministic-per-key",
+      "seed": "00000000000000a5",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 0.5,
+        "error_prob": 0,
+        "unknown_outcome_prob": 0
+      },
+      "steps": [
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        },
+        {
+          "op": "pay",
+          "key": "k2",
+          "order": 2,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k3",
+          "order": 3,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        },
+        {
+          "op": "pay",
+          "key": "k4",
+          "order": 4,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        },
+        {
+          "op": "pay",
+          "key": "k5",
+          "order": 5,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k6",
+          "order": 6,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k7",
+          "order": 7,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k8",
+          "order": 8,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k9",
+          "order": 9,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        },
+        {
+          "op": "pay",
+          "key": "k10",
+          "order": 10,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        },
+        {
+          "op": "pay",
+          "key": "k11",
+          "order": 11,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        },
+        {
+          "op": "pay",
+          "key": "k12",
+          "order": 12,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k13",
+          "order": 13,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k14",
+          "order": 14,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k15",
+          "order": 15,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k16",
+          "order": 16,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        },
+        {
+          "op": "pay",
+          "key": "k17",
+          "order": 17,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        },
+        {
+          "op": "pay",
+          "key": "k18",
+          "order": 18,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        },
+        {
+          "op": "pay",
+          "key": "k19",
+          "order": 19,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k20",
+          "order": 20,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        { "op": "reset", "seed": "00000000000000a5" },
+        {
+          "op": "pay",
+          "key": "k20",
+          "order": 20,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k19",
+          "order": 19,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k18",
+          "order": 18,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        },
+        {
+          "op": "pay",
+          "key": "k17",
+          "order": 17,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        },
+        {
+          "op": "pay",
+          "key": "k16",
+          "order": 16,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        },
+        {
+          "op": "pay",
+          "key": "k15",
+          "order": 15,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k14",
+          "order": 14,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k13",
+          "order": 13,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k12",
+          "order": 12,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k11",
+          "order": 11,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        },
+        {
+          "op": "pay",
+          "key": "k10",
+          "order": 10,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        },
+        {
+          "op": "pay",
+          "key": "k9",
+          "order": 9,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        },
+        {
+          "op": "pay",
+          "key": "k8",
+          "order": 8,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k7",
+          "order": 7,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k6",
+          "order": 6,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k5",
+          "order": 5,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k4",
+          "order": 4,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        },
+        {
+          "op": "pay",
+          "key": "k3",
+          "order": 3,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        },
+        {
+          "op": "pay",
+          "key": "k2",
+          "order": 2,
+          "amount": 100,
+          "expect": { "code": "card_declined", "status": 402 }
+        },
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "amount": 100,
+          "expect": { "payment_status": "captured", "status": 200 }
+        }
+      ]
+    }
+  ]
+}

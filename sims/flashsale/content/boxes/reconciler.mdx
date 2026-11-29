@@ -1,0 +1,42 @@
+---
+kind: reconciler
+title: "Reconciler"
+category: services
+summary: "Periodically repairs cache-to-database drift and payment-to-order mismatches."
+real_default: "Failcraft service"
+real_alternatives: []
+model_only: false
+available_from: "P2b"
+sources:
+  - title: "Failcraft design spec, section 7.3 and 7.5"
+    url: "2026-11-29-failcraft-design.md"
+  - title: "Research notes: Alibaba Cloud reference flash-sale design"
+    url: "docs/research/2026-11-29-research-notes.md"
+  - title: "Alibaba Cloud: flash sales on ApsaraDB for Redis"
+    url: "https://www.alibabacloud.com/help/en/redis/use-cases/use-apsaradb-for-redis-to-build-a-business-system-that-can-handle-flash-sales"
+---
+
+## What it models
+
+- Repairs cache to database drift (for example Redis stock versus the order store).
+- Repairs payment to order mismatches (captured with no order; order with no capture).
+- Schedule versus drift window: how long the system stays wrong between runs.
+- The Alibaba Cloud reference design includes a periodic reconcile after the worker writes the DB.
+
+## Settings
+
+Planned — arrives in P2b: run schedule, which mismatches it repairs, and repair policy (restore stock, refund, cancel).
+
+## Failure modes
+
+- Long intervals leave oversell, undersell or orphaned captures visible for a long window.
+- It can overwrite correct state if its source of truth is wrong.
+- Heavy scans compete with checkout for the database.
+
+## Real mode
+
+Default: the Failcraft reconciler service (Go). No alternatives. Runs on all targets.
+
+## Sources
+
+See the frontmatter list.

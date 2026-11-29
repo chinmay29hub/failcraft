@@ -1,0 +1,48 @@
+---
+slug: shopify-inventory-reservations-2026
+title: "Shopify inventory reservations, 2026: one row per unit"
+company: Shopify
+year: 2026
+summary: "Shopify moved from a single quantity row and a Redis counter to a row per sellable unit claimed with SKIP LOCKED, then found the real ceiling was database connections."
+presets: [02-select-for-update, 06-row-per-unit]
+scenario: null
+tags: [inventory, row-per-unit, skip-locked, connections, dual-write]
+sources:
+  - title: "Scaling Inventory Reservations (Shopify Engineering)"
+    url: "https://shopify.engineering/scaling-inventory-reservations"
+    kind: primary
+verified: true
+---
+
+## What happened
+
+Shopify rebuilt how it reserves inventory during checkout. Its early attempts did not survive heavy concurrent checkouts, and the final design is a case study in which obvious fix is not the bottleneck.
+
+## Why it broke
+
+Two designs failed first.
+
+**A single quantity row per item.** Every concurrent checkout competed for the same row, and the contention was too high.
+
+**A Redis counter.** Using Redis `DECR` to count stock meant writing to two places, Redis and the database. The two could not be kept in step, so the result was dual-write drift: overselling in some cases and underselling in others.
+
+## How they fixed it
+
+Each sellable unit gets its own row, and `SELECT ... FOR UPDATE SKIP LOCKED` lets a checkout step over rows other transactions hold instead of waiting on them. Keeping reservations in the database gives ACID behaviour with no dual write.
+
+To avoid a table with a row for every unit, a pool of 1,000 rows is kept and refilled under a lock. These transactions run at READ COMMITTED.
+
+The surprise: after the contention was gone, the real bottleneck was database connections, not the locks. Raising throughput further meant looking at how connections were used, not only at queries and rows.
+
+## Reproduce it in Failcraft
+
+- Start with `02-select-for-update` and raise concurrency. Throughput collapses and, with a small connection pool, requests queue for connections. Watch pool wait, not only lock wait.
+- Switch to `06-row-per-unit` (row per unit, `SKIP LOCKED`, TTL reservations). The hot-lock queue disappears and stock stays consistent.
+- Now shrink the connection pool or lengthen how long each request holds a connection. The ceiling returns: that is the story's real lesson.
+- On the MySQL box, compare REPEATABLE READ with READ COMMITTED.
+
+## Sources
+
+- [Scaling Inventory Reservations](https://shopify.engineering/scaling-inventory-reservations) (primary)
+
+> Failcraft is not affiliated with Shopify. This page summarises public sources; it is not a reproduction of Shopify's systems.

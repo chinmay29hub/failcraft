@@ -1,0 +1,46 @@
+---
+kind: order_saga
+title: "Order saga (optional)"
+category: services
+summary: "Orchestrates the order workflow through a durable workflow engine, exposing task-queue backlog and retry pressure."
+real_default: "Temporal dev server"
+real_alternatives: []
+model_only: false
+available_from: "P2b"
+sources:
+  - title: "Failcraft design spec, section 7.3"
+    url: "2026-11-29-failcraft-design.md"
+  - title: "Research: compute, orchestration, resilience"
+    url: "docs/research/2026-11-29-tech-compute.md"
+  - title: "Temporal development server"
+    url: "https://docs.temporal.io/develop/run-a-development-server"
+  - title: "Temporal in use"
+    url: "https://temporal.io/in-use"
+---
+
+## What it models
+
+- Task-queue backlog and schedule-to-start latency.
+- Worker slot saturation.
+- Retries hammering a provider that is down.
+- Persistence database load from the engine itself.
+
+This box is optional. The default design uses a DB transaction plus the outbox pattern, with no saga engine.
+
+## Settings
+
+Planned — arrives in P2b: worker slots, activity timeout and retry policy, and workflow concurrency.
+
+## Failure modes
+
+- Backlog: schedule-to-start latency grows when workers are saturated.
+- Retry pressure against a down payment provider amplifies load when retries are generous. The claim that Temporal's default is unlimited activity retries is unverified in research and omitted here.
+- The engine's own database becomes a bottleneck.
+
+## Real mode
+
+Default: the **Temporal dev server** (MIT; about 0.2 to 0.3 GB RAM, estimate). Part of the full profile only (10 to 14 GB estimate, 32 GB laptop). No alternatives are planned; Cadence and Conductor are skipped.
+
+## Sources
+
+See the frontmatter list.

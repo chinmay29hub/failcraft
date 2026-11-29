@@ -1,0 +1,50 @@
+---
+kind: distributed_sql
+title: "Distributed SQL"
+category: data
+summary: "Horizontally scaled SQL where a hot row still lands on one Raft leader or shard."
+real_default: "YugabyteDB"
+real_alternatives: ["TiDB", "Vitess (opt-in)", "CockroachDB single-node (opt-in)"]
+model_only: false
+available_from: "P2b"
+sources:
+  - title: "Failcraft design spec, section 7.3 and 7.7"
+    url: "2026-11-29-failcraft-design.md"
+  - title: "Research: data layer"
+    url: "docs/research/2026-11-29-tech-data.md"
+  - title: "Slack: scaling datastores with Vitess"
+    url: "https://slack.engineering/scaling-datastores-at-slack-with-vitess/"
+  - title: "Flipkart on TiDB"
+    url: "https://www.pingcap.com/case-study/flipkart-transforming-database-management-and-reducing-complexity-with-tidb/"
+  - title: "Aurora DSQL SQLAlchemy dialect guide"
+    url: "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/SECTION_program-with-dsql-dialect-for-sqlalchemy.html"
+---
+
+## What it models
+
+- A hot row sits on one Raft leader (TiDB, Yugabyte) or one shard (Vitess); sharding does not help a single hot row.
+- YugabyteDB: wait-on-conflict by default; READ COMMITTED needs a flag, otherwise it silently runs snapshot and returns 40001; statement retries can exhaust on hot rows.
+- TiDB: hot Raft leader, write conflicts, dependency on the PD timestamp service.
+- Vitess: hot-row protection (5 concurrent, 20 queued per row, 1,000 total) and transaction-pool exhaustion.
+- CockroachDB: SERIALIZABLE with mandatory client retries.
+- Model only: Aurora (replica lag under 100 ms, failover 30 to 60 s), Aurora DSQL (optimistic, no row locks, so retry amplification on hot rows), AlloyDB, Spanner (commit-wait).
+
+## Settings
+
+Planned — arrives in P2b: node or shard count, isolation mode, conflict handling and statement retry limits.
+
+## Failure modes
+
+- Conflict retries amplify load on a single hot SKU.
+- Raft leader or shard saturation despite spare nodes elsewhere.
+- Timestamp-service stalls delay all transactions.
+
+## Real mode
+
+Default: **YugabyteDB** (PostgreSQL-compatible). Alternative: **TiDB** (MySQL-compatible; Flipkart BBD). Vitess (amd64-only images, over 4 GB RAM) and CockroachDB (source-available since 24.3; single-node is unthrottled, multi-node without a licence key is throttled after 7 days) are opt-in. Aurora, Aurora DSQL, AlloyDB and Spanner are model only.
+
+RAM (estimates): Yugabyte about 2 GB per node; TiDB minimum cluster 2 to 4 GB (official recommendation 10 GiB). On a 16 GB laptop run one distributed SQL at a time.
+
+## Sources
+
+See the frontmatter list.

@@ -1,0 +1,21 @@
+{
+  "name": "@failcraft/engine-wasm",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./pkg/failcraft_engine_wasm.d.ts",
+      "default": "./pkg/failcraft_engine_wasm.js"
+    },
+    "./wasm": "./pkg/failcraft_engine_wasm_bg.wasm"
+  },
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.12.0",
+    "vitest": "^5.1.2"
+  }
+}

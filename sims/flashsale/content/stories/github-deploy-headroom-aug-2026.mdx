@@ -1,0 +1,44 @@
+---
+slug: github-deploy-headroom-aug-2026
+title: "GitHub, August 6 2026: a routine deploy that ate the headroom"
+company: GitHub
+year: 2026
+summary: "A routine deployment briefly reduced pods and exhausted headroom, and sidecar CPU throttling and out-of-memory restarts cascaded."
+presets: []
+scenario: null
+tags: [deploys, headroom, kubernetes, rolling-update, service-mesh, cascading-failure]
+sources:
+  - title: "GitHub availability report: August 2026"
+    url: "https://github.blog/news-insights/company-news/github-availability-report-august-2026/"
+    kind: primary
+verified: true
+---
+
+## What happened
+
+On August 6, 2026, a routine deployment briefly reduced the number of pods. That used up the remaining headroom, and service-mesh sidecars then suffered CPU throttling and out-of-memory restarts, which cascaded. GitHub's availability report is the source for this chain.
+
+## Why it broke
+
+The chain is a lost-capacity story: a deploy took pods out of service for a short time, the services had no spare capacity to absorb that, and the sidecars failed under the load that remained.
+
+This is the rolling-update capacity dip. With the default 25 percent maximum unavailable, a deployment can remove a quarter of capacity for a while. Whether that matters depends on utilisation. For illustration, it is harmless at 50 percent and dangerous at 90, because the survivors absorb the traffic, slow down, and fail in turn. Those numbers are an example, not figures from the report.
+
+## How they fixed it
+
+The research records the failure chain but not GitHub's remediation, so this page does not list fixes. The general lever for this mechanism is the rollout configuration: how many pods may be unavailable or added at once, and how much headroom the service keeps while it deploys.
+
+## Reproduce it in Failcraft
+
+No flash-sale preset covers this and there is no scenario yet; one is coming in a later release. To explore the mechanism with the Kubernetes boxes:
+
+- Wrap a checkout service in a Deployment group with, say, 4 pods and run it at about 85 to 90 percent utilisation.
+- Trigger a rolling update with 25 percent surge and unavailable and watch the capacity dip, queue depth and error rate.
+- Lower utilisation to 60 percent and repeat to see the same deploy become harmless.
+- Add a Service mesh box with a small sidecar limit to see how a brief shortage cascades.
+
+## Sources
+
+- [GitHub availability report: August 2026](https://github.blog/news-insights/company-news/github-availability-report-august-2026/) (primary)
+
+> Failcraft is not affiliated with GitHub. This page summarises public sources; it is not a reproduction of GitHub's systems.

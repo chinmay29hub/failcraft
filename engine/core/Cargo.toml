@@ -1,0 +1,12 @@
+[package]
+name = "failcraft-engine-core"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+failcraft-schema = { path = "../../schema" }
+rand_xoshiro = "0.8"
+libm = "0.2"
+serde_json.workspace = true
+hdrhistogram = { version = "7.6", default-features = false }

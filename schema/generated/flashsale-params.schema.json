@@ -1,0 +1,683 @@
+{
+  "$defs": {
+    "Arrival": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "spike",
+              "type": "string"
+            },
+            "window_ms": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "window_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "uniform",
+              "type": "string"
+            },
+            "window_ms": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "window_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "gap_ms": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "waves",
+              "type": "string"
+            },
+            "window_ms": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "count",
+            "window_ms",
+            "gap_ms"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Backoff": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "fixed",
+              "type": "string"
+            },
+            "ms": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "ms"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "base_ms": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cap_ms": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "exponential",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "base_ms",
+            "cap_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "base_ms": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cap_ms": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "full_jitter",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "base_ms",
+            "cap_ms"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BoxSpec": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "buyers",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "algorithm": {
+              "$ref": "#/$defs/LbAlgorithm"
+            },
+            "kind": {
+              "const": "load_balancer",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "algorithm"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "app_time": {
+              "$ref": "#/$defs/Dist"
+            },
+            "db_timeout_ms": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "idempotency": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "checkout",
+              "type": "string"
+            },
+            "per_user_limit_check": {
+              "$ref": "#/$defs/PerUserLimitCheck"
+            },
+            "pool_size": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "replicas": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "retry": {
+              "$ref": "#/$defs/RetryPolicy"
+            },
+            "threads_per_replica": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "replicas",
+            "threads_per_replica",
+            "pool_size",
+            "app_time",
+            "idempotency",
+            "per_user_limit_check",
+            "db_timeout_ms",
+            "retry"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "commit_time": {
+              "$ref": "#/$defs/Dist"
+            },
+            "cpu_cores": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "isolation": {
+              "$ref": "#/$defs/Isolation"
+            },
+            "kind": {
+              "const": "postgres",
+              "type": "string"
+            },
+            "max_connections": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "stmt_time": {
+              "$ref": "#/$defs/Dist"
+            },
+            "strategy": {
+              "$ref": "#/$defs/StockStrategy"
+            }
+          },
+          "required": [
+            "kind",
+            "isolation",
+            "max_connections",
+            "cpu_cores",
+            "stmt_time",
+            "commit_time",
+            "strategy"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "fail_prob": {
+              "format": "double",
+              "type": "number"
+            },
+            "kind": {
+              "const": "payment",
+              "type": "string"
+            },
+            "latency": {
+              "$ref": "#/$defs/Dist"
+            },
+            "timeout_ms": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "latency",
+            "fail_prob",
+            "timeout_ms"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Ident"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "BuyersSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "arrival": {
+          "$ref": "#/$defs/Arrival"
+        },
+        "count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "double_click_delay": {
+          "$ref": "#/$defs/Dist"
+        },
+        "double_click_prob": {
+          "format": "double",
+          "type": "number"
+        },
+        "retry": {
+          "$ref": "#/$defs/RetryPolicy"
+        },
+        "think_time": {
+          "$ref": "#/$defs/Dist"
+        },
+        "timeout_ms": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "count",
+        "arrival",
+        "double_click_prob",
+        "double_click_delay",
+        "think_time",
+        "retry",
+        "timeout_ms"
+      ],
+      "type": "object"
+    },
+    "Design": {
+      "additionalProperties": false,
+      "properties": {
+        "boxes": {
+          "items": {
+            "$ref": "#/$defs/BoxSpec"
+          },
+          "type": "array"
+        },
+        "links": {
+          "items": {
+            "$ref": "#/$defs/Link"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "boxes",
+        "links"
+      ],
+      "type": "object"
+    },
+    "Dist": {
+      "description": "Duration distribution; all values are integer nanoseconds.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "constant",
+              "type": "string"
+            },
+            "ns": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "ns"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "uniform",
+              "type": "string"
+            },
+            "max_ns": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "min_ns": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "min_ns",
+            "max_ns"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "exponential",
+              "type": "string"
+            },
+            "mean_ns": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "mean_ns"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "log_normal",
+              "type": "string"
+            },
+            "median_ns": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sigma": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "median_ns",
+            "sigma"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Ident": {
+      "pattern": "^[a-z][a-z0-9-]{0,31}$",
+      "type": "string"
+    },
+    "Isolation": {
+      "enum": [
+        "read_committed",
+        "repeatable_read",
+        "serializable"
+      ],
+      "type": "string"
+    },
+    "LbAlgorithm": {
+      "enum": [
+        "round_robin",
+        "least_conn",
+        "p2c"
+      ],
+      "type": "string"
+    },
+    "Link": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/Ident"
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        },
+        "to": {
+          "$ref": "#/$defs/Ident"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "role"
+      ],
+      "type": "object"
+    },
+    "PerUserLimitCheck": {
+      "enum": [
+        "none",
+        "naive",
+        "unique_constraint"
+      ],
+      "type": "string"
+    },
+    "RetryPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "backoff": {
+          "$ref": "#/$defs/Backoff"
+        },
+        "max_attempts": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_attempts",
+        "backoff"
+      ],
+      "type": "object"
+    },
+    "Role": {
+      "enum": [
+        "http",
+        "stock_store",
+        "payment_provider"
+      ],
+      "type": "string"
+    },
+    "Scenario": {
+      "additionalProperties": false,
+      "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
+      "properties": {
+        "buyers": {
+          "$ref": "#/$defs/BuyersSpec"
+        },
+        "payment_window_ms": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skus": {
+          "items": {
+            "$ref": "#/$defs/Sku"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "skus",
+        "buyers",
+        "payment_window_ms"
+      ],
+      "type": "object"
+    },
+    "Sku": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Ident"
+        },
+        "per_user_limit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stock": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "stock"
+      ],
+      "type": "object"
+    },
+    "StockStrategy": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "naive_rmw",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "select_for_update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "optimistic",
+              "type": "string"
+            },
+            "max_retries": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "max_retries"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "conditional_update",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Request params for the FlashSale sim.",
+  "properties": {
+    "design": {
+      "$ref": "#/$defs/Design"
+    },
+    "scenario": {
+      "$ref": "#/$defs/Scenario"
+    }
+  },
+  "required": [
+    "design",
+    "scenario"
+  ],
+  "title": "FlashSaleParams",
+  "type": "object"
+}

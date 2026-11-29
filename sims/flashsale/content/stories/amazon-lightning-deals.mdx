@@ -1,0 +1,45 @@
+---
+slug: amazon-lightning-deals
+title: "Amazon Lightning Deals: a reported 15-minute hold, and load shedding"
+company: Amazon
+year: null
+summary: "A reported 15-minute cart hold and waitlist for Lightning Deals (unconfirmed), alongside the load-shedding doctrine Amazon documents publicly."
+presets: [06-row-per-unit, 09-waiting-room]
+scenario: null
+tags: [load-shedding, reservations, waitlist, retries, flash-sale]
+sources:
+  - title: "Using load shedding to avoid overload (Amazon Builders' Library)"
+    url: "https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/"
+    kind: primary
+verified: false
+---
+
+## What happened
+
+This page is different from the others: it is not a single documented outage, and the research gives no year for it, so this page carries no date. The research records that a claimed deal sits in the buyer's cart for 15 minutes, and that unpaid claims then go to a waitlist. The research lists the Builders' Library load-shedding article as the primary source for this item.
+
+**Unverified:** Failcraft has not confirmed the 15-minute hold or the waitlist on that page, so treat both as reported, not confirmed. That is why the page is marked as having unverified claims.
+
+The load-shedding doctrine itself is what the cited source documents.
+
+## Why it broke
+
+A deal that sells out in moments draws far more demand than the system can serve. This is general reasoning, not a documented Amazon incident: when a server tries to answer everything while overloaded, responses slow down, clients retry, and the retries add more load.
+
+## How they fixed it
+
+Amazon's documented doctrine is load shedding: when a server approaches overload, reject excess requests early and cheaply instead of letting everything degrade. That is a general technique here, and the research does not tie it to a specific Lightning Deals incident.
+
+The reported hold and waitlist work at a different layer. A time-limited hold returns unpaid stock to the pool, and a waitlist lets the next buyer claim it. That is the reservation-TTL idea, shown in Failcraft without claiming it matches Amazon's implementation.
+
+## Reproduce it in Failcraft
+
+- Preset `06-row-per-unit` includes TTL reservations. Set a hold of 15 minutes, a payment latency longer than the hold, and watch expiry release stock while late payments appear.
+- Put `09-waiting-room` in front and compare it with an overloaded design with no admission control. Watch goodput: accepted requests that complete in time.
+- On the Buyers box, turn on an aggressive retry policy and see how it multiplies load during overload, then add jittered backoff.
+
+## Sources
+
+- [Using load shedding to avoid overload](https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/) (primary; the 15-minute hold and waitlist are unverified against it)
+
+> Failcraft is not affiliated with Amazon. This page summarises public sources; it is not a reproduction of Amazon's systems.

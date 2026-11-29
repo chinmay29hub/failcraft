@@ -1,0 +1,13 @@
+.superpowers/
+.DS_Store
+target/
+node_modules/
+.next/
+apps/web/out/
+apps/web/lib/engine-version.generated.ts
+packages/engine-wasm/pkg/
+apps/web/public/engine/
+.turbo/
+playwright-report/
+test-results/
+/bin/

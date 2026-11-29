@@ -1,0 +1,126 @@
+{
+  "$defs": {
+    "Dist": {
+      "description": "Duration distribution; all values are integer nanoseconds.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "constant",
+              "type": "string"
+            },
+            "ns": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "ns"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "uniform",
+              "type": "string"
+            },
+            "max_ns": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "min_ns": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "min_ns",
+            "max_ns"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "exponential",
+              "type": "string"
+            },
+            "mean_ns": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "mean_ns"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "log_normal",
+              "type": "string"
+            },
+            "median_ns": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sigma": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "median_ns",
+            "sigma"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "arrival_rate_per_s": {
+      "format": "double",
+      "type": "number"
+    },
+    "service_dist": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Dist"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Service-time distribution; overrides the exponential one from `service_rate_per_s`."
+    },
+    "service_rate_per_s": {
+      "description": "Rate of the exponential service time; ignored when `service_dist` is set.",
+      "format": "double",
+      "type": "number"
+    }
+  },
+  "required": [
+    "arrival_rate_per_s",
+    "service_rate_per_s"
+  ],
+  "title": "ToyParams",
+  "type": "object"
+}

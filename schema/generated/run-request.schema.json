@@ -1,0 +1,77 @@
+{
+  "$defs": {
+    "EngineKind": {
+      "enum": [
+        "exact",
+        "flow"
+      ],
+      "type": "string"
+    },
+    "RunOptions": {
+      "additionalProperties": false,
+      "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
+      "properties": {
+        "bucket_ms": {
+          "default": 100,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_events": {
+          "default": 50000000,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "Seed": {
+      "pattern": "^[0-9a-f]{16}$",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
+  "properties": {
+    "duration_ms": {
+      "format": "uint64",
+      "maximum": 9007199254,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "engine": {
+      "$ref": "#/$defs/EngineKind"
+    },
+    "options": {
+      "$ref": "#/$defs/RunOptions",
+      "default": {
+        "bucket_ms": 100,
+        "max_events": 50000000
+      }
+    },
+    "params": true,
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "seed": {
+      "$ref": "#/$defs/Seed"
+    },
+    "sim": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "sim",
+    "engine",
+    "seed",
+    "duration_ms",
+    "params"
+  ],
+  "title": "RunRequest",
+  "type": "object"
+}

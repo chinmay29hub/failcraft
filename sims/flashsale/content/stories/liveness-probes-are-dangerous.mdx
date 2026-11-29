@@ -1,0 +1,43 @@
+---
+slug: liveness-probes-are-dangerous
+title: "Zalando: liveness probes are dangerous"
+company: Zalando
+year: null
+summary: "A Zalando engineer's argument that a liveness probe checking a shared dependency can turn one database hiccup into a fleet-wide restart storm."
+presets: []
+scenario: null
+tags: [probes, kubernetes, cascading-failure, connections, restarts]
+sources:
+  - title: "Kubernetes liveness probes are dangerous (Henning Jacobs)"
+    url: "https://srcco.de/posts/kubernetes-liveness-probes-are-dangerous.html"
+    kind: primary
+verified: true
+---
+
+## What happened
+
+This is an argument based on experience rather than one dated outage, and the research records no year for the post, so this page carries no date. Henning Jacobs of Zalando argues that liveness probes can do more harm than good: a failing liveness probe restarts the container, and restarts add load at the worst time.
+
+## Why it broke
+
+The worst case is a liveness probe that checks an external dependency. If ten pods rely on one Postgres instance, a single database hiccup marks all ten as dead and restarts them all. The restarts push load onto the pods that remain, which makes more probes fail. The post also notes that probes do not respect Pod Disruption Budgets, so Kubernetes can restart every pod at once.
+
+Defaults make it easier to trip: the Kubernetes defaults are a 10 s period, a 1 s timeout and a failure threshold of 3. Three failed checks at a 10 s period means a pod is restarted after roughly 30 seconds of trouble. Failing pods then enter CrashLoopBackOff, with delays growing from 10 s towards 300 s.
+
+## How they fixed it
+
+The research records the failure mode, not a full list of remedies. The direct fix for the failure described is to keep liveness probes free of external dependencies, so that a slow database cannot cause a restart of every pod. A local-only check does that.
+
+## Reproduce it in Failcraft
+
+No flash-sale preset covers this and there is no scenario yet; one is coming in a later release. The Health probes toggles exist on Failcraft services:
+
+- Turn on a liveness check that queries the database, with a 1 s timeout and no startup probe.
+- Add latency to the database with the chaos box and watch pods restart together, the CrashLoopBackOff delay grow, and the surviving pods saturate.
+- Switch the probe to a local-only check and repeat; compare error rate and recovery time.
+
+## Sources
+
+- [Kubernetes liveness probes are dangerous](https://srcco.de/posts/kubernetes-liveness-probes-are-dangerous.html) (primary)
+
+> Failcraft is not affiliated with Zalando. This page summarises public sources; it is not a reproduction of Zalando's systems.

@@ -1,0 +1,43 @@
+---
+kind: nosql
+title: "NoSQL"
+category: data
+summary: "Models DynamoDB-style conditional writes, Cassandra lightweight transactions and AP-store lost updates."
+real_default: "model only"
+real_alternatives: ["DynamoDB Local (API semantics only)"]
+model_only: true
+available_from: "P2b"
+sources:
+  - title: "Failcraft design spec, section 7.2 and 7.3"
+    url: "2026-11-29-failcraft-design.md"
+  - title: "Research: data layer"
+    url: "docs/research/2026-11-29-tech-data.md"
+  - title: "DynamoDB burst and adaptive capacity (partition limits)"
+    url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/burst-adaptive-capacity.html"
+  - title: "DynamoDB write sharding"
+    url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-sharding.html"
+---
+
+## What it models
+
+- DynamoDB conditional write as the stock decrement. Per-partition limits of 1,000 WCU and 3,000 RCU mean one hot item cannot exceed about 1,000 writes per second, which forces bucketed (sharded) counters. Uneven drain gives false "sold out" (preset 7).
+- Cassandra lightweight transactions: about 4 round trips (2 with Paxos v2), degrading super-linearly under contention, with CAS write timeouts whose outcome is unknown.
+- Aerospike Community Edition: AP only, so lost updates under partition (strong consistency is Enterprise).
+
+## Settings
+
+Planned — arrives in P2b: store flavour (DynamoDB, Cassandra, Aerospike behaviour), bucket count for counters, per-item write limit, and conditional-write retry policy.
+
+## Failure modes
+
+- Throttling on a hot item; bucket imbalance causes false sold-out.
+- CAS timeouts leave the outcome unknown: the client cannot tell whether the decrement applied.
+- Partitions in an AP store oversell.
+
+## Real mode
+
+Model only. DynamoDB Local is bundled for API semantics only: it ignores throughput limits and never throws `TransactionConflictException`, so it cannot show the contention behaviour. LocalStack is never used (auth token required since 2026.03). ScyllaDB (source-available since 2025.1) has no real mode; Aerospike and MongoDB (source-available) are later, if at all.
+
+## Sources
+
+See the frontmatter list.

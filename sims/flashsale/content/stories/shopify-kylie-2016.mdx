@@ -1,0 +1,48 @@
+---
+slug: shopify-kylie-2016
+title: "Shopify and Kylie Cosmetics, 2016: throttling checkout at the edge"
+company: Shopify
+year: 2016
+summary: "Flash sales overwhelmed Shopify's MySQL shards, and the edge throttle that saved checkout taught a lesson about queue fairness."
+presets: [09-waiting-room]
+scenario: null
+tags: [waiting-room, fairness, rate-limiting, edge, flash-sale, checkout]
+sources:
+  - title: "Surviving Flashes of High Write Traffic Using Scriptable Load Balancers, Part I (Shopify Engineering)"
+    url: "https://shopify.engineering/surviving-flashes-of-high-write-traffic-using-scriptable-load-balancers-part-i"
+    kind: primary
+  - title: "Surviving Flashes of High Write Traffic Using Scriptable Load Balancers, Part II (Shopify Engineering)"
+    url: "https://shopify.engineering/blogs/engineering/surviving-flashes-of-high-write-traffic-using-scriptable-load-balancers-part-ii"
+    kind: primary
+verified: true
+---
+
+## What happened
+
+In 2016, flash sales by Kylie Cosmetics overwhelmed Shopify's MySQL shards during checkout. Shopify's response was a throttle at the edge, and the follow-up taught a lesson about queue fairness.
+
+## Why it broke
+
+Checkout is write-heavy. A burst of shoppers turns directly into a burst of writes, and those writes landed on the MySQL shards, which could not keep up. Caching helps reads, but it does not absorb a flood of checkout writes. That reasoning is general; the sources describe the overload of the shards.
+
+## How they fixed it
+
+Shopify's edge tier runs nginx with Lua scripting. They built a leaky-bucket throttle there that admits requests at a limited rate and turns away the rest, so the shards see a bounded load.
+
+The platform survived the sales, but the first version of the queue was not fair. It relied on random polling, which Shopify itself described as lottery-like. Arriving early gave no advantage, so the system rewarded refresh behaviour rather than order of arrival.
+
+The follow-up design, described in part II, was a stateless fair queue. Each user's first attempt is recorded as a timestamp in a signed cookie, so any load balancer can check a visitor's place in line without a shared database.
+
+## Reproduce it in Failcraft
+
+- Start from preset `09-waiting-room`, which puts edge admission in front of a stock strategy.
+- Set the Buyers box to a flash-sale burst and compare the waiting room's modes: random (the 2016 polling behaviour) against fair timestamp (the signed-cookie design) and FIFO.
+- Watch two things: database write load staying under the cap, and the fairness view, where arrival order should predict admission order under the fair modes but not under random polling.
+- Add the Rate limiter box alone (no queue) to see why a plain rejection is worse for shoppers than a queue page.
+
+## Sources
+
+- [Surviving Flashes of High Write Traffic Using Scriptable Load Balancers, Part I](https://shopify.engineering/surviving-flashes-of-high-write-traffic-using-scriptable-load-balancers-part-i) (primary)
+- [Surviving Flashes of High Write Traffic Using Scriptable Load Balancers, Part II](https://shopify.engineering/blogs/engineering/surviving-flashes-of-high-write-traffic-using-scriptable-load-balancers-part-ii) (primary)
+
+> Failcraft is not affiliated with Shopify. This page summarises public sources; it is not a reproduction of Shopify's systems.
