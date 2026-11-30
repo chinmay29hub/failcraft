@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { boxes, stories } from "./content";
+import { naive, runAndWait } from "./helpers";
 
 test.skip(({ browserName }) => browserName !== "chromium", "axe runs once");
 
@@ -24,6 +25,18 @@ for (const path of paths) {
     await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
   });
 }
+
+for (const when of ["before a run", "after a run"])
+  test(`workspace has no WCAG A/AA violations ${when}`, async ({ page }) => {
+    await page.goto(naive);
+    if (when === "after a run") await runAndWait(page);
+    const { violations } = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+      .exclude(".react-flow__attribution")
+      .analyze();
+    expect(violations.map((v) => `${v.id}: ${v.nodes.length}`)).toEqual([]);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+  });
 
 test("the first Tab reaches the skip link", async ({ page }) => {
   await page.goto("/");

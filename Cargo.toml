@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["schema", "engine/core", "engine/registry", "engine/wasm", "sims/toy/model", "sims/flashsale/model"]
+members = ["schema", "engine/core", "engine/registry", "engine/wasm", "engine/wasi", "sims/toy/model", "sims/flashsale/model", "engine/flow"]
 
 [workspace.package]
 edition = "2024"

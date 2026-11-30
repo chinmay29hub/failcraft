@@ -8,6 +8,7 @@ const cases: [string, RegExp, string][] = [
   ["/", /^Failcraft: break systems on purpose$/, "/og.png"],
   ["/scenarios/", /^Scenario library · Failcraft$/, "/og.png"],
   [`/stories/${s.slug}/`, /· Failcraft$/, `/stories/${s.slug}/og.png`],
+  ["/sim/flashsale/", /^FlashSale workspace · Failcraft$/, "/og.png"],
   ["/docs/concepts/", /^Concepts · Failcraft$/, "/og.png"],
   [`/docs/boxes/${b.kind}/`, /· Failcraft$/, "/og.png"],
 ];

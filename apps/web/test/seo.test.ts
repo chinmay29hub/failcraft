@@ -36,6 +36,7 @@ describe("sitemapPaths", () => {
       "/docs/boxes/postgres/",
       "/docs/concepts/",
       "/scenarios/",
+      "/sim/flashsale/",
       "/stories/a/",
       "/stories/b/",
     ]);

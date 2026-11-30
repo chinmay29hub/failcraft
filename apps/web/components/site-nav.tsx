@@ -46,8 +46,8 @@ function NavLink({
 }
 
 const item =
-  "rounded-md text-sm text-gray-900 transition-colors hover:bg-gray-100 hover:text-gray-1000";
-const active = "text-gray-1000 aria-[current=page]:bg-gray-100";
+  "rounded-md text-sm text-gray-900 transition-colors hover:bg-gray-100 hover:text-gray-1000 aria-[current=page]:text-gray-1000";
+const active = "aria-[current=page]:bg-gray-100";
 
 export function DesktopNav() {
   const isCurrent = useCurrent();
@@ -77,6 +77,7 @@ export function MobileNav() {
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
+          aria-label="Menu"
           align="end"
           sideOffset={8}
           collisionPadding={16}

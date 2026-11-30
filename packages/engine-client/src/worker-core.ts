@@ -5,7 +5,15 @@ export interface WasmLike {
   engine_info(): string;
   /** Message of the last Rust panic, if any; read after a trap. */
   take_last_panic?(): string | undefined;
-  Runner: new (json: string) => { step(n: number): string; is_done(): boolean; free?(): void };
+  Runner: new (
+    json: string,
+  ) => {
+    step(n: number): string;
+    is_done(): boolean;
+    /** Sampled token frames recorded since the last call (empty when none). */
+    take_frames?(): Uint8Array;
+    free?(): void;
+  };
 }
 
 export interface WorkerOptions {
@@ -43,7 +51,7 @@ const text = (e: unknown) => String((e as Error)?.message ?? e);
 
 export function createWorkerHandler(
   wasm: WasmLike,
-  post: (m: FromWorker) => void,
+  post: (m: FromWorker, transfer?: Transferable[]) => void,
   opts: WorkerOptions = {},
 ): WorkerCore {
   // The wasm step() arg is a u32 that wraps, so clamp to an integer in [1, u32::MAX].
@@ -105,6 +113,7 @@ export function createWorkerHandler(
       if (active.get(id) !== runner) return; // cancelled or failed
       const updates: RunUpdate[] = [];
       let finished = false;
+      let frames: Uint8Array | undefined;
       try {
         const start = now();
         do {
@@ -112,11 +121,18 @@ export function createWorkerHandler(
           updates.push(...batch);
           finished = runner.is_done() || batch.some((u) => u.type === "done" || u.type === "error");
         } while (!finished && now() - start < sliceMs);
+        frames = runner.take_frames?.();
       } catch (e) {
         // step/is_done never throw by design, so any throw here (a trap, a stack overflow,
         // JSON.parse of the engine payload, ...) means the instance is suspect: fatal.
         fail(id, e, true);
         return;
+      }
+      if (frames?.byteLength) {
+        // Exactly the returned bytes: copy out when the view does not span its whole buffer.
+        const whole = frames.byteOffset === 0 && frames.byteLength === frames.buffer.byteLength;
+        const buffer = (whole ? frames.buffer : frames.slice().buffer) as ArrayBuffer;
+        post({ type: "frames", id, buffer }, [buffer]);
       }
       if (updates.length) post({ type: "updates", id, updates });
       if (finished) stop(id);

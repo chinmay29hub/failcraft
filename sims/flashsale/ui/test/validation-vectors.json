@@ -1,0 +1,1503 @@
+{
+  "cases": [
+    {
+      "name": "sample",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          }
+        ]
+      },
+      "ok": true
+    },
+    {
+      "name": "lb-chain",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          },
+          {
+            "id": "lb2",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          }
+        ],
+        "links": [
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          },
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "lb2",
+            "role": "http"
+          },
+          {
+            "from": "lb2",
+            "to": "checkout",
+            "role": "http"
+          }
+        ]
+      },
+      "ok": true
+    },
+    {
+      "name": "no-buyers",
+      "design": {
+        "boxes": [
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          }
+        ],
+        "links": [
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          }
+        ]
+      },
+      "ok": false,
+      "message": "design: expected exactly one buyers box, found 0"
+    },
+    {
+      "name": "two-buyers",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "buyers2",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          },
+          {
+            "from": "buyers2",
+            "to": "lb",
+            "role": "http"
+          }
+        ]
+      },
+      "ok": false,
+      "message": "design: expected exactly one buyers box, found 2"
+    },
+    {
+      "name": "buyers-two-http-links",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          },
+          {
+            "from": "buyers",
+            "to": "checkout",
+            "role": "http"
+          }
+        ]
+      },
+      "ok": false,
+      "message": "buyers: needs exactly one http link"
+    },
+    {
+      "name": "lb-without-target",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          }
+        ]
+      },
+      "ok": false,
+      "message": "lb: needs at least one http target"
+    },
+    {
+      "name": "lb-chain-of-five",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          },
+          {
+            "id": "lb2",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "lb3",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "lb4",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "lb5",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          }
+        ],
+        "links": [
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          },
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "lb2",
+            "role": "http"
+          },
+          {
+            "from": "lb2",
+            "to": "lb3",
+            "role": "http"
+          },
+          {
+            "from": "lb3",
+            "to": "lb4",
+            "role": "http"
+          },
+          {
+            "from": "lb4",
+            "to": "lb5",
+            "role": "http"
+          },
+          {
+            "from": "lb5",
+            "to": "checkout",
+            "role": "http"
+          }
+        ]
+      },
+      "ok": false,
+      "message": "lb: more than 4 load balancers in a chain"
+    },
+    {
+      "name": "checkout-without-stock-store",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          }
+        ]
+      },
+      "ok": false,
+      "message": "checkout: needs exactly one stock_store link"
+    },
+    {
+      "name": "buyers-to-postgres-http",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          }
+        ],
+        "links": [
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          },
+          {
+            "from": "buyers",
+            "to": "pg",
+            "role": "http"
+          }
+        ]
+      },
+      "ok": false,
+      "message": "buyers: http link to pg (postgres) not allowed"
+    },
+    {
+      "name": "duplicate-id",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          }
+        ]
+      },
+      "ok": false,
+      "message": "pay: duplicate box id"
+    },
+    {
+      "name": "cycle-between-lbs",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          },
+          {
+            "id": "lb2",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          },
+          {
+            "from": "lb",
+            "to": "lb2",
+            "role": "http"
+          },
+          {
+            "from": "lb2",
+            "to": "lb",
+            "role": "http"
+          }
+        ]
+      },
+      "ok": false,
+      "message": "lb: http links form a cycle"
+    },
+    {
+      "name": "unreachable-checkout",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          },
+          {
+            "id": "checkout2",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          },
+          {
+            "from": "checkout2",
+            "to": "pg",
+            "role": "stock_store"
+          }
+        ]
+      },
+      "ok": false,
+      "message": "checkout2: not reachable from buyers"
+    },
+    {
+      "name": "two-payment-links",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          },
+          {
+            "id": "pay2",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          },
+          {
+            "from": "checkout",
+            "to": "pay2",
+            "role": "payment_provider"
+          }
+        ]
+      },
+      "ok": false,
+      "message": "checkout: at most one payment_provider link"
+    },
+    {
+      "name": "two-postgres",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          },
+          {
+            "id": "pg-2",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          }
+        ]
+      },
+      "ok": false,
+      "message": "design: at most one postgres box in P2a"
+    },
+    {
+      "name": "duplicate-link",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          }
+        ]
+      },
+      "ok": false,
+      "message": "link buyers->lb: duplicate http link"
+    }
+  ]
+}

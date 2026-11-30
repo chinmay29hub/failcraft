@@ -1,36 +1,108 @@
-//! Design and scenario validation, the role table and the capability matrix.
+//! Design and scenario validation, the role table and the topology.
 //! Rules run in a fixed order, so the first error for a given input is stable.
 
 use std::collections::BTreeMap;
 
 use failcraft_schema::{
-    Backoff, BoxConfig, CheckoutConfig, Dist, FlashSaleParams, Ident, Isolation, LbAlgorithm,
-    PaymentConfig, PerUserLimitCheck, PostgresConfig, RetryPolicy, Role, StockStrategy,
+    BoxConfig, CacheKvConfig, CheckoutConfig, ConnectionPoolerConfig, DistributedSqlConfig,
+    DsqlFlavor, EngineKind, FaultKind, FlashSaleParams, Ident, Isolation, KvFlavor, LbAlgorithm,
+    MysqlConfig, NosqlConfig, NosqlFlavor, OutboxRelayConfig, PaymentConfig, PerUserLimitCheck,
+    PoolerFlavor, PostgresConfig, QueueStreamConfig, ReconcilerConfig, Replication,
+    ReservationExpiryConfig, Role, StockCheck, StockStrategy, WorkerConfig,
 };
 
-/// u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
-const MAX_JS_INT: u64 = (1 << 53) - 1;
-const MAX_POOL_TOTAL: u64 = 100_000;
+use crate::capabilities::capability;
+use crate::values::{MAX_JS_INT, check_box, dist, positive, prob, retry};
+
 const MAX_BUYERS: u32 = 5_000_000;
+/// `buyer_schedule` pre-draws `max_attempts - 1` client backoffs per buyer.
+const MAX_CLIENT_ATTEMPTS: u32 = 10;
 const MAX_LB_CHAIN: u32 = 4;
+/// Also keeps box indexes inside the u16 that domain events and LB paths use.
+const MAX_BOXES: usize = 256;
+const MAX_LINKS: usize = 1024;
+const MAX_REPLICAS_TOTAL: u64 = 100_000;
+const MAX_SKUS: usize = 64;
+// ponytail: every attempt keeps its slab slot for the whole run; recycled attempts are P2 perf work.
+const MAX_ATTEMPTS_TOTAL: u64 = 20_000_000;
+const MAX_ROW_PER_UNIT_STOCK: u64 = 1_000_000;
+
+/// Kinds whose models have landed. `parse_and_validate` rejects the others after `validate`
+/// succeeds (ruling P2b-4); each P2b task adds its kinds and Task 22 deletes the gate.
+const MODELLED: &[&str] = &[
+    "buyers",
+    "load_balancer",
+    "checkout",
+    "postgres",
+    "payment",
+    "mysql",
+    "distributed_sql",
+    "nosql",
+    "connection_pooler",
+    "cache_kv",
+];
+/// Strategies whose models have landed, per modelled store kind; a store kind missing here
+/// has none. Tasks 6/7/8/13 widen it alongside `MODELLED`. A `cache_kv` stock store is gated
+/// separately in `parse_and_validate` until Task 14.
+const MODELLED_STRATEGIES: &[(&str, &[&str])] = &[
+    ("postgres", MODELLED_SQL),
+    ("mysql", MODELLED_SQL),
+    ("distributed_sql", MODELLED_SQL),
+    (
+        "nosql",
+        &["naive_rmw", "optimistic", "conditional_update", "bucketed"],
+    ),
+    ("cache_kv", &["lua_reservation", "kv_decr"]),
+];
+const MODELLED_SQL: &[&str] = &[
+    "naive_rmw",
+    "select_for_update",
+    "optimistic",
+    "conditional_update",
+    "row_per_unit",
+    "bucketed",
+    "group_commit",
+    "redis_lock",
+    "advisory_lock",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Buyers,
     LoadBalancer,
     Checkout,
     Postgres,
     Payment,
+    Mysql,
+    DistributedSql,
+    Nosql,
+    ConnectionPooler,
+    CacheKv,
+    QueueStream,
+    Worker,
+    OutboxRelay,
+    Reconciler,
+    ReservationExpiry,
 }
 
 impl Kind {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Kind::Buyers => "buyers",
             Kind::LoadBalancer => "load_balancer",
             Kind::Checkout => "checkout",
             Kind::Postgres => "postgres",
             Kind::Payment => "payment",
+            Kind::Mysql => "mysql",
+            Kind::DistributedSql => "distributed_sql",
+            Kind::Nosql => "nosql",
+            Kind::ConnectionPooler => "connection_pooler",
+            Kind::CacheKv => "cache_kv",
+            Kind::QueueStream => "queue_stream",
+            Kind::Worker => "worker",
+            Kind::OutboxRelay => "outbox_relay",
+            Kind::Reconciler => "reconciler",
+            Kind::ReservationExpiry => "reservation_expiry",
         }
     }
     fn of(c: &BoxConfig) -> Kind {
@@ -40,6 +112,16 @@ impl Kind {
             BoxConfig::Checkout(_) => Kind::Checkout,
             BoxConfig::Postgres(_) => Kind::Postgres,
             BoxConfig::Payment(_) => Kind::Payment,
+            BoxConfig::Mysql(_) => Kind::Mysql,
+            BoxConfig::DistributedSql(_) => Kind::DistributedSql,
+            BoxConfig::Nosql(_) => Kind::Nosql,
+            BoxConfig::ConnectionPooler(_) => Kind::ConnectionPooler,
+            BoxConfig::CacheKv(_) => Kind::CacheKv,
+            BoxConfig::QueueStream(_) => Kind::QueueStream,
+            BoxConfig::Worker(_) => Kind::Worker,
+            BoxConfig::OutboxRelay(_) => Kind::OutboxRelay,
+            BoxConfig::Reconciler(_) => Kind::Reconciler,
+            BoxConfig::ReservationExpiry(_) => Kind::ReservationExpiry,
         }
     }
 }
@@ -49,6 +131,12 @@ fn role_name(r: Role) -> &'static str {
         Role::Http => "http",
         Role::StockStore => "stock_store",
         Role::PaymentProvider => "payment_provider",
+        Role::OrderStore => "order_store",
+        Role::QueueProducer => "queue_producer",
+        Role::QueueConsumer => "queue_consumer",
+        Role::LockBackend => "lock_backend",
+        Role::OutboxSource => "outbox_source",
+        Role::Upstream => "upstream",
     }
 }
 
@@ -66,46 +154,163 @@ fn strategy_tag(s: &StockStrategy) -> &'static str {
         StockStrategy::SelectForUpdate {} => "select_for_update",
         StockStrategy::Optimistic { .. } => "optimistic",
         StockStrategy::ConditionalUpdate {} => "conditional_update",
+        StockStrategy::GroupCommit { .. } => "group_commit",
+        StockStrategy::RowPerUnit { .. } => "row_per_unit",
+        StockStrategy::Bucketed { .. } => "bucketed",
+        StockStrategy::LuaReservation {} => "lua_reservation",
+        StockStrategy::KvDecr {} => "kv_decr",
+        StockStrategy::RedisLock { .. } => "redis_lock",
+        StockStrategy::AdvisoryLock { .. } => "advisory_lock",
     }
 }
 
-/// Allowed (from kind, role, to kind) links.
-const ROLE_TABLE: &[(Kind, Role, Kind)] = &[
-    (Kind::Buyers, Role::Http, Kind::LoadBalancer),
-    (Kind::Buyers, Role::Http, Kind::Checkout),
-    (Kind::LoadBalancer, Role::Http, Kind::LoadBalancer),
-    (Kind::LoadBalancer, Role::Http, Kind::Checkout),
-    (Kind::Checkout, Role::StockStore, Kind::Postgres),
-    (Kind::Checkout, Role::PaymentProvider, Kind::Payment),
+const SQL: &[Kind] = &[Kind::Postgres, Kind::Mysql, Kind::DistributedSql];
+const DB: &[Kind] = &[
+    Kind::Postgres,
+    Kind::Mysql,
+    Kind::DistributedSql,
+    Kind::ConnectionPooler,
+];
+const STOCK: &[Kind] = &[
+    Kind::Postgres,
+    Kind::Mysql,
+    Kind::DistributedSql,
+    Kind::Nosql,
+    Kind::CacheKv,
+    Kind::ConnectionPooler,
 ];
 
-/// What a box kind supports. P2b appends rows.
-pub struct Capability {
-    kind: Kind,
-    pub strategies: &'static [&'static str],
-    pub isolations: &'static [Isolation],
+/// Allowed (from kind, role, to kinds) links.
+const ROLE_TABLE: &[(Kind, Role, &[Kind])] = &[
+    (
+        Kind::Buyers,
+        Role::Http,
+        &[Kind::LoadBalancer, Kind::Checkout],
+    ),
+    (
+        Kind::LoadBalancer,
+        Role::Http,
+        &[Kind::LoadBalancer, Kind::Checkout],
+    ),
+    (Kind::Checkout, Role::StockStore, STOCK),
+    (Kind::Checkout, Role::PaymentProvider, &[Kind::Payment]),
+    (Kind::Checkout, Role::OrderStore, DB),
+    (Kind::Checkout, Role::QueueProducer, &[Kind::QueueStream]),
+    (Kind::Checkout, Role::LockBackend, &[Kind::CacheKv]),
+    (Kind::ConnectionPooler, Role::Upstream, SQL),
+    (Kind::Worker, Role::QueueConsumer, &[Kind::QueueStream]),
+    (Kind::Worker, Role::OrderStore, DB),
+    (Kind::Worker, Role::StockStore, STOCK),
+    (Kind::Worker, Role::PaymentProvider, &[Kind::Payment]),
+    (Kind::OutboxRelay, Role::OutboxSource, DB),
+    (Kind::OutboxRelay, Role::QueueProducer, &[Kind::QueueStream]),
+    (Kind::Reconciler, Role::StockStore, &[Kind::CacheKv]),
+    (Kind::Reconciler, Role::OrderStore, DB),
+    (Kind::Reconciler, Role::PaymentProvider, &[Kind::Payment]),
+    (Kind::ReservationExpiry, Role::OrderStore, DB),
+    (Kind::ReservationExpiry, Role::StockStore, STOCK),
+];
+
+/// A store box's config.
+#[derive(Clone, Debug)]
+pub enum StoreCfg {
+    Postgres(PostgresConfig),
+    Mysql(MysqlConfig),
+    DistributedSql(DistributedSqlConfig),
+    Nosql(NosqlConfig),
+    CacheKv(CacheKvConfig),
 }
 
-impl Capability {
+static NO_REPLICATION: Replication = Replication::None {};
+
+impl StoreCfg {
+    fn of(c: &BoxConfig) -> Option<StoreCfg> {
+        Some(match c {
+            BoxConfig::Postgres(c) => StoreCfg::Postgres(c.clone()),
+            BoxConfig::Mysql(c) => StoreCfg::Mysql(c.clone()),
+            BoxConfig::DistributedSql(c) => StoreCfg::DistributedSql(c.clone()),
+            BoxConfig::Nosql(c) => StoreCfg::Nosql(c.clone()),
+            BoxConfig::CacheKv(c) => StoreCfg::CacheKv(c.clone()),
+            _ => return None,
+        })
+    }
+    pub fn strategy(&self) -> &StockStrategy {
+        match self {
+            StoreCfg::Postgres(c) => &c.strategy,
+            StoreCfg::Mysql(c) => &c.strategy,
+            StoreCfg::DistributedSql(c) => &c.strategy,
+            StoreCfg::Nosql(c) => &c.strategy,
+            StoreCfg::CacheKv(c) => &c.strategy,
+        }
+    }
+    /// The effective isolation: Yugabyte runs `read_committed` as `repeatable_read` unless
+    /// `read_committed_enabled`; nosql and kv operations act as `read_committed`.
+    pub fn isolation(&self) -> Isolation {
+        match self {
+            StoreCfg::Postgres(c) => c.isolation,
+            StoreCfg::Mysql(c) => c.isolation,
+            StoreCfg::DistributedSql(c) => match (c.isolation, &c.flavor) {
+                (
+                    Isolation::ReadCommitted,
+                    DsqlFlavor::Yugabyte {
+                        read_committed_enabled: false,
+                    },
+                ) => Isolation::RepeatableRead,
+                (i, _) => i,
+            },
+            StoreCfg::Nosql(_) | StoreCfg::CacheKv(_) => Isolation::ReadCommitted,
+        }
+    }
+    pub(crate) fn kind(&self) -> Kind {
+        match self {
+            StoreCfg::Postgres(_) => Kind::Postgres,
+            StoreCfg::Mysql(_) => Kind::Mysql,
+            StoreCfg::DistributedSql(_) => Kind::DistributedSql,
+            StoreCfg::Nosql(_) => Kind::Nosql,
+            StoreCfg::CacheKv(_) => Kind::CacheKv,
+        }
+    }
     pub fn kind_name(&self) -> &'static str {
-        self.kind.name()
+        self.kind().name()
+    }
+    pub(crate) fn flavor_name(&self) -> Option<&'static str> {
+        match self {
+            StoreCfg::Postgres(_) | StoreCfg::Mysql(_) => None,
+            StoreCfg::DistributedSql(c) => Some(match c.flavor {
+                DsqlFlavor::Yugabyte { .. } => "yugabyte",
+                DsqlFlavor::Tidb { .. } => "tidb",
+            }),
+            StoreCfg::Nosql(c) => Some(match c.flavor {
+                NosqlFlavor::Dynamodb { .. } => "dynamodb",
+                NosqlFlavor::CassandraLwt { .. } => "cassandra_lwt",
+            }),
+            StoreCfg::CacheKv(c) => Some(match c.flavor {
+                KvFlavor::Valkey => "valkey",
+                KvFlavor::Redis => "redis",
+                KvFlavor::Memcached => "memcached",
+            }),
+        }
+    }
+    pub fn is_sql(&self) -> bool {
+        SQL.contains(&self.kind())
+    }
+    pub fn max_connections(&self) -> Option<u32> {
+        match self {
+            StoreCfg::Postgres(c) => Some(c.max_connections),
+            StoreCfg::Mysql(c) => Some(c.max_connections),
+            StoreCfg::DistributedSql(c) => Some(c.max_connections),
+            StoreCfg::Nosql(_) | StoreCfg::CacheKv(_) => None,
+        }
+    }
+    pub fn replication(&self) -> &Replication {
+        match self {
+            StoreCfg::Postgres(c) => &c.replication,
+            StoreCfg::Mysql(c) => &c.replication,
+            StoreCfg::CacheKv(c) => &c.replication,
+            StoreCfg::DistributedSql(_) | StoreCfg::Nosql(_) => &NO_REPLICATION,
+        }
     }
 }
-
-pub const CAPABILITIES: &[Capability] = &[Capability {
-    kind: Kind::Postgres,
-    strategies: &[
-        "naive_rmw",
-        "select_for_update",
-        "optimistic",
-        "conditional_update",
-    ],
-    isolations: &[
-        Isolation::ReadCommitted,
-        Isolation::RepeatableRead,
-        Isolation::Serializable,
-    ],
-}];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -118,14 +323,29 @@ pub enum Target {
     },
 }
 
+// Unless noted, `usize` store fields index `Topology::stores`, `pooler` indexes
+// `Topology::poolers`, `queue` indexes `Topology::queues` and `payment` indexes
+// `Topology::payments`.
+
+#[derive(Clone, Debug)]
+pub struct StoreTopo {
+    pub box_ix: usize,
+    pub cfg: StoreCfg,
+}
+
 #[derive(Clone, Debug)]
 pub struct CheckoutTopo {
     pub box_ix: usize,
     pub cfg: CheckoutConfig,
-    /// Index into `Topology::stores`.
+    /// The resolved stock store.
     pub store: usize,
-    /// Index into `Topology::payments`.
     pub payment: Option<usize>,
+    /// The SQL/NoSQL store its pool connects to: the order store, or the stock store when it
+    /// is not a kv. `None` for kv stock with only a queue.
+    pub db: Option<usize>,
+    pub pooler: Option<usize>,
+    pub queue: Option<usize>,
+    pub lock_backend: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -137,13 +357,81 @@ pub struct LbTopo {
 }
 
 #[derive(Clone, Debug)]
+pub struct PoolerTopo {
+    pub box_ix: usize,
+    pub cfg: ConnectionPoolerConfig,
+    pub upstream: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct QueueTopo {
+    pub box_ix: usize,
+    pub cfg: QueueStreamConfig,
+}
+
+#[derive(Clone, Debug)]
+pub struct WorkerTopo {
+    pub box_ix: usize,
+    pub cfg: WorkerConfig,
+    pub queue: usize,
+    pub db: usize,
+    pub pooler: Option<usize>,
+    pub stock_store: Option<usize>,
+    pub payment: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RelayTopo {
+    pub box_ix: usize,
+    pub cfg: OutboxRelayConfig,
+    pub source: usize,
+    pub queue: usize,
+    pub pooler: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReconcilerTopo {
+    pub box_ix: usize,
+    pub cfg: ReconcilerConfig,
+    pub stock_store: Option<usize>,
+    pub order_store: Option<usize>,
+    pub payment: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExpiryTopo {
+    pub box_ix: usize,
+    pub cfg: ReservationExpiryConfig,
+    pub order_store: usize,
+    pub stock_store: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct FaultTopo {
+    pub at_ns: u64,
+    pub stores: Vec<usize>,
+    pub kind: FaultKind,
+}
+
+#[derive(Clone, Debug)]
 pub struct Topology {
     /// Box index of the buyers box.
     pub buyers: usize,
     pub checkouts: Vec<CheckoutTopo>,
-    pub stores: Vec<(usize, PostgresConfig)>,
+    /// The linked stores, in box order.
+    pub stores: Vec<StoreTopo>,
+    pub stock_store: usize,
+    /// Equals `stock_store` unless the stock store is a kv.
+    pub order_store: usize,
     pub payments: Vec<(usize, PaymentConfig)>,
     pub lbs: Vec<LbTopo>,
+    pub poolers: Vec<PoolerTopo>,
+    pub queues: Vec<QueueTopo>,
+    pub workers: Vec<WorkerTopo>,
+    pub relays: Vec<RelayTopo>,
+    pub reconcilers: Vec<ReconcilerTopo>,
+    pub expiry: Option<ExpiryTopo>,
+    pub faults: Vec<FaultTopo>,
     /// Where buyers send requests. A checkout front is `Replica { replica: 0 }`; the model
     /// round-robins across all of that checkout's replicas.
     pub front: Target,
@@ -151,101 +439,49 @@ pub struct Topology {
     pub box_ids: Vec<Ident>,
 }
 
-fn positive(who: &str, field: &str, v: u32) -> Result<(), String> {
-    if v == 0 {
-        return Err(format!("{who}: {field} must be > 0"));
-    }
-    Ok(())
-}
-
-fn prob(who: &str, field: &str, p: f64) -> Result<(), String> {
-    if !(0.0..=1.0).contains(&p) {
-        return Err(format!("{who}: {field} must be in [0, 1]"));
-    }
-    Ok(())
-}
-
-fn dist(who: &str, field: &str, d: &Dist) -> Result<(), String> {
-    let caps: &[(&str, u64)] = match *d {
-        Dist::Constant { ns } => &[("ns", ns)],
-        Dist::Uniform { min_ns, max_ns } => &[("min_ns", min_ns), ("max_ns", max_ns)],
-        Dist::Exponential { mean_ns } => &[("mean_ns", mean_ns)],
-        Dist::LogNormal { median_ns, sigma } => {
-            if !sigma.is_finite() || sigma < 0.0 {
-                return Err(format!("{who}: {field}.sigma must be finite and ≥ 0"));
+/// The `MODELLED` gate: the first box (design order) whose kind, or store strategy, has no
+/// model yet.
+pub(crate) fn check_modelled(p: &FlashSaleParams) -> Result<(), String> {
+    for b in &p.design.boxes {
+        let kind = Kind::of(&b.config).name();
+        if !MODELLED.contains(&kind) {
+            return Err(format!("{}: {kind} is not modelled yet", b.id.as_str()));
+        }
+        if let Some(store) = StoreCfg::of(&b.config) {
+            let tag = strategy_tag(store.strategy());
+            let allowed = MODELLED_STRATEGIES
+                .iter()
+                .find(|(k, _)| *k == kind)
+                .map_or(&[][..], |(_, s)| *s);
+            if !allowed.contains(&tag) {
+                return Err(format!(
+                    "{}: strategy {tag} is not modelled yet",
+                    b.id.as_str()
+                ));
             }
-            &[("median_ns", median_ns)]
-        }
-    };
-    for &(name, v) in caps {
-        if v > MAX_JS_INT {
-            return Err(format!("{who}: {field}.{name} must be ≤ {MAX_JS_INT}"));
         }
     }
     Ok(())
 }
 
-fn retry(who: &str, field: &str, r: &RetryPolicy) -> Result<(), String> {
-    positive(who, &format!("{field}.max_attempts"), r.max_attempts)?;
-    if let Backoff::Exponential { base_ms, cap_ms } | Backoff::FullJitter { base_ms, cap_ms } =
-        r.backoff
-        && base_ms > cap_ms
-    {
-        return Err(format!("{who}: {field}.backoff base_ms must be ≤ cap_ms"));
-    }
-    Ok(())
-}
-
-fn check_postgres(id: &str, c: &PostgresConfig) -> Result<(), String> {
-    let cap = CAPABILITIES
-        .iter()
-        .find(|c| c.kind == Kind::Postgres)
-        .ok_or("postgres capability missing")?;
-    let tag = strategy_tag(&c.strategy);
-    if !cap.strategies.contains(&tag) {
-        return Err(format!("{id}: strategy {tag} not supported by postgres"));
-    }
-    if !cap.isolations.contains(&c.isolation) {
-        let iso = isolation_name(c.isolation);
-        return Err(format!("{id}: isolation {iso} not supported by postgres"));
-    }
-    positive(id, "max_connections", c.max_connections)?;
-    positive(id, "cpu_cores", c.cpu_cores)?;
-    dist(id, "stmt_time", &c.stmt_time)?;
-    dist(id, "commit_time", &c.commit_time)
-}
-
-fn check_checkout(id: &str, c: &CheckoutConfig) -> Result<(), String> {
-    positive(id, "replicas", c.replicas)?;
-    positive(id, "threads_per_replica", c.threads_per_replica)?;
-    positive(id, "pool_size", c.pool_size)?;
-    positive(id, "db_timeout_ms", c.db_timeout_ms)?;
-    retry(id, "retry", &c.retry)?;
-    dist(id, "app_time", &c.app_time)?;
-    if u64::from(c.replicas) * u64::from(c.pool_size) > MAX_POOL_TOTAL {
-        return Err(format!(
-            "{id}: replicas × pool_size must be ≤ {MAX_POOL_TOTAL}"
-        ));
-    }
-    Ok(())
-}
-
-fn check_payment(id: &str, c: &PaymentConfig) -> Result<(), String> {
-    positive(id, "timeout_ms", c.timeout_ms)?;
-    prob(id, "fail_prob", c.fail_prob)?;
-    dist(id, "latency", &c.latency)
-}
-
-fn check_scenario(p: &FlashSaleParams) -> Result<(), String> {
+fn check_scenario(p: &FlashSaleParams, engine: EngineKind) -> Result<(), String> {
     use failcraft_schema::Arrival;
     let s = &p.scenario;
     let b = &s.buyers;
     if s.skus.is_empty() {
         return Err("scenario: skus must not be empty".into());
     }
+    if s.skus.len() > MAX_SKUS {
+        return Err(format!("scenario: at most {MAX_SKUS} skus"));
+    }
+    positive("scenario", "payment_window_ms", s.payment_window_ms)?;
     positive("scenario", "buyers.count", b.count)?;
-    if b.count > MAX_BUYERS {
-        return Err(format!("scenario: buyers.count must be ≤ {MAX_BUYERS}"));
+    // the flow engine models buyers as a mass, so neither cap applies to it
+    let exact = engine == EngineKind::Exact;
+    if exact && b.count > MAX_BUYERS {
+        return Err(format!(
+            "scenario: buyers.count must be ≤ {MAX_BUYERS} for the exact engine; use the flow engine for larger runs"
+        ));
     }
     positive("scenario", "buyers.timeout_ms", b.timeout_ms)?;
     match b.arrival {
@@ -267,6 +503,17 @@ fn check_scenario(p: &FlashSaleParams) -> Result<(), String> {
     )?;
     dist("scenario", "buyers.think_time", &b.think_time)?;
     retry("scenario", "buyers.retry", &b.retry)?;
+    if b.retry.max_attempts > MAX_CLIENT_ATTEMPTS {
+        return Err(format!(
+            "scenario: buyers.retry.max_attempts must be ≤ {MAX_CLIENT_ATTEMPTS}"
+        ));
+    }
+    // each buyer: max_attempts primary tries plus one double click
+    if exact && u64::from(b.count) * (u64::from(b.retry.max_attempts) + 1) > MAX_ATTEMPTS_TOTAL {
+        return Err(format!(
+            "scenario: buyers.count × (buyers.retry.max_attempts + 1) must be ≤ {MAX_ATTEMPTS_TOTAL}"
+        ));
+    }
     let mut seen = BTreeMap::new();
     for sku in &s.skus {
         if seen.insert(sku.id.as_str(), ()).is_some() {
@@ -316,9 +563,40 @@ fn lb_depths(kinds: &[Kind], http: &[Vec<usize>]) -> Result<Vec<u32>, usize> {
     Ok(depth)
 }
 
-pub fn validate(p: &FlashSaleParams) -> Result<Topology, String> {
+fn pooler_name(f: PoolerFlavor) -> &'static str {
+    match f {
+        PoolerFlavor::Pgbouncer => "pgbouncer",
+        PoolerFlavor::Proxysql => "proxysql",
+        PoolerFlavor::RdsProxy => "rds_proxy",
+    }
+}
+
+/// D10: which upstreams a pooler flavor may front.
+fn fronts(f: PoolerFlavor, up: &BoxConfig) -> bool {
+    match (f, up) {
+        (PoolerFlavor::Pgbouncer, BoxConfig::Postgres(_))
+        | (PoolerFlavor::Proxysql, BoxConfig::Mysql(_))
+        | (PoolerFlavor::RdsProxy, BoxConfig::Postgres(_) | BoxConfig::Mysql(_)) => true,
+        (PoolerFlavor::Pgbouncer, BoxConfig::DistributedSql(c)) => {
+            matches!(c.flavor, DsqlFlavor::Yugabyte { .. })
+        }
+        (PoolerFlavor::Proxysql, BoxConfig::DistributedSql(c)) => {
+            matches!(c.flavor, DsqlFlavor::Tidb { .. })
+        }
+        _ => false,
+    }
+}
+
+pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, String> {
     let boxes = &p.design.boxes;
     let n = boxes.len();
+    // before the O(boxes × links) scans below
+    if n > MAX_BOXES {
+        return Err(format!("design: at most {MAX_BOXES} boxes"));
+    }
+    if p.design.links.len() > MAX_LINKS {
+        return Err(format!("design: at most {MAX_LINKS} links"));
+    }
     let id = |i: usize| boxes[i].id.as_str();
     let kinds: Vec<Kind> = boxes.iter().map(|b| Kind::of(&b.config)).collect();
 
@@ -330,21 +608,25 @@ pub fn validate(p: &FlashSaleParams) -> Result<Topology, String> {
     }
 
     let mut links = Vec::with_capacity(p.design.links.len()); // (from, to, role)
+    let mut seen = BTreeMap::new();
     for l in &p.design.links {
+        let (from, to) = (l.from.as_str(), l.to.as_str());
         let find = |x: &Ident| {
-            ix.get(x.as_str()).copied().ok_or_else(|| {
-                format!(
-                    "link {}->{}: unknown box {}",
-                    l.from.as_str(),
-                    l.to.as_str(),
-                    x.as_str()
-                )
-            })
+            ix.get(x.as_str())
+                .copied()
+                .ok_or_else(|| format!("link {from}->{to}: unknown box {}", x.as_str()))
         };
-        links.push((find(&l.from)?, find(&l.to)?, l.role));
+        let (f, t, role) = (find(&l.from)?, find(&l.to)?, role_name(l.role));
+        if seen.insert((f, t, role), ()).is_some() {
+            return Err(format!("link {from}->{to}: duplicate {role} link"));
+        }
+        links.push((f, t, l.role));
     }
     for &(f, t, role) in &links {
-        if !ROLE_TABLE.contains(&(kinds[f], role, kinds[t])) {
+        let allowed = ROLE_TABLE
+            .iter()
+            .any(|&(k, r, to)| k == kinds[f] && r == role && to.contains(&kinds[t]));
+        if !allowed {
             return Err(format!(
                 "{}: {} link to {} ({}) not allowed",
                 id(f),
@@ -370,12 +652,21 @@ pub fn validate(p: &FlashSaleParams) -> Result<Topology, String> {
             .map(|&(_, t, _)| t)
             .collect()
     };
+    let has = |from: usize, role: Role| links.iter().any(|&(f, _, r)| f == from && r == role);
+    let first = |from: usize, role: Role| {
+        links
+            .iter()
+            .find(|&&(f, _, r)| f == from && r == role)
+            .map(|&(_, t, _)| t)
+    };
+    let kinds = &kinds;
+    let of_kind = |k: Kind| (0..n).filter(move |&i| kinds[i] == k);
     let http: Vec<Vec<usize>> = (0..n).map(|i| out(i, Role::Http)).collect();
 
     let [front_box] = http[buyers][..] else {
         return Err(format!("{}: needs exactly one http link", id(buyers)));
     };
-    for i in (0..n).filter(|&i| kinds[i] == Kind::LoadBalancer) {
+    for i in of_kind(Kind::LoadBalancer) {
         if http[i].is_empty() {
             return Err(format!("{}: needs at least one http target", id(i)));
         }
@@ -383,7 +674,7 @@ pub fn validate(p: &FlashSaleParams) -> Result<Topology, String> {
 
     // Cycles first: a cycle is a chain of unbounded length, so it must not hit the depth rule.
     let depth =
-        lb_depths(&kinds, &http).map_err(|v| format!("{}: http links form a cycle", id(v)))?;
+        lb_depths(kinds, &http).map_err(|v| format!("{}: http links form a cycle", id(v)))?;
     if depth[front_box] > MAX_LB_CHAIN {
         return Err(format!(
             "{}: more than {MAX_LB_CHAIN} load balancers in a chain",
@@ -398,7 +689,7 @@ pub fn validate(p: &FlashSaleParams) -> Result<Topology, String> {
             stack.extend(&http[v]);
         }
     }
-    for i in (0..n).filter(|&i| kinds[i] == Kind::Checkout) {
+    for i in of_kind(Kind::Checkout) {
         if !reached[i] {
             return Err(format!("{}: not reachable from buyers", id(i)));
         }
@@ -410,15 +701,284 @@ pub fn validate(p: &FlashSaleParams) -> Result<Topology, String> {
         }
     }
 
+    // P2b graph rules, in order; boxes in design order within each rule.
+    // 1. Poolers (D10).
     for (i, b) in boxes.iter().enumerate() {
-        match &b.config {
-            BoxConfig::Postgres(c) => check_postgres(id(i), c)?,
-            BoxConfig::Checkout(c) => check_checkout(id(i), c)?,
-            BoxConfig::Payment(c) => check_payment(id(i), c)?,
-            BoxConfig::Buyers {} | BoxConfig::LoadBalancer { .. } => {}
+        if let BoxConfig::ConnectionPooler(c) = &b.config {
+            let [up] = out(i, Role::Upstream)[..] else {
+                return Err(format!("{}: needs exactly one upstream link", id(i)));
+            };
+            if !fronts(c.flavor, &boxes[up].config) {
+                return Err(format!(
+                    "{}: {} cannot front {} ({})",
+                    id(i),
+                    pooler_name(c.flavor),
+                    id(up),
+                    kinds[up].name()
+                ));
+            }
         }
     }
-    check_scenario(p)?;
+    // A link target, seen through its pooler (rule 1 gave every pooler one upstream).
+    let resolve = |t: usize| match kinds[t] {
+        Kind::ConnectionPooler => first(t, Role::Upstream).unwrap_or(t),
+        _ => t,
+    };
+
+    // 2. One stock table, one order table (D2).
+    let same_store = |role: Role| -> Result<Option<usize>, String> {
+        let mut found = None;
+        for &(_, t, r) in &links {
+            if r != role {
+                continue;
+            }
+            let t = resolve(t);
+            match found {
+                None => found = Some(t),
+                Some(a) if a != t => {
+                    return Err(format!(
+                        "design: every {} link must reach the same store (found {} and {})",
+                        role_name(role),
+                        id(a),
+                        id(t)
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(found)
+    };
+    // Every checkout has exactly one stock_store link and the design has a checkout.
+    let stock = same_store(Role::StockStore)?.ok_or("design: needs a stock_store link")?;
+    let order_target = same_store(Role::OrderStore)?;
+    let stock_cfg =
+        StoreCfg::of(&boxes[stock].config).ok_or_else(|| format!("{}: not a store", id(stock)))?;
+    let kv_stock = kinds[stock] == Kind::CacheKv;
+
+    // 3. Where orders live.
+    if kv_stock {
+        for i in of_kind(Kind::Checkout) {
+            if !has(i, Role::OrderStore) && !has(i, Role::QueueProducer) {
+                return Err(format!(
+                    "{}: a cache_kv stock store needs an order_store or queue_producer link",
+                    id(i)
+                ));
+            }
+        }
+    } else {
+        for i in 0..n {
+            if let Some(t) = first(i, Role::OrderStore)
+                && resolve(t) != stock
+            {
+                return Err(format!(
+                    "{}: order_store must reach the stock store {}",
+                    id(i),
+                    id(stock)
+                ));
+            }
+        }
+    }
+    // With kv stock, a worker's order_store link exists once rule 5 passes.
+    let order = if kv_stock {
+        order_target.unwrap_or(stock)
+    } else {
+        stock
+    };
+    let checkout_db = |i: usize| {
+        if !kv_stock {
+            Some(stock)
+        } else {
+            has(i, Role::OrderStore).then_some(order)
+        }
+    };
+
+    // 4. Direct publish vs outbox.
+    for i in of_kind(Kind::Checkout) {
+        let qp = out(i, Role::QueueProducer);
+        if qp.len() > 1 {
+            return Err(format!("{}: at most one queue_producer link", id(i)));
+        }
+        if qp.is_empty() || checkout_db(i).is_none() {
+            continue;
+        }
+        let relay = of_kind(Kind::OutboxRelay).find(|&r| {
+            out(r, Role::OutboxSource)
+                .iter()
+                .any(|&s| resolve(s) == order)
+        });
+        if let Some(r) = relay {
+            return Err(format!(
+                "{}: publishes directly and through outbox relay {}; pick one",
+                id(i),
+                id(r)
+            ));
+        }
+    }
+
+    // 5. Workers, then queues (ruling P2b-5).
+    for i in of_kind(Kind::Worker) {
+        if out(i, Role::QueueConsumer).len() != 1 {
+            return Err(format!("{}: needs exactly one queue_consumer link", id(i)));
+        }
+        if out(i, Role::OrderStore).len() != 1 {
+            return Err(format!("{}: needs exactly one order_store link", id(i)));
+        }
+        if has(i, Role::PaymentProvider) && !has(i, Role::StockStore) {
+            return Err(format!(
+                "{}: a payment_provider link needs a stock_store link to restore stock",
+                id(i)
+            ));
+        }
+    }
+    let into = |to: usize, role: Role| links.iter().any(|&(_, t, r)| t == to && r == role);
+    for i in of_kind(Kind::QueueStream) {
+        if !into(i, Role::QueueProducer) || !into(i, Role::QueueConsumer) {
+            return Err(format!(
+                "{}: needs a queue_producer and a queue_consumer",
+                id(i)
+            ));
+        }
+    }
+
+    // 6. Outbox relays.
+    for i in of_kind(Kind::OutboxRelay) {
+        let (src, qp) = (out(i, Role::OutboxSource), out(i, Role::QueueProducer));
+        let ([s], [_]) = (&src[..], &qp[..]) else {
+            return Err(format!(
+                "{}: needs exactly one outbox_source and one queue_producer link",
+                id(i)
+            ));
+        };
+        if resolve(*s) != order {
+            return Err(format!(
+                "{}: outbox_source must reach the order store {}",
+                id(i),
+                id(order)
+            ));
+        }
+    }
+
+    // 7. Lock backend. 8. Replica stock checks.
+    let redis_lock = matches!(stock_cfg.strategy(), StockStrategy::RedisLock { .. });
+    for i in of_kind(Kind::Checkout) {
+        let lock = has(i, Role::LockBackend);
+        if redis_lock && !lock {
+            return Err(format!(
+                "{}: strategy redis_lock needs a lock_backend link",
+                id(i)
+            ));
+        }
+        if lock && !redis_lock {
+            return Err(format!(
+                "{}: lock_backend link needs strategy redis_lock on {}",
+                id(i),
+                id(stock)
+            ));
+        }
+    }
+    for (i, b) in boxes.iter().enumerate() {
+        if let BoxConfig::Checkout(c) = &b.config
+            && c.stock_check == StockCheck::Replica
+            && matches!(stock_cfg.replication(), Replication::None {})
+        {
+            return Err(format!(
+                "{}: stock_check replica needs replication on {}",
+                id(i),
+                id(stock)
+            ));
+        }
+    }
+
+    // 9. Reconcilers.
+    for (i, b) in boxes.iter().enumerate() {
+        if let BoxConfig::Reconciler(c) = &b.config {
+            if c.repair_stock && !(has(i, Role::StockStore) && has(i, Role::OrderStore)) {
+                return Err(format!(
+                    "{}: repair_stock needs a cache_kv stock_store link and an order_store link",
+                    id(i)
+                ));
+            }
+            if c.repair_payments && !(has(i, Role::OrderStore) && has(i, Role::PaymentProvider)) {
+                return Err(format!(
+                    "{}: repair_payments needs order_store and payment_provider links",
+                    id(i)
+                ));
+            }
+        }
+    }
+
+    // 10. Reservation expiry.
+    for i in of_kind(Kind::ReservationExpiry) {
+        if !has(i, Role::OrderStore) || !has(i, Role::StockStore) {
+            return Err(format!(
+                "{}: needs order_store and stock_store links",
+                id(i)
+            ));
+        }
+    }
+    if of_kind(Kind::ReservationExpiry).count() > 1 {
+        return Err("design: at most one reservation_expiry box".into());
+    }
+
+    // 11. Capabilities, on every store box.
+    for (i, b) in boxes.iter().enumerate() {
+        let Some(cfg) = StoreCfg::of(&b.config) else {
+            continue;
+        };
+        let cap = capability(&cfg);
+        let tag = strategy_tag(cfg.strategy());
+        if !cap.strategies.contains(&tag) {
+            return Err(format!(
+                "{}: strategy {tag} not supported by {}",
+                id(i),
+                cap.name()
+            ));
+        }
+        let iso = cfg.isolation();
+        if !cap.isolations.is_empty() && !cap.isolations.contains(&iso) {
+            return Err(format!(
+                "{}: isolation {} not supported by {}",
+                id(i),
+                isolation_name(iso),
+                cap.name()
+            ));
+        }
+    }
+
+    // 12. Values.
+    for (i, b) in boxes.iter().enumerate() {
+        check_box(id(i), &b.config)?;
+    }
+    if let StockStrategy::RowPerUnit { .. } = stock_cfg.strategy() {
+        for sku in &p.scenario.skus {
+            if sku.stock > MAX_ROW_PER_UNIT_STOCK {
+                return Err(format!(
+                    "scenario: sku {} stock must be ≤ {MAX_ROW_PER_UNIT_STOCK} for row_per_unit",
+                    sku.id.as_str()
+                ));
+            }
+        }
+        // The Units layout allocates a row + lock per unit; cap the total, not just each SKU.
+        let total: u64 = p.scenario.skus.iter().map(|s| s.stock).sum();
+        if total > MAX_ROW_PER_UNIT_STOCK {
+            return Err(format!(
+                "scenario: total sku stock must be ≤ {MAX_ROW_PER_UNIT_STOCK} for row_per_unit"
+            ));
+        }
+    }
+    let replicas: u64 = boxes
+        .iter()
+        .filter_map(|b| match &b.config {
+            BoxConfig::Checkout(c) => Some(u64::from(c.replicas)),
+            _ => None,
+        })
+        .sum();
+    if replicas > MAX_REPLICAS_TOTAL {
+        return Err(format!(
+            "design: total checkout replicas must be ≤ {MAX_REPLICAS_TOTAL}"
+        ));
+    }
+    check_scenario(p, engine)?;
     for (i, b) in boxes.iter().enumerate() {
         if let BoxConfig::Checkout(c) = &b.config
             && c.per_user_limit_check == PerUserLimitCheck::UniqueConstraint
@@ -428,6 +988,36 @@ pub fn validate(p: &FlashSaleParams) -> Result<Topology, String> {
                 "{}: unique_constraint requires per_user_limit 1 on every sku",
                 id(i)
             ));
+        }
+    }
+
+    // 13. Faults (D21): only a cache_kv with async replication fails over in P2b.
+    let played = |role: Role| -> Vec<usize> { (0..n).filter(|&i| into(i, role)).collect() };
+    for f in &p.scenario.faults {
+        let targets = played(f.target);
+        if targets.is_empty() {
+            return Err(format!(
+                "scenario: fault target {} is played by no box",
+                role_name(f.target)
+            ));
+        }
+        for &i in &targets {
+            match &boxes[i].config {
+                BoxConfig::CacheKv(c) if matches!(c.replication, Replication::Async { .. }) => {}
+                BoxConfig::CacheKv(_) => {
+                    return Err(format!(
+                        "scenario: failover of {} needs replication async",
+                        id(i)
+                    ));
+                }
+                _ => {
+                    return Err(format!(
+                        "scenario: failover of {} ({}) arrives in P2c",
+                        id(i),
+                        kinds[i].name()
+                    ));
+                }
+            }
         }
     }
 
@@ -452,32 +1042,124 @@ pub fn validate(p: &FlashSaleParams) -> Result<Topology, String> {
             _ => vec![Target::Lb(slot[i])],
         }
     };
-    let (mut checkouts, mut stores, mut payments, mut lbs) = (vec![], vec![], vec![], vec![]);
+    let mut stores = Vec::new();
+    let mut store_ix = vec![None; n];
+    for (i, b) in boxes.iter().enumerate() {
+        if let Some(cfg) = StoreCfg::of(&b.config)
+            && links.iter().any(|&(_, t, _)| t == i)
+        {
+            store_ix[i] = Some(stores.len());
+            stores.push(StoreTopo { box_ix: i, cfg });
+        }
+    }
+    // Every store a link reaches is in `stores`.
+    let st = |t: usize| store_ix[resolve(t)].expect("linked store");
+    let pooler_of = |t: usize| (kinds[t] == Kind::ConnectionPooler).then(|| slot[t]);
+    let slot_of = |t: usize| slot[t];
+
+    let mut topo = Topology {
+        buyers,
+        checkouts: vec![],
+        stores,
+        stock_store: st(stock),
+        order_store: st(order),
+        payments: vec![],
+        lbs: vec![],
+        poolers: vec![],
+        queues: vec![],
+        workers: vec![],
+        relays: vec![],
+        reconcilers: vec![],
+        expiry: None,
+        faults: vec![],
+        front: target(front_box)[0],
+        box_ids: boxes.iter().map(|b| b.id.clone()).collect(),
+    };
     for (i, b) in boxes.iter().enumerate() {
         match &b.config {
-            BoxConfig::Checkout(cfg) => checkouts.push(CheckoutTopo {
+            BoxConfig::Checkout(cfg) => topo.checkouts.push(CheckoutTopo {
                 box_ix: i,
                 cfg: cfg.clone(),
-                store: slot[out(i, Role::StockStore)[0]],
-                payment: out(i, Role::PaymentProvider).first().map(|&t| slot[t]),
+                store: st(stock),
+                payment: first(i, Role::PaymentProvider).map(slot_of),
+                db: checkout_db(i).map(st),
+                pooler: [
+                    first(i, Role::OrderStore),
+                    first(i, Role::StockStore).filter(|_| !kv_stock),
+                ]
+                .into_iter()
+                .flatten()
+                .find_map(pooler_of),
+                queue: first(i, Role::QueueProducer).map(slot_of),
+                lock_backend: first(i, Role::LockBackend).map(st),
             }),
-            BoxConfig::Postgres(c) => stores.push((i, c.clone())),
-            BoxConfig::Payment(c) => payments.push((i, c.clone())),
-            BoxConfig::LoadBalancer { algorithm } => lbs.push(LbTopo {
+            BoxConfig::Payment(c) => topo.payments.push((i, c.clone())),
+            BoxConfig::LoadBalancer { algorithm } => topo.lbs.push(LbTopo {
                 box_ix: i,
                 algorithm: *algorithm,
                 targets: http[i].iter().flat_map(|&t| target(t)).collect(),
             }),
-            BoxConfig::Buyers {} => {}
+            BoxConfig::ConnectionPooler(cfg) => topo.poolers.push(PoolerTopo {
+                box_ix: i,
+                cfg: cfg.clone(),
+                upstream: st(i),
+            }),
+            BoxConfig::QueueStream(cfg) => topo.queues.push(QueueTopo {
+                box_ix: i,
+                cfg: cfg.clone(),
+            }),
+            BoxConfig::Worker(cfg) => {
+                let order_link = out(i, Role::OrderStore)[0];
+                topo.workers.push(WorkerTopo {
+                    box_ix: i,
+                    cfg: cfg.clone(),
+                    queue: slot[out(i, Role::QueueConsumer)[0]],
+                    db: st(order_link),
+                    pooler: pooler_of(order_link),
+                    stock_store: first(i, Role::StockStore).map(st),
+                    payment: first(i, Role::PaymentProvider).map(slot_of),
+                });
+            }
+            BoxConfig::OutboxRelay(cfg) => {
+                let source = out(i, Role::OutboxSource)[0];
+                topo.relays.push(RelayTopo {
+                    box_ix: i,
+                    cfg: cfg.clone(),
+                    source: st(source),
+                    queue: slot[out(i, Role::QueueProducer)[0]],
+                    pooler: pooler_of(source),
+                });
+            }
+            BoxConfig::Reconciler(cfg) => topo.reconcilers.push(ReconcilerTopo {
+                box_ix: i,
+                cfg: cfg.clone(),
+                stock_store: first(i, Role::StockStore).map(st),
+                order_store: first(i, Role::OrderStore).map(st),
+                payment: first(i, Role::PaymentProvider).map(slot_of),
+            }),
+            BoxConfig::ReservationExpiry(cfg) => {
+                topo.expiry = Some(ExpiryTopo {
+                    box_ix: i,
+                    cfg: cfg.clone(),
+                    order_store: st(out(i, Role::OrderStore)[0]),
+                    stock_store: st(out(i, Role::StockStore)[0]),
+                })
+            }
+            _ => {}
         }
     }
-    Ok(Topology {
-        buyers,
-        checkouts,
-        stores,
-        payments,
-        lbs,
-        front: target(front_box)[0],
-        box_ids: boxes.iter().map(|b| b.id.clone()).collect(),
-    })
+    topo.faults = p
+        .scenario
+        .faults
+        .iter()
+        .map(|f| FaultTopo {
+            at_ns: u64::from(f.at_ms) * 1_000_000,
+            stores: played(f.target)
+                .into_iter()
+                .filter_map(|i| store_ix[i])
+                .collect(),
+            kind: f.kind.clone(),
+        })
+        .collect();
+    Ok(topo)
 }

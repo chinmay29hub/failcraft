@@ -10,7 +10,7 @@ const config = {
   images: { unoptimized: true },
   trailingSlash: true,
   // Workspace packages ship TypeScript source.
-  transpilePackages: ["@failcraft/engine-client"],
+  transpilePackages: ["@failcraft/engine-client", "@failcraft/sim-flashsale-ui"],
   turbopack: { root },
 };
 

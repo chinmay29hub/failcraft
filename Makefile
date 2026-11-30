@@ -1,10 +1,10 @@
-.PHONY: setup schema schema-check wasm engine-assets test e2e goldens ci cli go-test go-lint services-image go-integration
+.PHONY: setup schema schema-check wasm engine-assets test e2e visual visual-update goldens ci cli go-test go-lint services-image go-integration perf cli-sims wasi cli-wasm cli-web cli-assets e2e-real scripts-test xval go-vet-k8s k8s-it
 
 VERSION ?= dev
 GO_MODULES := cli services
 
 setup:
-	rustup target add wasm32-unknown-unknown
+	rustup target add wasm32-unknown-unknown wasm32-wasip1
 	@v=$$(awk '/^name = "wasm-bindgen"$$/ {f=1; next} f && /^version = / {gsub(/"/,"",$$3); print $$3; exit}' Cargo.lock); \
 	if [ -n "$$v" ]; then cargo install wasm-bindgen-cli --locked --version $$v; \
 	else echo "wasm-bindgen not found in Cargo.lock; skipping wasm-bindgen-cli install"; fi
@@ -21,6 +21,9 @@ schema-check:
 wasm:
 	cargo build --locked -p failcraft-engine-wasm --target wasm32-unknown-unknown --release && wasm-bindgen --target web --out-dir packages/engine-wasm/pkg target/wasm32-unknown-unknown/release/failcraft_engine_wasm.wasm
 
+wasi:
+	cargo build --locked -p failcraft-engine-wasi --target wasm32-wasip1 --release
+
 engine-assets:
 	$(MAKE) wasm && pnpm --filter @failcraft/engine-client build-worker
 
@@ -30,29 +33,78 @@ test:
 e2e:
 	$(MAKE) engine-assets && pnpm --filter @failcraft/web build && pnpm --filter @failcraft/web e2e
 
+visual:
+	$(MAKE) engine-assets && pnpm --filter @failcraft/web build && FAILCRAFT_VISUAL=1 pnpm --filter @failcraft/web exec playwright test e2e/visual.spec.ts --project=chromium
+
+visual-update:
+	$(MAKE) engine-assets && pnpm --filter @failcraft/web build && FAILCRAFT_VISUAL=1 pnpm --filter @failcraft/web exec playwright test e2e/visual.spec.ts --project=chromium --update-snapshots
+
 goldens:
 	UPDATE_GOLDENS=1 cargo test --locked -p failcraft-registry --test golden
+
+perf:
+	cargo test --release --locked -p failcraft-sim-flashsale --test perf -- --ignored --nocapture
+
+xval:
+	cargo test --release --locked -p failcraft-sim-flashsale --test xval -- --ignored --nocapture
 
 ci:
 	cargo fmt --check
 	cargo clippy --locked --workspace --all-targets -- -D warnings
 	$(MAKE) schema-check
 	$(MAKE) test
+	$(MAKE) xval
 	pnpm typecheck
 	pnpm lint
 	$(MAKE) e2e
+	$(MAKE) go-lint
+	$(MAKE) go-test
+	$(MAKE) scripts-test
 
-cli:
+scripts-test:
+	node --test scripts/*.test.mjs
+
+cli: cli-assets
 	cd cli && go build -trimpath -ldflags "-X main.version=$(VERSION)" -o ../bin/failcraft ./cmd/failcraft
 
-go-test:
+cli-sims:
+	rm -rf cli/internal/assets/dist/flashsale
+	mkdir -p cli/internal/assets/dist/flashsale
+	cp -R testdata/flashsale/presets testdata/flashsale/scenarios cli/internal/assets/dist/flashsale/
+
+cli-wasm: wasi
+	mkdir -p cli/internal/assets/dist
+	cp target/wasm32-wasip1/release/failcraft-engine-wasi.wasm cli/internal/assets/dist/engine.wasm
+
+cli-web: engine-assets
+	pnpm --filter @failcraft/web build
+	rm -rf cli/internal/assets/dist/web
+	cp -R apps/web/out cli/internal/assets/dist/web
+
+cli-assets: cli-wasm cli-sims cli-web
+
+go-test: cli-wasm cli-sims
 	for m in $(GO_MODULES); do (cd $$m && go test -race ./...) || exit 1; done
 
 go-lint:
 	for m in $(GO_MODULES); do (cd $$m && golangci-lint run ./...) || exit 1; done
+
+# Compile-checks the owner-only k8s-tagged code (go-lint lints it via .golangci.yml build-tags). Runs no test.
+go-vet-k8s:
+	cd cli && go vet -tags k8s ./...
+
+# Owner only (rulings P8-4, P8-5): creates a real kind cluster on local Docker. Refuses inside Claude Code.
+# The refusal runs before anything builds, also under make -j.
+k8s-it:
+	@test -z "$$CLAUDECODE" || { echo "k8s-it is owner-only: run it from your own terminal"; exit 1; }
+	$(MAKE) cli-wasm cli-sims services-image
+	cd cli && FAILCRAFT_K8S_IT=1 go test -tags k8s -count=1 -timeout 60m ./...
 
 services-image:
 	docker build -t failcraft-services:dev services
 
 go-integration: services-image
 	for m in $(GO_MODULES); do (cd $$m && go test -race -tags integration ./...) || exit 1; done
+
+e2e-real: cli services-image
+	cd cli && go test -tags e2e -count=1 -timeout 45m ./e2e/...

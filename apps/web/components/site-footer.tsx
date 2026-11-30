@@ -4,7 +4,7 @@ import { NAV_LINKS } from "@/lib/site";
 
 export function SiteFooter() {
   return (
-    <footer className="mt-16 bg-bg-100 shadow-[0_-1px_0_0_var(--gray-400)]">
+    <footer data-site-chrome className="mt-16 bg-bg-100 shadow-[0_-1px_0_0_var(--gray-400)]">
       <div className="mx-auto flex max-w-[1440px] flex-col gap-6 px-4 py-8 sm:px-8">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">

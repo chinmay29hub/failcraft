@@ -20,6 +20,23 @@ pub struct Check {
     pub status: CheckStatus,
     pub value: f64,
     pub witnesses: Vec<Vec<u64>>,
+    /// Set on real-mode and flow-engine estimates; exact model output never carries it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub estimate: bool,
+    /// Set on flow-engine estimates only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncertainty: Option<Uncertainty>,
+}
+
+/// 90% interval of an estimated check value (flow engine).
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+pub struct Uncertainty {
+    pub lo: f64,
+    pub hi: f64,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +65,8 @@ pub struct SkuOutcome {
     pub confirmed: u64,
     pub true_remaining: i64,
     pub row_value: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_value: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -76,6 +95,27 @@ pub enum DomainEventKind {
     PaymentFailed,
     Rejected { reason: RejectReason },
     Restored { sku: SkuId, value: i64 },
+    Reserved { sku: SkuId, value: i64 },
+    Published { message: u32 },
+    Delivered { message: u32 },
+    Acked { message: u32 },
+    DeadLettered { message: u32 },
+    WorkerCrashed,
+    PaymentPending,
+    PaymentRefunded,
+    Webhook { status: PaymentEvent },
+    Expired { order: u32 },
+    Reconciled { sku: SkuId, value: i64 },
+    Failover { lost: u32 },
+    LockExpired { sku: SkuId },
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentEvent {
+    Captured,
+    Declined,
+    Refunded,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +127,10 @@ pub enum AbortReason {
     UniqueViolation,
     OptimisticConflict,
     PaymentTimeout,
+    Deadlock,
+    Throttled,
+    CasTimeout,
+    Fencing,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]

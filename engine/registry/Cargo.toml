@@ -7,5 +7,6 @@ version.workspace = true
 [dependencies]
 failcraft-engine-core = { path = "../core" }
 failcraft-schema = { path = "../../schema" }
+failcraft-sim-flashsale = { path = "../../sims/flashsale/model" }
 failcraft-sim-toy = { path = "../../sims/toy/model" }
 serde_json.workspace = true

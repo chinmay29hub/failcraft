@@ -1,0 +1,457 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/spf13/cobra"
+
+	"github.com/chinmay29hub/failcraft/cli/internal/assets"
+	"github.com/chinmay29hub/failcraft/cli/internal/docker"
+	"github.com/chinmay29hub/failcraft/cli/internal/engine"
+	"github.com/chinmay29hub/failcraft/cli/internal/faults"
+	"github.com/chinmay29hub/failcraft/cli/internal/flashsale"
+	"github.com/chinmay29hub/failcraft/cli/internal/images"
+	"github.com/chinmay29hub/failcraft/cli/internal/loadgen"
+	realrun "github.com/chinmay29hub/failcraft/cli/internal/run"
+	"github.com/chinmay29hub/failcraft/cli/internal/stack"
+)
+
+const servicePort = 8080
+
+var seedArgRE = regexp.MustCompile(`^[0-9a-f]{1,16}$`)
+
+// deps connects to the stack that is up, on its target.
+func (a *app) deps(ctx context.Context, sim string) (realrun.Deps, stack.State, func(), error) {
+	home, err := stack.Home()
+	if err != nil {
+		return realrun.Deps{}, stack.State{}, nil, err
+	}
+	st, err := stack.LoadState(home, sim)
+	if err != nil || st.Target != "k8s" {
+		return a.stackDeps(ctx, sim) // it reports a missing or broken stack.json
+	}
+	deps, closeDB, err := a.kubeStackDeps(ctx, st)
+	return deps, st, closeDB, err
+}
+
+// firstID is the id of the design's first box of kind, or "".
+func firstID(d flashsale.Design, kind string) string {
+	if v := d.IDsOfKind(kind); len(v) > 0 {
+		return v[0]
+	}
+	return ""
+}
+
+// stackDeps connects to a running stack: its database, load balancer, checkout replicas and payment box.
+func (a *app) stackDeps(ctx context.Context, sim string) (deps realrun.Deps, st stack.State, closeDB func(), err error) {
+	home, err := stack.Home()
+	if err != nil {
+		return deps, st, nil, err
+	}
+	if st, err = stack.LoadState(home, sim); errors.Is(err, stack.ErrNoStack) {
+		return deps, st, nil, fmt.Errorf("no stack is up: run `failcraft up %s`", sim)
+	} else if err != nil {
+		return deps, st, nil, err
+	}
+	// This path unpauses and starts containers: never in a project that is not failcraft's (a stack.json from
+	// before the prefix rule, or edited by hand).
+	if err := stack.CheckProject(st.Project); err != nil {
+		return deps, st, nil, exitError{code: 2, err: fmt.Errorf("stack.json: %w", err)}
+	}
+	d, err := flashsale.ParseDesign(st.Design)
+	if err != nil {
+		return deps, st, nil, err
+	}
+	var own *flashsale.OwnPostgres // the DSN is checked again, as on up (D6)
+	if st.OwnPostgres != "" {
+		o, err := flashsale.ParseOwnPostgres(ctx, st.OwnPostgres, a.lookup)
+		if err != nil {
+			return deps, st, nil, ownExit(err)
+		}
+		own = &o
+	}
+	dc := a.docker.In(stack.Dir(home, sim))
+	cs, err := dc.ComposePs(ctx, st.Project)
+	if err != nil {
+		return deps, st, nil, err
+	}
+	var fx *faults.Executor
+	if api, ok := stack.Endpoints(cs)[flashsale.ToxiproxyService][flashsale.ToxiproxyAPIPort]; ok {
+		fx = &faults.Executor{Toxi: &faults.Toxiproxy{Base: "http://" + api}, Docker: dc, Project: st.Project, Targets: faults.TargetsFor(d, own != nil)}
+	}
+	// A CLI killed during a fault run can leave a target paused or stopped, and connecting to a paused Postgres
+	// hangs. Undo the faults before connecting; Execute undoes them again under the stack's lock, toxics included.
+	undone := false
+	if fx != nil && leftoverFault(cs, fx.Targets) {
+		cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		err := fx.Cleanup(cctx)
+		cancel()
+		if err != nil {
+			return deps, st, nil, fmt.Errorf("undo leftover faults: %w", err)
+		}
+		if cs, err = dc.ComposePs(ctx, st.Project); err != nil {
+			return deps, st, nil, err
+		}
+		undone = true
+	}
+	eps := stack.Endpoints(cs)
+	url := func(svc string) (string, error) {
+		hp, ok := eps[svc][servicePort]
+		if !ok {
+			return "", fmt.Errorf("%s has no published port: is the stack up? run `failcraft up %s`", svc, sim)
+		}
+		return "http://" + hp, nil
+	}
+	ids := func(kind string) string { return firstID(d, kind) }
+	ep := realrun.Endpoints{}
+	if ep.LB, err = url(ids("load_balancer")); err != nil {
+		return deps, st, nil, err
+	}
+	checkout := ids("checkout")
+	replicaRE := regexp.MustCompile("^" + regexp.QuoteMeta(checkout) + `-\d+$`)
+	for _, svc := range slices.Sorted(func(yield func(string) bool) {
+		for s := range eps {
+			if replicaRE.MatchString(s) && !yield(s) {
+				return
+			}
+		}
+	}) {
+		u, err := url(svc)
+		if err != nil {
+			return deps, st, nil, err
+		}
+		ep.Checkouts = append(ep.Checkouts, u)
+	}
+	if len(ep.Checkouts) == 0 {
+		return deps, st, nil, fmt.Errorf("no checkout replica is published: is the stack up? run `failcraft up %s`", sim)
+	}
+	if pay := ids("payment"); pay != "" {
+		if ep.Fakepay, err = url(pay); err != nil {
+			return deps, st, nil, err
+		}
+	}
+	pg := ids("postgres")
+	var conn *pgx.Conn
+	switch {
+	case own != nil: // the store is never killed, so there is nothing to reconnect to
+		if conn, err = flashsale.ConnectOwn(ctx, *own); err != nil {
+			return deps, st, nil, ownExit(err)
+		}
+	case undone: // a store started again needs a moment, and may be published on another port
+		if conn, err = reconnectPG(ctx, dc, st.Project, pg, st.Secrets.PGSuper); err != nil {
+			return deps, st, nil, fmt.Errorf("connect to postgres: %w", err)
+		}
+	default:
+		hp, ok := eps[pg][postgresPort]
+		if !ok {
+			return deps, st, nil, fmt.Errorf("postgres %q has no published port: is the stack up? run `failcraft up %s`", pg, sim)
+		}
+		if conn, err = pgx.Connect(ctx, flashsale.SuperDSN(hp, st.Secrets.PGSuper)); err != nil {
+			return deps, st, nil, fmt.Errorf("connect to postgres: %w", err)
+		}
+	}
+	eng, err := a.eng(ctx)
+	if err != nil {
+		_ = conn.Close(ctx)
+		return deps, st, nil, err
+	}
+	var ownVersion string
+	if own != nil {
+		err = conn.QueryRow(ctx, "SHOW server_version").Scan(&ownVersion)
+	}
+	var env engine.Environment
+	if err == nil {
+		var svcs []stack.Service
+		if svcs, err = renderServices(d, st, own); err == nil {
+			env, err = realrun.CaptureEnvironment(ctx, a.docker, svcs, version, ownVersion)
+		}
+	}
+	if err != nil {
+		_ = conn.Close(ctx)
+		return deps, st, nil, err
+	}
+	deps = realrun.Deps{Engine: eng, DB: conn, Endpoints: ep, Design: d, Env: env, HTTP: &http.Client{Timeout: 10 * time.Second}}
+	if own == nil {
+		deps.Reconnect = func(ctx context.Context) (*pgx.Conn, error) {
+			return reconnectPG(ctx, dc, st.Project, pg, st.Secrets.PGSuper)
+		}
+	}
+	deps.Faults = fx
+	return deps, st, func() { _ = conn.Close(context.WithoutCancel(ctx)) }, nil
+}
+
+// leftoverFault reports whether a fault target's container is paused or stopped: only a fault does that.
+func leftoverFault(cs []docker.Container, targets map[string]faults.Target) bool {
+	for _, c := range cs {
+		for _, t := range targets {
+			if slices.Contains(t.Services, c.Service) && c.State != "running" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// reconnectPG opens a new superuser connection after the store was killed or restarted. A restarted container
+// may be published on another host port and needs a moment to accept connections, so it looks the port up
+// again and retries for up to 60 s.
+func reconnectPG(ctx context.Context, dc docker.Client, project, pg, password string) (*pgx.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	var last error
+	for {
+		cs, err := dc.ComposePs(ctx, project)
+		if err == nil {
+			if hp, ok := stack.Endpoints(cs)[pg][postgresPort]; ok {
+				var c *pgx.Conn
+				if c, err = pgx.Connect(ctx, flashsale.SuperDSN(hp, password)); err == nil {
+					return c, nil
+				}
+			} else {
+				err = fmt.Errorf("postgres %q has no published port", pg)
+			}
+		}
+		last = err
+		select {
+		case <-ctx.Done():
+			return nil, last
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// renderServices renders the stack's services (to name the images the run used).
+func renderServices(d flashsale.Design, st stack.State, own *flashsale.OwnPostgres) ([]stack.Service, error) {
+	table, err := images.Load()
+	if err != nil {
+		return nil, err
+	}
+	return flashsale.Services(d, flashsale.RenderOptions{Images: table, Secrets: st.Secrets, Observability: st.Observability, Own: own})
+}
+
+// progress prints the one-line status of a run every 500 ms, from the updates the run publishes.
+type progress struct {
+	mu                 sync.Mutex
+	planned, completed uint64
+	nowNs              uint64
+	ok, soldOut, errs  uint64
+	p99Ns              uint64
+	buyersBox          string
+}
+
+func (p *progress) publish(updates []json.RawMessage) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, u := range updates {
+		var m struct {
+			Type    string                  `json:"type"`
+			NowNs   uint64                  `json:"now_ns"`
+			Events  uint64                  `json:"events_processed"`
+			Buckets []engine.BucketSnapshot `json:"buckets"`
+		}
+		if json.Unmarshal(u, &m) != nil {
+			continue
+		}
+		switch m.Type {
+		case "progress":
+			p.nowNs, p.completed = m.NowNs, m.Events
+		case "metrics":
+			for _, b := range m.Buckets {
+				p.ok += b.Counters[flashsale.MetricID("requests_total", "box", p.buyersBox, "outcome", engine.OutcomeOK)]
+				p.soldOut += b.Counters[flashsale.MetricID("requests_total", "box", p.buyersBox, "outcome", engine.OutcomeSoldOut)]
+				p.errs += b.Counters[flashsale.MetricID("requests_total", "box", p.buyersBox, "outcome", engine.OutcomeError)] +
+					b.Counters[flashsale.MetricID("requests_total", "box", p.buyersBox, "outcome", engine.OutcomeTimeout)]
+				if h, ok := b.Histograms[flashsale.MetricID("latency_ns", "box", p.buyersBox)]; ok {
+					p.p99Ns = h.P99Ns
+				}
+			}
+		}
+	}
+}
+
+func (p *progress) line() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return fmt.Sprintf("t=%.1fs  sent %d/%d  ok %d  sold_out %d  errors %d  p99 %s",
+		float64(p.nowNs)/1e9, p.completed, p.planned, p.ok, p.soldOut, p.errs, time.Duration(p.p99Ns).Round(time.Millisecond)) //nolint:gosec // latency, far below 2^63
+}
+
+func newRunCmd(a *app) *cobra.Command {
+	var scenarioArg, seed, faultsPath string
+	var durationMS uint64
+	var maxLag time.Duration
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "run [sim]",
+		Short: "Run the design on the stack that is up and judge the result",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			sim := flashsale.SimID
+			if len(args) == 1 {
+				sim = args[0]
+			}
+			if sim != flashsale.SimID {
+				return fmt.Errorf("unknown sim %q: only %q runs for real", sim, flashsale.SimID)
+			}
+			if !seedArgRE.MatchString(seed) {
+				return fmt.Errorf("invalid --seed %q: use up to 16 lowercase hex digits", seed)
+			}
+			seed = strings.Repeat("0", 16-len(seed)) + seed
+			simFS, err := assets.Sim(sim)
+			if err != nil {
+				return err
+			}
+			scenario, err := flashsale.ResolveScenario(simFS, scenarioArg)
+			if err != nil {
+				return err
+			}
+			var fs []faults.Fault
+			if faultsPath != "" {
+				if fs, err = faults.Load(faultsPath); err != nil {
+					return err
+				}
+			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM) // faults are undone on either
+			defer stop()
+			deps, st, closeDB, err := a.deps(ctx, sim)
+			if err != nil {
+				return err
+			}
+			defer closeDB()
+			request, err := realrun.BuildRequest(st.Design, scenario, seed, durationMS)
+			if err != nil {
+				return err
+			}
+			if err := deps.Engine.Validate(ctx, request); err != nil {
+				return err
+			}
+			targets := faults.TargetsFor(deps.Design, st.OwnPostgres != "")
+			if deps.Faults != nil { // what this target can act on (no containers on Kubernetes)
+				targets = deps.Faults.Targets
+			}
+			if err := faults.Validate(fs, targets); err != nil {
+				return err
+			}
+			sched, err := deps.Engine.Schedule(ctx, request)
+			if err != nil {
+				return err
+			}
+			pr := &progress{buyersBox: deps.Design.IDsOfKind("buyers")[0]}
+			for _, p := range sched.Plans {
+				pr.planned++
+				if p.DoubleClickNs != nil {
+					pr.planned++
+				}
+			}
+			done := make(chan struct{})
+			var tickers sync.WaitGroup
+			tickers.Go(func() {
+				tk := time.NewTicker(500 * time.Millisecond)
+				defer tk.Stop()
+				for {
+					select {
+					case <-done:
+						return
+					case <-tk.C:
+						_, _ = fmt.Fprintln(a.errOut, pr.line())
+					}
+				}
+			})
+			rf, ledger, err := realrun.Execute(ctx, deps, realrun.Options{Request: request, Gen: loadgen.Config{MaxLag: maxLag}, Faults: fs}, pr.publish)
+			close(done)
+			tickers.Wait()
+			if errors.Is(err, loadgen.ErrBehind) || errors.Is(err, loadgen.ErrOverload) {
+				return exitError{code: 3, err: err}
+			}
+			if err != nil {
+				return err
+			}
+			home, err := stack.Home()
+			if err != nil {
+				return err
+			}
+			id, err := realrun.Save(home, rf, ledger, st.DesignID)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				enc := json.NewEncoder(a.out)
+				return enc.Encode(rf)
+			}
+			printChecks(a, rf.Summary)
+			printSaved(a, home, id)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&scenarioArg, "scenario", "", "scenario name or the path of a scenario file (default alibaba-2012-mini)")
+	cmd.Flags().StringVar(&seed, "seed", "2a", "seed, up to 16 hex digits")
+	cmd.Flags().Uint64Var(&durationMS, "duration-ms", 10000, "how long buyers keep arriving, in milliseconds")
+	cmd.Flags().DurationVar(&maxLag, "max-lag", 50*time.Millisecond, "fail the run when the generator sends a request later than this")
+	cmd.Flags().StringVar(&faultsPath, "faults", "", "path of a JSON file with the faults to inject (at_ms, role, kind, ...)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the run file as JSON on stdout")
+	return cmd
+}
+
+// printChecks prints the checks table of a real run: status, value, the estimate label and the first witness.
+func printSaved(a *app, home, id string) {
+	_, _ = fmt.Fprintf(a.out, "\nrun saved: %s\n  file: %s\n  failcraft export %s\n", id, filepath.Join(home, "runs", id, "run.json.gz"), id)
+}
+
+func printChecks(a *app, s engine.RunSummary) {
+	var sum struct {
+		Checks []struct {
+			ID        string     `json:"id"`
+			Status    string     `json:"status"`
+			Value     float64    `json:"value"`
+			Witnesses [][]uint64 `json:"witnesses"`
+			Estimate  bool       `json:"estimate"`
+		} `json:"checks"`
+		WitnessEvents []struct {
+			ID    uint64 `json:"id"`
+			TNs   uint64 `json:"t_ns"`
+			Box   string `json:"box"`
+			Buyer uint32 `json:"buyer"`
+			Kind  struct {
+				Type string `json:"type"`
+			} `json:"kind"`
+		} `json:"witness_events"`
+	}
+	if err := json.Unmarshal(s.SimSummary, &sum); err != nil {
+		_, _ = fmt.Fprintln(a.errOut, "cannot read the checks:", err)
+		return
+	}
+	_, _ = fmt.Fprintf(a.out, "%-20s %-6s %10s\n", "CHECK", "STATUS", "VALUE")
+	for _, c := range sum.Checks {
+		label := ""
+		if c.Estimate {
+			label = "  (estimate)"
+		}
+		_, _ = fmt.Fprintf(a.out, "%-20s %-6s %10g%s\n", c.ID, c.Status, c.Value, label)
+		if len(c.Witnesses) == 0 {
+			continue
+		}
+		var parts []string
+		for _, id := range c.Witnesses[0] {
+			for _, e := range sum.WitnessEvents {
+				if e.ID == id {
+					parts = append(parts, fmt.Sprintf("%s by buyer %d at %.3fs", e.Kind.Type, e.Buyer, float64(e.TNs)/1e9))
+				}
+			}
+		}
+		_, _ = fmt.Fprintf(a.out, "  witness: %s\n", strings.Join(parts, "; "))
+	}
+}

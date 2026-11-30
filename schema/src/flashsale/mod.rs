@@ -2,6 +2,7 @@
 
 mod design;
 mod output;
+mod real;
 mod scenario;
 
 use std::borrow::Cow;
@@ -10,14 +11,23 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize};
 
 pub use design::{
-    Backoff, BoxConfig, BoxSpec, CheckoutConfig, Design, Isolation, LbAlgorithm, Link,
-    PaymentConfig, PerUserLimitCheck, PostgresConfig, RetryPolicy, Role, StockStrategy,
+    Backoff, BoxConfig, BoxSpec, Broker, CacheKvConfig, Capture, CheckoutConfig,
+    ConnectionPoolerConfig, Design, DistributedSqlConfig, DsqlFlavor, GcPause, Isolation,
+    KafkaConsumer, KvFlavor, LbAlgorithm, Link, LockScope, MysqlConfig, NosqlConfig, NosqlFlavor,
+    OffsetCommit, OnEmpty, OutboxMode, OutboxRelayConfig, PartitionKey, PaymentConfig, PendingMode,
+    PerUserLimitCheck, PoolMode, PoolerFlavor, PostgresConfig, QueueStreamConfig, Rebalance,
+    ReconcilerConfig, Replication, ReservationExpiryConfig, RetryPolicy, Role, StatusCheck,
+    StockCheck, StockStrategy, Webhooks, WorkerConfig, no_retry,
 };
 pub use output::{
     AbortReason, Check, CheckId, CheckStatus, DomainEvent, DomainEventKind, FlashSaleSummary,
-    RejectReason, SkuOutcome,
+    PaymentEvent, RejectReason, SkuOutcome, Uncertainty,
 };
-pub use scenario::{Arrival, BuyersSpec, Scenario, Sku};
+pub use real::{
+    BuyerPlan, BuyerSchedule, DbSnapshot, LedgerEntry, OrderRow, OrderStatus, Outcome,
+    PaymentRecord, PaymentStatus, RealRunInput, RequestKind, SkuRow,
+};
+pub use scenario::{Arrival, BuyersSpec, Fault, FaultKind, Scenario, Sku};
 
 const IDENT_PATTERN: &str = "^[a-z][a-z0-9-]{0,31}$";
 
@@ -237,11 +247,225 @@ mod tests {
             status: CheckStatus::Warn,
             value: 0.5,
             witnesses: vec![vec![1, 2]],
+            estimate: false,
+            uncertainty: None,
         };
         assert_eq!(
             serde_json::to_value(&c).unwrap(),
             serde_json::json!(
         {"id":"payment_order_match","status":"warn","value":0.5,"witnesses":[[1,2]]})
+        );
+        let est = Check {
+            estimate: true,
+            ..c.clone()
+        };
+        let v = serde_json::to_value(&est).unwrap();
+        assert_eq!(v["estimate"], true);
+        let mut no_flag = v;
+        no_flag.as_object_mut().unwrap().remove("estimate");
+        assert_eq!(serde_json::from_value::<Check>(no_flag).unwrap(), c);
+    }
+    #[test]
+    fn check_uncertainty_is_optional() {
+        use serde_json::json;
+        let c: Check = serde_json::from_value(
+            json!({"id":"oversold","status":"pass","value":0.0,"witnesses":[]}),
+        )
+        .unwrap();
+        assert_eq!(c.uncertainty, None);
+        assert!(!serde_json::to_string(&c).unwrap().contains("uncertainty"));
+        let e = Check {
+            estimate: true,
+            uncertainty: Some(Uncertainty { lo: 1.5, hi: 9.0 }),
+            ..c
+        };
+        assert_eq!(
+            serde_json::to_value(&e).unwrap()["uncertainty"],
+            json!({"lo":1.5,"hi":9.0})
+        );
+    }
+
+    const P2B_SHAPE: &str = r#"{"design":{"boxes":[
+  {"id":"buyers","kind":"buyers"},
+  {"id":"checkout","kind":"checkout","replicas":1,"threads_per_replica":4,"pool_size":4,
+   "app_time":{"kind":"constant","ns":2000000},"idempotency":true,"per_user_limit_check":"locking_read",
+   "db_timeout_ms":5000,"retry":{"max_attempts":3,"backoff":{"kind":"none"}},
+   "gc_pause":{"kind":"pauses","prob":0.01,"duration":{"kind":"constant","ns":300000000}},
+   "stock_check":"replica","payment_retry":{"max_attempts":2,"backoff":{"kind":"fixed","ms":100}}},
+  {"id":"my","kind":"mysql","isolation":"repeatable_read","max_connections":151,"cpu_cores":4,
+   "stmt_time":{"kind":"constant","ns":300000},"commit_time":{"kind":"constant","ns":1000000},
+   "strategy":{"kind":"redis_lock","ttl_ms":100,"fencing":true},"deadlock_detect":true,
+   "deadlock_check_ns":1000,"lock_wait_timeout_ms":50000,
+   "replication":{"kind":"async","replicas":2,"lag":{"kind":"exponential","mean_ns":5000000}}},
+  {"id":"ti","kind":"distributed_sql","flavor":{"kind":"tidb","tso_time":{"kind":"constant","ns":500000}},
+   "isolation":"read_committed","max_connections":300,"nodes":3,"cores_per_node":2,
+   "stmt_time":{"kind":"constant","ns":500000},"commit_time":{"kind":"constant","ns":1000000},
+   "raft_rtt":{"kind":"constant","ns":2000000},"strategy":{"kind":"bucketed","buckets":8,"probes":2}},
+  {"id":"cas","kind":"nosql","flavor":{"kind":"cassandra_lwt","rounds":4,"rtt":{"kind":"constant","ns":1000000},
+   "cas_timeout_ms":1000},"op_time":{"kind":"constant","ns":3000000},"strategy":{"kind":"conditional_update"}},
+  {"id":"bouncer","kind":"connection_pooler","flavor":"proxysql","mode":"transaction","pool_size":20,
+   "max_client_conn":1000,"pin_prob":0.1},
+  {"id":"mc","kind":"cache_kv","flavor":"memcached","cmd_time":{"kind":"constant","ns":20000},
+   "script_time":{"kind":"constant","ns":50000},"strategy":{"kind":"kv_decr"}},
+  {"id":"rabbit","kind":"queue_stream","broker":{"kind":"rabbitmq","prefetch":10,"delivery_limit":20,
+   "dead_letter":true,"memory_alarm_msgs":100000},"publish_time":{"kind":"constant","ns":1000000},
+   "deliver_time":{"kind":"constant","ns":1000000}},
+  {"id":"worker","kind":"worker","replicas":2,"concurrency":4,"pool_size":4,
+   "process_time":{"kind":"constant","ns":5000000},"db_timeout_ms":5000,
+   "retry":{"max_attempts":3,"backoff":{"kind":"none"}},"idempotent":false,"crash_prob":0.01,
+   "restart_ms":5000,"poison_prob":0.001},
+  {"id":"relay","kind":"outbox_relay","mode":{"kind":"cdc","lag":{"kind":"constant","ns":50000000}},
+   "crash_prob":0.0,"restart_ms":5000},
+  {"id":"recon","kind":"reconciler","interval_ms":5000,"repair_stock":true,"repair_payments":false,
+   "settle_after_ms":10000},
+  {"id":"expiry","kind":"reservation_expiry","interval_ms":1000,"batch":100},
+  {"id":"pay","kind":"payment","latency":{"kind":"constant","ns":1000000},"fail_prob":0.02,"timeout_ms":2000,
+   "error_prob":0.01,"unknown_outcome_prob":0.01,"rate_limit_per_s":100,
+   "capture":{"kind":"delayed","after_ms":1000,"auto_void_ms":259200000},
+   "pending":{"kind":"on","prob":0.1,"settle":{"kind":"constant","ns":60000000000},"settle_fail_prob":0.1,
+              "status_check":{"first_after_ms":60000,"interval_ms":30000,"max_checks":3}},
+   "webhooks":{"kind":"on","delay":{"kind":"constant","ns":1000000000},"duplicate_prob":0.1,
+               "late_auth_prob":0.005,"late_auth_delay":{"kind":"constant","ns":600000000000}}}],
+ "links":[{"from":"checkout","to":"my","role":"stock_store"},{"from":"worker","to":"my","role":"order_store"},
+  {"from":"checkout","to":"rabbit","role":"queue_producer"},{"from":"worker","to":"rabbit","role":"queue_consumer"},
+  {"from":"checkout","to":"mc","role":"lock_backend"},{"from":"relay","to":"my","role":"outbox_source"},
+  {"from":"bouncer","to":"my","role":"upstream"}]},
+ "scenario":{"skus":[{"id":"sku-0","stock":500}],
+  "buyers":{"count":10,"arrival":{"kind":"uniform","window_ms":1000},"double_click_prob":0.0,
+   "double_click_delay":{"kind":"constant","ns":0},"think_time":{"kind":"constant","ns":0},
+   "retry":{"max_attempts":1,"backoff":{"kind":"none"}},"timeout_ms":10000},
+  "payment_window_ms":900000,
+  "faults":[{"at_ms":5000,"target":"stock_store","kind":{"kind":"failover"}}]}}"#;
+
+    #[test]
+    fn p2b_params_round_trip_exactly() {
+        let p: FlashSaleParams = serde_json::from_str(P2B_SHAPE).unwrap();
+        assert!(matches!(
+            p.design.boxes[2].config,
+            BoxConfig::Mysql(MysqlConfig {
+                strategy: StockStrategy::RedisLock {
+                    ttl_ms: 100,
+                    fencing: true
+                },
+                ..
+            })
+        ));
+        assert_eq!(
+            p.scenario.faults,
+            vec![Fault {
+                at_ms: 5000,
+                target: Role::StockStore,
+                kind: FaultKind::Failover {}
+            }]
+        );
+        let v: serde_json::Value = serde_json::from_str(P2B_SHAPE).unwrap();
+        assert_eq!(serde_json::to_value(&p).unwrap(), v);
+    }
+    #[test]
+    fn p2a_defaults_are_omitted() {
+        let p: FlashSaleParams = serde_json::from_str(PRESET_SHAPE).unwrap();
+        let v = serde_json::to_value(&p).unwrap();
+        for (ptr, key) in [
+            ("/design/boxes/2", "gc_pause"),
+            ("/design/boxes/2", "stock_check"),
+            ("/design/boxes/2", "payment_retry"),
+            ("/design/boxes/3", "replication"),
+            ("/design/boxes/4", "error_prob"),
+            ("/design/boxes/4", "capture"),
+            ("/design/boxes/4", "pending"),
+            ("/design/boxes/4", "webhooks"),
+            ("/scenario", "faults"),
+        ] {
+            assert!(
+                v.pointer(ptr).unwrap().get(key).is_none(),
+                "{ptr} has {key}"
+            );
+        }
+    }
+    #[test]
+    fn unknown_fields_rejected_in_p2b_types() {
+        let base: serde_json::Value = serde_json::from_str(P2B_SHAPE).unwrap();
+        for ptr in [
+            "/design/boxes/2",
+            "/design/boxes/2/replication",
+            "/design/boxes/3/flavor",
+            "/design/boxes/4/flavor",
+            "/design/boxes/5",
+            "/design/boxes/6",
+            "/design/boxes/7/broker",
+            "/design/boxes/8",
+            "/design/boxes/9/mode",
+            "/design/boxes/10",
+            "/design/boxes/11",
+            "/design/boxes/12/pending",
+            "/design/boxes/12/pending/status_check",
+            "/design/boxes/12/webhooks",
+            "/design/boxes/1/gc_pause",
+            "/scenario/faults/0",
+            "/scenario/faults/0/kind",
+            "/design/boxes/2/strategy",
+        ] {
+            let mut v = base.clone();
+            v.pointer_mut(ptr)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert("bogus".into(), 1.into());
+            let e = serde_json::from_value::<FlashSaleParams>(v)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("bogus"), "{ptr}: {e}");
+        }
+    }
+    #[test]
+    fn p2b_output_shapes() {
+        let sku = || Ident::try_from("sku-0").unwrap();
+        let ev = |kind| {
+            serde_json::to_value(DomainEvent {
+                id: 1,
+                t_ns: 2,
+                box_id: Ident::try_from("kv").unwrap(),
+                buyer: 3,
+                attempt: 4,
+                kind,
+            })
+            .unwrap()["kind"]
+                .clone()
+        };
+        assert_eq!(
+            ev(DomainEventKind::Reserved {
+                sku: sku(),
+                value: 9
+            }),
+            serde_json::json!({"type":"reserved","sku":"sku-0","value":9})
+        );
+        assert_eq!(
+            ev(DomainEventKind::Failover { lost: 3 }),
+            serde_json::json!({"type":"failover","lost":3})
+        );
+        assert_eq!(
+            ev(DomainEventKind::Webhook {
+                status: PaymentEvent::Captured
+            }),
+            serde_json::json!({"type":"webhook","status":"captured"})
+        );
+        assert_eq!(
+            serde_json::to_value(AbortReason::CasTimeout).unwrap(),
+            "cas_timeout"
+        );
+        let o = SkuOutcome {
+            id: sku(),
+            initial: 1,
+            confirmed: 1,
+            true_remaining: 0,
+            row_value: 0,
+            cache_value: None,
+        };
+        assert!(
+            serde_json::to_value(&o)
+                .unwrap()
+                .get("cache_value")
+                .is_none()
         );
     }
 }

@@ -1,7 +1,6 @@
 export const SITE_URL = "https://failcraft.vercel.app";
-export const REPO_URL = "https://github.com/failcraft/failcraft";
-// P3 sets this to its workspace route (planned `/sim/flashsale/`); the route must accept `#preset=<id>&scenario=<id>`
-export const WORKSPACE_PATH: string | null = null;
+export const REPO_URL = "https://github.com/chinmay29hub/failcraft";
+export const WORKSPACE_PATH: string | null = "/sim/flashsale/";
 
 export const repoFileUrl = (path: string): string => `${REPO_URL}/blob/main/${path}`;
 

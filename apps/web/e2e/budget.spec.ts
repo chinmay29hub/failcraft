@@ -11,6 +11,7 @@ const out = join(__dirname, "..", "out");
 const paths = [
   "/",
   "/scenarios/",
+  "/sim/flashsale/",
   `/stories/${stories()[0].slug}/`,
   "/docs/",
   "/docs/boxes/",

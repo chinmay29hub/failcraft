@@ -109,3 +109,18 @@ test("engine_info lists the toy sim and versions", () => {
 test("no panic recorded on the happy path", () => {
   expect(take_last_panic()).toBeUndefined();
 });
+
+test("engine_info lists flashsale", () => {
+  expect(JSON.parse(engine_info()).sims).toContain("flashsale");
+});
+
+test("invalid flashsale design throws and the instance stays usable", () => {
+  const flash = goldens.find((c) => c.request.sim === "flashsale");
+  if (!flash) throw new Error("no flashsale golden case");
+  const bad = structuredClone(flash.request) as {
+    params: { design: { boxes: Record<string, unknown>[] } };
+  };
+  bad.params.design.boxes[3].strategy = { kind: "lua_reservation" };
+  expect(() => new Runner(JSON.stringify(bad))).toThrow(/invalid params/);
+  expect(run(flash.request).result_hash).toBe(flash.result_hash);
+});

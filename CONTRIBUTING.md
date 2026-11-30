@@ -4,23 +4,37 @@ Failcraft is licensed under Apache-2.0. Contributions are accepted under the sam
 
 ## Prerequisites
 
-- Rust via [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version and the `wasm32-unknown-unknown` target.
+- Rust via [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version and the `wasm32-unknown-unknown` and `wasm32-wasip1` targets.
 - Node 22.12 or newer. Node 26 is recommended: run `nvm use` (or your version manager's equivalent) to pick up `.nvmrc`.
 - pnpm 11.22.0 (pinned by `packageManager` in `package.json`). Corepack is not bundled with Node 25 and newer, so install pnpm with `npm i -g pnpm@11.22.0` or the [standalone installer](https://pnpm.io/installation).
-- Docker, for the later "real mode" sub-plans. Not needed yet.
+- Go 1.26, for the CLI (`cli/`) and the real-mode services (`services/`).
+- Docker with Compose 2.23.1 or newer, for real mode. Docker Desktop's licence may not cover corporate use; free runtimes work too: [Colima](https://github.com/abiosoft/colima), [Rancher Desktop](https://rancherdesktop.io) (dockerd/moby engine), or Docker Engine on Linux.
+- golangci-lint v2 (`make setup` installs the pinned version).
 
 ## Commands
 
-| Command        | Does                                                                                                                             |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `make setup`   | Adds the wasm target, installs `wasm-bindgen-cli` at the `Cargo.lock` version, runs `pnpm install`, installs Playwright browsers |
-| `make test`    | Rust tests, builds the wasm engine and worker, then JS tests                                                                     |
-| `make e2e`     | Builds the static site and runs Playwright on Chromium, Firefox and WebKit                                                       |
-| `make goldens` | Regenerates every golden file (`UPDATE_GOLDENS=1`). Review the diff: a changed golden means changed engine behaviour (see below) |
-| `make schema`  | Regenerates JSON Schemas and TypeScript types from the Rust types                                                                |
-| `make ci`      | Everything CI runs: fmt, clippy, schema-check, tests, typechecks, lint, e2e                                                      |
+| Command               | Does                                                                                                                                                                                                                                                                            |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `make setup`          | Adds the wasm targets, installs `wasm-bindgen-cli` at the `Cargo.lock` version and golangci-lint, runs `pnpm install`, installs Playwright browsers                                                                                                                             |
+| `make test`           | Rust tests, builds the wasm engine and worker, then JS tests                                                                                                                                                                                                                    |
+| `make e2e`            | Builds the static site and runs Playwright on Chromium, Firefox and WebKit                                                                                                                                                                                                      |
+| `make visual`         | Builds the site and compares the workspace screenshot with the committed baseline (Chromium only; baselines are per platform, so it is not part of `make ci`)                                                                                                                   |
+| `make visual-update`  | Same, but rewrites the baseline in `apps/web/e2e/visual.spec.ts-snapshots/`. Review the new PNG before committing                                                                                                                                                               |
+| `make goldens`        | Regenerates every golden file (`UPDATE_GOLDENS=1`). Review the diff: a changed golden means changed engine behaviour (see below)                                                                                                                                                |
+| `make schema`         | Regenerates JSON Schemas and TypeScript types from the Rust types                                                                                                                                                                                                               |
+| `make perf`           | Flash-sale performance smoke (release build, `#[ignore]`d test): the default scenario must run in under 1 s. Not part of `make ci`                                                                                                                                              |
+| `make cli-assets`     | Builds what the CLI embeds: the WASI engine, the flash-sale presets and scenarios, and the static site                                                                                                                                                                          |
+| `make services-image` | Builds the `failcraft-services:dev` image (checkout and fakepay) that real mode runs                                                                                                                                                                                            |
+| `make cli`            | Builds `cli-assets`, then `bin/failcraft`. Calls pnpm, so run it with Node 26 on `PATH`                                                                                                                                                                                         |
+| `make go-test`        | Go unit tests with `-race` in `cli/` and `services/` (builds the WASI engine first)                                                                                                                                                                                             |
+| `make go-lint`        | golangci-lint in `cli/` and `services/`                                                                                                                                                                                                                                         |
+| `make go-integration` | Go integration tests (`-tags integration`) against real Postgres and Docker; builds `services-image` first                                                                                                                                                                      |
+| `make e2e-real`       | Builds `cli` and `services-image`, then runs the definition-of-done suite in `cli/e2e/` on real containers (about 10 minutes). `FAILCRAFT_MEASURE=1` also writes each container kind's peak RAM to `cli/e2e/measured-ram.json`. Not part of `make ci`; a nightly CI job runs it |
+| `make go-vet-k8s`     | Compile-checks the `//go:build k8s` code with `go vet -tags k8s`. Runs no test and never touches a cluster |
+| `make k8s-it`         | Owner only: runs the live Kubernetes suite on a real kind cluster (see Kubernetes target). Refuses inside Claude Code; not part of `make ci` |
+| `make ci`             | Everything CI runs: fmt, clippy, schema-check, tests, typechecks, lint, e2e, go-lint, go-test                                                                                                                                                                                   |
 
-Run `make ci` before opening a pull request.
+Run `make ci` before opening a pull request. `make e2e` includes the workspace specs (`/sim/flashsale/`) and the budget spec, which gates the workspace page's initial JS (300 KB gzipped) and the engine (1.5 MB gzipped) like the rest of the site.
 
 ## Repo map
 
@@ -30,28 +44,67 @@ package.json  pnpm-workspace.yaml  turbo.json  biome.json
 .github/workflows/ci.yml
 DESIGN.md                          # UI design system (tokens, rules)
 testdata/goldens/                  # golden hashes shared by native, wasm and browser tests (one file per suite)
+testdata/flashsale/                # flash-sale presets and scenarios (design and scenario JSON)
+testdata/conformance/              # conformance vectors shared by the sims and the real-mode services
 schema/                            # failcraft-schema: wire and file contracts; generated/*.schema.json
 engine/core/                       # failcraft-engine-core: time, RNG, hashing, event engine, runner
 engine/registry/                   # failcraft-registry: the sim table and engine version, shared by every binding
 engine/wasm/                       # failcraft-engine-wasm: wasm-bindgen bindings
+engine/wasi/                       # failcraft-engine-wasi: the WASI build of the engine the CLI runs through wazero
 sims/toy/model/                    # failcraft-sim-toy: the toy queue simulation
+sims/flashsale/model/              # failcraft-sim-flashsale: the flash-sale simulation (model, checks, metrics, tests)
+sims/flashsale/ui/                 # @failcraft/sim-flashsale-ui: workspace logic for FlashSale (validation, presets, results selectors)
 packages/schema-ts/                # @failcraft/schema-ts: TypeScript types generated from the schemas
 packages/engine-wasm/              # @failcraft/engine-wasm: wasm build output (pkg/ is generated) and tests
 packages/engine-client/            # @failcraft/engine-client: worker protocol and client
 apps/web/                          # @failcraft/web: Next.js static export, Playwright e2e
-apps/web/content/docs/              # site docs (MDX)
+apps/web/content/docs/             # site docs (MDX)
 sims/flashsale/content/            # stories and box reference pages (see the READMEs there)
+cli/                               # the failcraft CLI (Go): up/run/down on Docker, local API, traffic generator; e2e/ is the real-mode suite
+services/                          # real-mode services (Go): checkout and fakepay, built into failcraft-services:dev
 ```
 
 `make test` and the site build both reject content that breaks the frontmatter or section contract, naming the file.
 
+**Conformance vectors:** a change to fakepay's or checkout's behaviour updates `testdata/conformance/*.json` first. The vectors are the contract the services, the model and the real-mode suite share.
+
+## Real mode
+
+`./bin/failcraft up flashsale --design 1` starts a design's containers on Docker and opens the lab UI; `make e2e-real` checks that every preset's key effect reproduces on real containers. To work on the lab UI against a running stack, run the site's dev server and point the CLI at it:
+
+```sh
+PATH=/opt/homebrew/bin:$PATH pnpm --filter @failcraft/web dev   # http://127.0.0.1:3000
+./bin/failcraft ui --dev-ui http://127.0.0.1:3000
+```
+
+The stack's own admin endpoints (checkout and fakepay `/admin/*`, the Toxiproxy API, Grafana with `--observability`) have no authentication: they listen only on random `127.0.0.1` ports, and anything that reaches them can only reset or break the sim's own containers.
+
 Rust types in `schema/` are the source of truth for the wire format. After changing them run `make schema`; `make schema-check` (part of CI) fails if generated files are stale.
+
+## Kubernetes target
+
+`failcraft up flashsale --target k8s` runs a design on failcraft's own local kind cluster (Docker only). The owner's other clusters are never in play, and the code enforces it:
+
+- **Cluster name.** Only `failcraft-<lowercase letters, digits, ->` (at most 42 characters, `kind-failcraft-…` as the context). `FAILCRAFT_PROJECT` names it; anything else is refused with exit 2.
+- **Kubeconfig.** One file per cluster, `<FAILCRAFT_HOME>/kube/<cluster>.kubeconfig` (directory 0700, file 0600, not a symlink, never under `~/.kube`). Only `internal/kube` builds a client, from that file.
+- **Guard rules.** Exactly one context, `kind-failcraft-*`; an https loopback server that matches what kind itself reports; client-certificate auth only. A kubeconfig with insecure TLS, a proxy, a server-name override or an exec/auth-provider plugin is refused.
+- **No bring-your-own cluster** and no `--kube-context`. `KUBECONFIG` and every `HELM_*` variable are unset before any library runs, and registry and chart fetches are anonymous.
+- **`~/.kube` is never read or written.** `TestNoAmbientKubeAccess` scans `cli/` and `services/` for ambient loaders, cluster CLI names and credential keychains.
+- **The one credentialed pull is Docker's.** `kind create` may `docker pull kindest/node`, and the docker CLI then uses your `~/.docker` credential helpers for docker.io. Failcraft itself uses anonymous registry and chart access only.
+
+For contributors: `make go-vet-k8s` compiles the live-test code and runs no test. `make k8s-it` is the live suite (`cli/e2e/k8s_test.go`, presets 1 and 4, a clean second run, down versus `down --purge`, and a check that ambient config is untouched). It creates real kind clusters, so run it from your own terminal; it skips under Claude Code. `make k8s-it` also runs nightly in `.github/workflows/k8s.yml`.
+
+To inspect a running cluster, point your tool at failcraft's file only:
+
+```sh
+KUBECONFIG=<FAILCRAFT_HOME>/kube/failcraft-flashsale.kubeconfig <your-tool> get pods -A
+```
 
 ## Determinism rules
 
 The same request (sim, params, seed, duration, options) and engine version must give an identical `result_hash` and `output_hash` natively, in wasm (Node), and in Chromium, Firefox and WebKit.
 
-- **Time** is integer nanoseconds (`u64`). No `f64` time inside the engine.
+- **Time** is integer nanoseconds (`u64`). No `f64` time inside the engine. The flow engine's rate maths may use `f64` seconds inside a tick; the clock stays integer ns.
 - **Maths:** no platform transcendental functions in engine logic. Use the `libm` crate (`libm::log`, `libm::exp`, `libm::sqrt`, `libm::cos`).
 - **Ordering:** never iterate a `HashMap` or `HashSet` in engine logic. Use `BTreeMap` or `Vec`.
 - **Seeds** are serialized as 16-char lowercase hex strings (`"000000000000002a"`), never as JSON numbers.
@@ -60,6 +113,19 @@ The same request (sim, params, seed, duration, options) and engine version must 
 - **JavaScript number limits:** `u64` JSON fields (`*_ns`, `duration_ms`, `max_events`, `events_processed`) must stay at or below 2^53 - 1.
 - **Static site:** Next.js `output: 'export'`. No server actions, ISR, middleware or request-time route handlers. A route handler is allowed only as a static GET (`export const dynamic = "force-static"`), which `next build` writes to a file (search index, sitemap, Open Graph images).
 - **Engine assets** are versioned: `/engine/<engine_version>/worker.js` and `/engine/<engine_version>/failcraft_engine_wasm_bg.wasm`, where `engine_version` is the `failcraft-engine-wasm` crate version.
+
+## Flow engine and cross-validation
+
+The flash sale has two engines: `exact` (every request is an event) and `flow` (a fixed-step fluid model for giant scenarios, labelled "estimated" in the UI). `make xval` (part of `make ci`, right after `make test`) runs both engines on every case in `testdata/xval/flashsale.json` (a steady 100k-buyer tier and a 1M-buyer overload tier) and checks that each listed metric agrees: `|flow − exact| ≤ max(abs, rel·|exact|)`. For `check:*` metrics the statuses must also agree: an exact `fail` needs a flow `fail` or `warn`, an exact `pass` a flow `pass` or `warn`. It prints a `case | metric | exact | flow | allowed` table.
+
+Tolerance policy:
+
+- Tolerances live only in `testdata/xval/flashsale.json`. Tightening one is free.
+- Widening one, or moving a metric to `known_gaps`, needs a recorded ruling with the measured error and the reason.
+- Never change the exact engine to make cross-validation pass; fix the flow model.
+- The flow checks' interval widening (`flow::CHECK_REL`, `flow::FAIRNESS_ABS`) equals the matching `check:*` tolerances; a test asserts it.
+
+A new box ships with an exact model, a flow model and an xval case. `xval_spec_is_consistent` fails when a preset the flow engine builds has no case.
 
 ## Goldens and the engine version
 

@@ -2,7 +2,7 @@ import init, * as wasm from "@failcraft/engine-wasm";
 import type { FromWorker, ToWorker } from "./protocol";
 import { createBootingHandler, createWorkerHandler, type WorkerCore } from "./worker-core";
 
-const post = (m: FromWorker) => self.postMessage(m);
+const post = (m: FromWorker, transfer: Transferable[] = []) => self.postMessage(m, { transfer });
 let core: WorkerCore | undefined;
 
 // A trap (or failed boot) poisons the wasm instance: tell the client (it starts a fresh worker), then stop.

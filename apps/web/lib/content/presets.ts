@@ -17,7 +17,7 @@ export const PRESETS = [
   },
   {
     id: "02-select-for-update",
-    title: "`SELECT … FOR UPDATE`",
+    title: "SELECT … FOR UPDATE",
     teaches: "Correct, but throughput collapses as concurrency rises; connection pool exhaustion",
     available: true,
   },
@@ -29,7 +29,7 @@ export const PRESETS = [
   },
   {
     id: "04-conditional-update",
-    title: "Conditional atomic `UPDATE … WHERE stock >= q`",
+    title: "Conditional atomic UPDATE … WHERE stock >= q",
     teaches:
       "Simplest correct baseline. READ COMMITTED vs REPEATABLE READ (40001) on Postgres; MySQL differs",
     available: true,
@@ -42,7 +42,7 @@ export const PRESETS = [
   },
   {
     id: "06-row-per-unit",
-    title: "Row per unit + `SKIP LOCKED` + TTL reservations",
+    title: "Row per unit + SKIP LOCKED + TTL reservations",
     teaches: "No single hot lock, ACID, no dual write",
     available: false,
   },

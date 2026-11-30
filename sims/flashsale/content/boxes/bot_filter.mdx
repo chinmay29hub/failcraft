@@ -25,7 +25,7 @@ sources:
 
 ## Settings
 
-Planned — arrives in P2c: score threshold, action per band (deny, tarpit, slow, challenge), detection rate against bots, and false-positive rate against humans.
+Planned: score threshold, action per band (deny, tarpit, slow, challenge), detection rate against bots, and false-positive rate against humans.
 
 ## Failure modes
 
@@ -38,5 +38,3 @@ Planned — arrives in P2c: score threshold, action per band (deny, tarpit, slow
 Default: **CrowdSec 1.8** (MIT; IP reputation, WAF and bot challenge). Alternatives: ModSecurity with OWASP CRS 4.25 LTS (ModSecurity is not end of life; it moved to OWASP, v3.0.17 as of 2026-09), Coraza via HAProxy, Anubis. Included in the lean compose edge estimate (about 0.6 to 0.9 GB with Varnish, OpenResty and Redis; estimate, measure with `docker stats`).
 
 ## Sources
-
-See the frontmatter list.

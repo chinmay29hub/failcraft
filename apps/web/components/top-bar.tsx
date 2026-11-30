@@ -14,14 +14,19 @@ export function Mark() {
 
 export function TopBar({ breadcrumb }: { breadcrumb?: ReactNode }) {
   return (
-    <header className="sticky top-0 z-40 flex h-16 items-center gap-3 bg-bg-100 px-4 sm:px-6">
+    <header
+      data-site-chrome
+      className="sticky top-0 z-40 flex h-16 items-center gap-3 bg-bg-100 px-4 sm:px-6"
+    >
       <Link href="/" className="flex items-center gap-3 rounded-md">
         <Mark />
         <span translate="no" className="text-base font-semibold tracking-[-0.32px]">
           Failcraft
         </span>
       </Link>
-      {breadcrumb}
+      <div id="topbar-slot" className="flex min-w-0 items-center gap-1">
+        {breadcrumb}
+      </div>
       <div className="flex-1" />
       <DesktopNav />
       <Button asChild variant="outline" size="sm" className="hidden md:inline-flex">

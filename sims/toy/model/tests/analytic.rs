@@ -16,7 +16,11 @@ fn request(params: Value, duration_ms: u64, bucket_ms: u64, max_events: u64) -> 
 
 fn try_build(v: Value) -> Result<Engine<SingleQueue>, String> {
     let req: RunRequest = serde_json::from_value(v).map_err(|e| e.to_string())?;
-    build(&req, EngineOptions::from_request(&req)?, "0.1.0")
+    build(
+        &req,
+        EngineOptions::from_request(&req)?,
+        env!("CARGO_PKG_VERSION"),
+    )
 }
 
 fn run(mut e: Engine<SingleQueue>) -> RunSummary {

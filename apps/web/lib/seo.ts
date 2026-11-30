@@ -41,7 +41,8 @@ export function sitemapPaths({
       "/",
       "/scenarios/",
       "/docs/boxes/",
-      ...docs.map((d) => (d.endsWith("/") ? d : `${d}/`)), // fumadocs page.url has no trailing slash
+      "/sim/flashsale/",
+      ...docs.map((d) => (d.endsWith("/") ? d : `${d}/`)), // fumadocs page.url may omit the trailing slash
       ...boxes.map((b) => `/docs/boxes/${b.kind}/`),
       ...stories.map((s) => `/stories/${s.slug}/`),
     ]),

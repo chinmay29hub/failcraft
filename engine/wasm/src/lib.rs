@@ -3,8 +3,7 @@
 //! `WebAssembly.RuntimeError` trap, and its message is kept for `take_last_panic`.
 
 use failcraft_engine_core::DynRunner;
-use failcraft_registry::{ENGINE_VERSION, create_runner, sims};
-use failcraft_schema::{EngineInfo, PROTOCOL_VERSION, SCHEMA_VERSION};
+use failcraft_registry::create_runner;
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 
@@ -37,13 +36,8 @@ pub fn take_last_panic() -> Option<String> {
 /// JSON `EngineInfo` describing this build.
 #[wasm_bindgen]
 pub fn engine_info() -> String {
-    let info = EngineInfo {
-        engine_version: ENGINE_VERSION.to_string(),
-        schema_version: SCHEMA_VERSION,
-        protocol_version: PROTOCOL_VERSION,
-        sims: sims().into_iter().map(String::from).collect(),
-    };
-    serde_json::to_string(&info).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
+    serde_json::to_string(&failcraft_registry::engine_info())
+        .unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
 }
 
 #[wasm_bindgen]
@@ -72,11 +66,19 @@ impl Runner {
     pub fn is_done(&self) -> bool {
         self.inner.is_done()
     }
+
+    /// Token frames recorded since the last call (frames buffer v1), as a fresh `Uint8Array`;
+    /// empty when none are pending.
+    pub fn take_frames(&mut self) -> Vec<u8> {
+        self.inner.take_frames()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use failcraft_registry::{ENGINE_VERSION, sims};
+    use failcraft_schema::{EngineInfo, PROTOCOL_VERSION};
 
     #[test]
     fn engine_version_is_this_crate_version() {

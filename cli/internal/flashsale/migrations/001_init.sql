@@ -8,5 +8,7 @@ CREATE TABLE IF NOT EXISTS orders (id bigserial PRIMARY KEY, req bigint NOT NULL
 CREATE UNIQUE INDEX IF NOT EXISTS orders_buyer_slot ON orders (buyer, sku, slot) WHERE slot IS NOT NULL AND status <> 'cancelled';
 CREATE TABLE IF NOT EXISTS idempotency_keys (key text PRIMARY KEY, status text NOT NULL CHECK (status IN ('in_flight','done')),
   http_status integer, body jsonb, created_at timestamptz NOT NULL DEFAULT clock_timestamp());
-GRANT SELECT, INSERT, UPDATE, DELETE ON skus, orders, idempotency_keys TO failcraft_app;
-GRANT USAGE, SELECT ON SEQUENCE orders_id_seq TO failcraft_app;
+DO $$ BEGIN IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'failcraft_app') THEN
+  GRANT SELECT, INSERT, UPDATE, DELETE ON skus, orders, idempotency_keys TO failcraft_app;
+  GRANT USAGE, SELECT ON SEQUENCE orders_id_seq TO failcraft_app;
+END IF; END $$;

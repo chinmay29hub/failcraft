@@ -1,0 +1,243 @@
+package flashsale
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/chinmay29hub/failcraft/cli/internal/engine"
+)
+
+//go:embed migrations/001_init.sql
+var initSQL string
+
+const connectWindow = 10 * time.Second
+
+var hexRE = regexp.MustCompile(`^[0-9a-f]{1,128}$`)
+
+// SuperDSN is the DSN of the bootstrap superuser at a host:port. Both parts are escaped.
+func SuperDSN(hostport, password string) string {
+	u := url.URL{Scheme: "postgres", User: url.UserPassword("failcraft", password), Host: hostport, Path: "/failcraft", RawQuery: "sslmode=disable"}
+	return u.String()
+}
+
+// Migrate prepares an empty (or already prepared) stock database: it creates the failcraft_app login role if
+// it is missing, then runs the embedded schema, which also grants the role its table rights. It retries the
+// connection for up to 10 s; a rejected password is returned at once.
+func Migrate(ctx context.Context, superDSN, appPassword string) error {
+	// The password is the one literal CREATE ROLE cannot take as a parameter, so it must be hex.
+	if !hexRE.MatchString(appPassword) {
+		return errors.New("migrate: the app password must be lowercase hex")
+	}
+	conn, err := connect(ctx, superDSN)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	create := fmt.Sprintf(`DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'failcraft_app') THEN
+    CREATE ROLE failcraft_app LOGIN PASSWORD '%s';
+  END IF;
+END $$`, appPassword)
+	if _, err := conn.Exec(ctx, create); err != nil {
+		return fmt.Errorf("create the app role: %w", err)
+	}
+	// No arguments: pgx sends the file as one simple query, so its statements run in one transaction.
+	if _, err := conn.Exec(ctx, initSQL); err != nil {
+		return fmt.Errorf("run migration 001_init: %w", err)
+	}
+	return nil
+}
+
+// connect retries until the server accepts a connection, the window ends, or it refuses the credentials.
+func connect(ctx context.Context, dsn string) (*pgx.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, connectWindow)
+	defer cancel()
+	for {
+		conn, err := pgx.Connect(ctx, dsn)
+		if err == nil {
+			return conn, nil
+		}
+		if IsAuthError(err) {
+			return nil, fmt.Errorf("connect to postgres: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("connect to postgres: %w", err)
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+// IsAuthError reports whether err is Postgres rejecting the credentials (invalid password or authorization).
+func IsAuthError(err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && (pgErr.Code == "28P01" || pgErr.Code == "28000")
+}
+
+// MetricID renders name{k="v",...} with the labels (k, v pairs) sorted by key, as the services and the model do.
+func MetricID(name string, labels ...string) string {
+	if len(labels) < 2 {
+		return name
+	}
+	type kv struct{ k, v string }
+	kvs := make([]kv, 0, len(labels)/2)
+	for i := 0; i+1 < len(labels); i += 2 {
+		kvs = append(kvs, kv{labels[i], labels[i+1]})
+	}
+	sort.Slice(kvs, func(i, j int) bool { return kvs[i].k < kvs[j].k })
+	parts := make([]string, len(kvs))
+	for i, p := range kvs {
+		parts[i] = fmt.Sprintf("%s=%q", p.k, p.v)
+	}
+	return name + "{" + strings.Join(parts, ",") + "}"
+}
+
+// ResetForRun empties the stack's database for a new run: no orders, no idempotency keys (ids restart at 1),
+// and exactly the scenario's SKUs at full stock.
+func ResetForRun(ctx context.Context, conn *pgx.Conn, scenario json.RawMessage) error {
+	var sc struct {
+		SKUs []struct {
+			ID           string `json:"id"`
+			Stock        int64  `json:"stock"`
+			PerUserLimit *int32 `json:"per_user_limit"`
+		} `json:"skus"`
+	}
+	if err := json.Unmarshal(scenario, &sc); err != nil {
+		return fmt.Errorf("reset: scenario: %w", err)
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }() // a no-op once committed
+	if _, err := tx.Exec(ctx, "TRUNCATE orders, idempotency_keys RESTART IDENTITY"); err != nil {
+		return fmt.Errorf("reset: %w", err)
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM skus"); err != nil {
+		return fmt.Errorf("reset: %w", err)
+	}
+	for _, s := range sc.SKUs {
+		if _, err := tx.Exec(ctx, "INSERT INTO skus (id, stock, stock_initial, version, per_user_limit) VALUES ($1, $2, $2, 0, $3)",
+			s.ID, s.Stock, s.PerUserLimit); err != nil {
+			return fmt.Errorf("reset: insert sku %q: %w", s.ID, err)
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// ClockOffset is the database clock minus the host clock, taken at the midpoint of one round trip.
+func ClockOffset(ctx context.Context, conn *pgx.Conn) (time.Duration, error) {
+	before := time.Now()
+	var dbNow time.Time
+	if err := conn.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&dbNow); err != nil {
+		return 0, fmt.Errorf("clock offset: %w", err)
+	}
+	after := time.Now()
+	return dbNow.Sub(before.Add(after.Sub(before) / 2)), nil
+}
+
+// Gauges reads the run's database gauges: per SKU stock_remaining (the row), stock_true (initial stock minus
+// the orders not cancelled) and oversold_units (confirmed beyond the initial stock), and db_connections of
+// the store box (sessions of the checkout replicas).
+func Gauges(ctx context.Context, conn *pgx.Conn, storeBox string) (map[string]float64, error) {
+	rows, err := conn.Query(ctx, `SELECT s.id, s.stock, s.stock_initial,
+  COALESCE(SUM(o.qty) FILTER (WHERE o.status <> 'cancelled'), 0), COALESCE(SUM(o.qty) FILTER (WHERE o.status = 'confirmed'), 0)
+FROM skus s LEFT JOIN orders o ON o.sku = s.id GROUP BY s.id`)
+	if err != nil {
+		return nil, fmt.Errorf("gauges: %w", err)
+	}
+	out := map[string]float64{}
+	for rows.Next() {
+		var id string
+		var stock, initial, live, confirmed int64
+		if err := rows.Scan(&id, &stock, &initial, &live, &confirmed); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("gauges: %w", err)
+		}
+		out[MetricID("stock_remaining", "sku", id)] = float64(stock)
+		out[MetricID("stock_true", "sku", id)] = float64(initial - live)
+		out[MetricID("oversold_units", "sku", id)] = float64(max(0, confirmed-initial))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("gauges: %w", err)
+	}
+	var conns int64
+	if err := conn.QueryRow(ctx, "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'failcraft-checkout' AND datname = current_database()").Scan(&conns); err != nil {
+		return nil, fmt.Errorf("gauges: %w", err)
+	}
+	out[MetricID("db_connections", "box", storeBox)] = float64(conns)
+	return out, nil
+}
+
+// Snapshot reads the final skus and orders in one read-only REPEATABLE READ transaction, so both come from
+// the same moment. Timestamps become nanoseconds since t0, with the database clock's offset from the host removed.
+func Snapshot(ctx context.Context, conn *pgx.Conn, t0 time.Time, offset time.Duration) (engine.DbSnapshot, error) {
+	ns := func(t time.Time) uint64 { return uint64(max(t.Add(-offset).Sub(t0), 0)) } //nolint:gosec // clamped at 0
+	nsp := func(t *time.Time) *uint64 {
+		if t == nil {
+			return nil
+		}
+		v := ns(*t)
+		return &v
+	}
+	snap := engine.DbSnapshot{SKUs: []engine.SkuRow{}, Orders: []engine.OrderRow{}}
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return snap, fmt.Errorf("snapshot: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }() // a no-op once committed
+	rows, err := tx.Query(ctx, "SELECT id, stock_initial, stock FROM skus ORDER BY id")
+	if err != nil {
+		return snap, fmt.Errorf("snapshot: %w", err)
+	}
+	for rows.Next() {
+		var s engine.SkuRow
+		if err := rows.Scan(&s.ID, &s.StockInitial, &s.Stock); err != nil {
+			rows.Close()
+			return snap, fmt.Errorf("snapshot: %w", err)
+		}
+		snap.SKUs = append(snap.SKUs, s)
+	}
+	if err := rows.Err(); err != nil {
+		return snap, fmt.Errorf("snapshot: %w", err)
+	}
+	rows, err = tx.Query(ctx, `SELECT id, req, attempt, buyer, sku, qty, key, status, read_stock, wrote_stock, read_at, wrote_at,
+  created_at, confirmed_at, payment_id FROM orders ORDER BY id`)
+	if err != nil {
+		return snap, fmt.Errorf("snapshot: %w", err)
+	}
+	for rows.Next() {
+		var o engine.OrderRow
+		var readAt, wroteAt, confirmedAt *time.Time
+		var created time.Time
+		var payment *string
+		if err := rows.Scan(&o.ID, &o.Req, &o.Attempt, &o.Buyer, &o.SKU, &o.Qty, &o.Key, &o.Status, &o.ReadStock, &o.WroteStock,
+			&readAt, &wroteAt, &created, &confirmedAt, &payment); err != nil {
+			rows.Close()
+			return snap, fmt.Errorf("snapshot: %w", err)
+		}
+		o.ReadNs, o.WroteNs, o.ConfirmedNs, o.CreatedNs = nsp(readAt), nsp(wroteAt), nsp(confirmedAt), ns(created)
+		if payment != nil {
+			o.Payment = *payment
+		}
+		snap.Orders = append(snap.Orders, o)
+	}
+	if err := rows.Err(); err != nil {
+		return snap, fmt.Errorf("snapshot: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return snap, fmt.Errorf("snapshot: %w", err)
+	}
+	return snap, nil
+}

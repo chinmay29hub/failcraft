@@ -50,4 +50,27 @@ describe("real content", () => {
       .map((s) => s.name);
     expect(offenders).toEqual([]);
   });
+  it("box prose does not name frontmatter or internal phases", () => {
+    const offenders = boxes
+      .filter(({ source }) => /frontmatter|\bP2[a-d]\b/.test(bodyOf(source)))
+      .map((b) => b.name);
+    expect(offenders).toEqual([]);
+  });
+  it("box source titles do not name internal phases", () => {
+    const offenders = boxes.flatMap(({ name, frontmatter }) =>
+      ((frontmatter as { sources?: { title: string }[] }).sources ?? [])
+        .filter((s) => /\bP2[a-d]\b/.test(s.title))
+        .map((s) => `${name}: ${s.title}`),
+    );
+    expect(offenders).toEqual([]);
+  });
+  it("every story source URL is listed under its Sources section", () => {
+    const missing = stories.flatMap(({ name, source, frontmatter }) => {
+      const listed = bodyOf(source).split(/^## Sources$/m)[1] ?? "";
+      return ((frontmatter as { sources?: { url: string }[] }).sources ?? [])
+        .filter((s) => !listed.includes(s.url))
+        .map((s) => `${name}: ${s.url}`);
+    });
+    expect(missing).toEqual([]);
+  });
 });

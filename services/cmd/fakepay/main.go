@@ -37,5 +37,10 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return svc.Serve(ctx, ":"+port, fakepay.New(cfg).Handler())
+	shutdown, err := svc.SetupOTel(ctx, "fakepay")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = shutdown(context.WithoutCancel(ctx)) }() // flush after SIGTERM too
+	return svc.Serve(ctx, ":"+port, svc.Traced(fakepay.New(cfg).Handler(), "fakepay"))
 }

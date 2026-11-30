@@ -26,7 +26,7 @@ sources:
 
 ## Settings
 
-Planned — arrives in P2b: store flavour (DynamoDB, Cassandra, Aerospike behaviour), bucket count for counters, per-item write limit, and conditional-write retry policy.
+Planned: store flavour (DynamoDB, Cassandra, Aerospike behaviour), bucket count for counters, per-item write limit, and conditional-write retry policy.
 
 ## Failure modes
 
@@ -39,5 +39,3 @@ Planned — arrives in P2b: store flavour (DynamoDB, Cassandra, Aerospike behavi
 Model only. DynamoDB Local is bundled for API semantics only: it ignores throughput limits and never throws `TransactionConflictException`, so it cannot show the contention behaviour. LocalStack is never used (auth token required since 2026.03). ScyllaDB (source-available since 2025.1) has no real mode; Aerospike and MongoDB (source-available) are later, if at all.
 
 ## Sources
-
-See the frontmatter list.

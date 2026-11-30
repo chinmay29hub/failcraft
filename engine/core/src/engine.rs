@@ -22,6 +22,11 @@ pub trait Model {
     fn init(&mut self, ctx: &mut Ctx<Self::Event>);
     fn handle(&mut self, ctx: &mut Ctx<Self::Event>, event: Self::Event);
     fn sim_summary(&self) -> serde_json::Value;
+    /// Sampled token records since the last call, as a frames buffer (`crate::Tokens`); empty
+    /// when the model draws no tokens or none are pending.
+    fn take_tokens(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
 }
 
 /// What a model sees: the clock, the scheduler, RNG streams and metrics.
@@ -251,6 +256,11 @@ impl<M: Model> Engine<M> {
 
     pub fn model(&self) -> &M {
         &self.model
+    }
+
+    /// The model's pending token frames (`Model::take_tokens`).
+    pub fn take_tokens(&mut self) -> Vec<u8> {
+        self.model.take_tokens()
     }
 }
 

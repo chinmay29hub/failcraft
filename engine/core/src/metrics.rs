@@ -127,6 +127,17 @@ impl Metrics {
         }
     }
 
+    /// Records `n` samples of `v` (a weighted observation); `n == 0` is a no-op.
+    pub fn observe_ns_n(&mut self, h: HistId, v: u64, n: u64) {
+        if n == 0 {
+            return;
+        }
+        let h = &mut self.hists[h.0 as usize].1;
+        if h.record_n(v, n).is_err() {
+            h.saturating_record_n(v, n);
+        }
+    }
+
     /// Returns (and forgets) all buckets closed so far.
     pub fn take_closed(&mut self) -> Vec<BucketSnapshot> {
         std::mem::take(&mut self.closed)
@@ -244,6 +255,19 @@ mod tests {
         m.histogram("h");
         let b = m.finish(SimTime(100));
         assert!(b[0].counters.is_empty() && b[0].gauges.is_empty() && b[0].histograms.is_empty());
+    }
+
+    #[test]
+    fn observe_ns_n_records_weighted_counts() {
+        let mut m = Metrics::new(1_000_000_000);
+        let h = m.histogram("h");
+        m.observe_ns_n(h, 1_000, 3);
+        m.observe_ns_n(h, 9_000, 1);
+        m.observe_ns_n(h, 5, 0);
+        let s = &m.finish(SimTime(10))[0].histograms["h"];
+        assert_eq!(s.count, 4);
+        assert!((999..=1_001).contains(&s.p50_ns));
+        assert!(s.max_ns.abs_diff(9_000) <= 9);
     }
 
     #[test]

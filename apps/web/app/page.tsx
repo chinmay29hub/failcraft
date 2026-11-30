@@ -23,7 +23,7 @@ const FEATURES = [
   ],
   [
     "Grounded in real incidents",
-    "Each preset ties to a documented incident, retold from public sources.",
+    "Presets are tied to documented incidents, retold from public sources.",
   ],
   [
     "Same seed, same result",

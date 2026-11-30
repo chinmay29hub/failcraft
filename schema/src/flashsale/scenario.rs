@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{RetryPolicy, SkuId};
+use super::{RetryPolicy, Role, SkuId};
 use crate::Dist;
 
 /// u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
@@ -11,6 +11,22 @@ pub struct Scenario {
     pub skus: Vec<Sku>,
     pub buyers: BuyersSpec,
     pub payment_window_ms: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faults: Vec<Fault>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Fault {
+    pub at_ms: u32,
+    pub target: Role,
+    pub kind: FaultKind,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FaultKind {
+    Failover {},
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]

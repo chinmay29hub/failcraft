@@ -72,6 +72,22 @@ func (d *Dist) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// MarshalJSON writes the same JSON UnmarshalJSON reads: kind plus only that kind's fields.
+func (d Dist) MarshalJSON() ([]byte, error) {
+	m := map[string]any{"kind": d.Kind}
+	switch d.Kind {
+	case "constant":
+		m["ns"] = d.Ns
+	case "uniform":
+		m["min_ns"], m["max_ns"] = d.MinNs, d.MaxNs
+	case "exponential":
+		m["mean_ns"] = d.MeanNs
+	case "log_normal":
+		m["median_ns"], m["sigma"] = d.MedianNs, d.Sigma
+	}
+	return json.Marshal(m)
+}
+
 // Sample draws one duration; constant consumes no randomness, the others one draw.
 func (d Dist) Sample(r *rand.Rand) time.Duration {
 	switch d.Kind {

@@ -3,6 +3,7 @@ import type { RunRequest } from "@failcraft/schema-ts";
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import * as wasm from "../../engine-wasm/pkg/failcraft_engine_wasm.js";
 import { createEngineClient } from "../src/client";
+import { decodeFrames, type TokenFrames } from "../src/frames";
 import { type FromWorker, PROTOCOL_VERSION, type ToWorker } from "../src/protocol";
 import {
   createBootingHandler,
@@ -35,6 +36,11 @@ const toyCase = (() => {
   return c;
 })();
 const base = toyCase.request;
+const flashCase = (() => {
+  const c = goldens.find((g) => g.request.sim === "flashsale");
+  if (!c) throw new Error("no flashsale golden case");
+  return c;
+})();
 
 type Listener = (e: never) => void;
 
@@ -480,5 +486,132 @@ describe("booting handler", () => {
       { type: "error", id: 7, message: "bad request 7" },
       { type: "error", id: 7, message: "bad request 7" },
     ]);
+  });
+});
+
+describe("frames", () => {
+  const req = { ...flashCase.request, duration_ms: 1000 };
+  /** Runs `req` and returns every raw frames buffer plus the order of frames/done callbacks. */
+  async function collect(r: RunRequest = req) {
+    const order: string[] = [];
+    const bufs: ArrayBuffer[] = [];
+    const h = createEngineClient(fakeWorker()).run(
+      r,
+      (us) => us.some((u) => u.type === "done") && order.push("done"),
+      (buf) => {
+        order.push("frames");
+        bufs.push(buf);
+      },
+    );
+    await h.done;
+    return { order, bufs };
+  }
+  const bytes = (bufs: ArrayBuffer[]) => bufs.flatMap((b) => [...new Uint8Array(b)]);
+
+  test("frames arrive before done and decode to time-ordered tokens", async () => {
+    const { order, bufs } = await collect();
+    const chunks: TokenFrames[] = bufs.map(decodeFrames);
+    expect(chunks.length).toBeGreaterThan(0);
+    expect(order.lastIndexOf("frames")).toBeLessThan(order.indexOf("done"));
+    const t = chunks.flatMap((c) => [...c.t_ns]);
+    expect(t).toEqual([...t].sort((a, b) => a - b));
+    expect(chunks.every((c) => c.weight === 1)).toBe(true);
+  });
+
+  test("the same request gives byte-identical frames", async () => {
+    const a = bytes((await collect()).bufs);
+    expect(a.length).toBeGreaterThan(0);
+    expect(bytes((await collect()).bufs)).toEqual(a);
+  });
+
+  test("the toy sim sends no frames", async () => {
+    const onFrames = vi.fn();
+    await createEngineClient(fakeWorker()).run(base, () => {}, onFrames).done;
+    expect(onFrames).not.toHaveBeenCalled();
+  });
+
+  test("the worker transfers each frames buffer", async () => {
+    const post = vi.fn();
+    const core = createWorkerHandler(wasm, post, {});
+    core.handle({ type: "run", id: 1, request: req });
+    const isDone = ([m]: unknown[]) => {
+      const msg = m as FromWorker;
+      return msg.type === "updates" && msg.updates.some((u) => u.type === "done");
+    };
+    while (!post.mock.calls.some(isDone)) await sleep(5);
+    const frames = post.mock.calls.filter(([m]) => m.type === "frames");
+    expect(frames.length).toBeGreaterThan(0);
+    for (const [m, transfer] of frames) expect(transfer).toEqual([m.buffer]);
+  });
+
+  test("a throwing onFrames callback is logged and does not break the run", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const s = await createEngineClient(fakeWorker()).run(
+      req,
+      () => {},
+      () => {
+        throw new Error("boom");
+      },
+    ).done;
+    expect(s.result_hash).toBeTruthy();
+    expect(err).toHaveBeenCalledWith("engine-client: onFrames callback threw", expect.any(Error));
+    err.mockRestore();
+  });
+
+  test("frames for a cancelled run are dropped", async () => {
+    const w = fakeWorker();
+    const onFrames = vi.fn();
+    const h = createEngineClient(w).run(req, () => {}, onFrames);
+    h.done.catch(() => {});
+    h.cancel();
+    w.emit("message", { data: { type: "frames", id: 2, buffer: new ArrayBuffer(16) } });
+    await sleep(20);
+    expect(onFrames).not.toHaveBeenCalled();
+  });
+
+  test("a frames message without a buffer is not delivered", async () => {
+    const w = manualWorker();
+    const onFrames = vi.fn();
+    const h = createEngineClient(w).run(base, () => {}, onFrames);
+    h.done.catch(() => {});
+    w.emit("message", { data: { type: "info", id: 1, info: JSON.parse(wasm.engine_info()) } });
+    await sleep(5);
+    w.emit("message", { data: { type: "frames", id: 2 } });
+    expect(onFrames).not.toHaveBeenCalled();
+  });
+
+  test("a throwing take_frames is fatal like step", async () => {
+    const out: FromWorker[] = [];
+    const onFatal = vi.fn();
+    const core = createWorkerHandler(
+      {
+        engine_info: () => "{}",
+        Runner: class {
+          step() {
+            return "[]";
+          }
+          is_done() {
+            return true;
+          }
+          take_frames(): Uint8Array {
+            throw new Error("frames broke");
+          }
+        },
+      },
+      (m) => out.push(m),
+      { onFatal },
+    );
+    core.handle({ type: "run", id: 1, request: base });
+    await sleep(20);
+    expect(out).toEqual([{ type: "error", id: 1, message: "engine crashed: frames broke" }]);
+    expect(onFatal).toHaveBeenCalled();
+  });
+
+  test("decodeFrames rejects a bad magic and a truncated buffer", () => {
+    expect(() => decodeFrames(new ArrayBuffer(16))).toThrow("frames: bad magic");
+    const h = new Uint8Array(16);
+    h.set([0x46, 0x43, 0x54, 0x31]);
+    new DataView(h.buffer).setUint32(4, 2, true);
+    expect(() => decodeFrames(h.buffer)).toThrow("frames: truncated");
   });
 });

@@ -8,7 +8,7 @@ real_alternatives: []
 model_only: false
 available_from: "P2a"
 sources:
-  - title: "P2a architecture brief (payment, restore)"
+  - title: "Failcraft architecture brief (payment, restore)"
     url: "docs/superpowers/plans/2026-11-29-failcraft-p2a-architecture-brief.md"
   - title: "Failcraft design spec, section 7.3"
     url: "2026-11-29-failcraft-design.md"
@@ -26,13 +26,13 @@ sources:
 
 ## What it models
 
-In P2a (simple):
+Simple model:
 
 - After the stock decrement commits and the order is pending, checkout calls payment.
 - Success confirms the order (a short transaction that does not touch the stock row).
 - Failure or timeout cancels the order and **restores** stock using the same strategy's write path. A naive restore can lose updates and cause undersell.
 
-From P2b (fakepay semantics):
+Later, fakepay semantics:
 
 - Stripe-style idempotency: the first response is stored, including 500s, and replayed.
 - Webhooks duplicated, out of order and delayed (Stripe retries for up to 3 days).
@@ -61,5 +61,3 @@ Default: **fakepay**, Failcraft's own stateful fake provider, behind Toxiproxy. 
 Unverified in research and not stated here: exact Razorpay auto-refund window and Adyen webhook retry duration.
 
 ## Sources
-
-See the frontmatter list.

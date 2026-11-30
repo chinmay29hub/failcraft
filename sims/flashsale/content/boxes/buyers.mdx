@@ -10,7 +10,7 @@ available_from: "P2a"
 sources:
   - title: "Failcraft design spec, section 7.3 (smart-box catalogue)"
     url: "2026-11-29-failcraft-design.md"
-  - title: "P2a architecture brief (schema, buyer behaviour)"
+  - title: "Failcraft architecture brief (schema, buyer behaviour)"
     url: "docs/superpowers/plans/2026-11-29-failcraft-p2a-architecture-brief.md"
   - title: "AWS Builders' Library: timeouts, retries and backoff with jitter"
     url: "https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/"
@@ -50,5 +50,3 @@ Exactly one buyers box is allowed per design.
 Default: the Failcraft traffic generator (Go). It takes the buyer schedule from the engine with the same seed, schedules open-model (latency measured from the intended send time, avoiding coordinated omission), keeps a per-request ledger and HDR histograms, and runs outside the cluster under test. It fails the run rather than silently dropping requests. No alternatives are shipped.
 
 ## Sources
-
-See the frontmatter list.

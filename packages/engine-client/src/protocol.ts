@@ -19,5 +19,8 @@ export type FromWorker =
   | { type: "error"; id: number; message: string }
   /** The engine instance is unusable (a wasm trap); the worker closes itself after sending it. */
   | { type: "fatal"; message: string }
-  /** Reserved for P3: transferable ArrayBuffer streaming. Not sent yet; clients ignore it. */
-  | { type: "frames"; id: number };
+  /**
+   * Sampled request tokens (`decodeFrames`). Posted before the same slice's `updates` message,
+   * with `buffer` transferred.
+   */
+  | { type: "frames"; id: number; buffer: ArrayBuffer };

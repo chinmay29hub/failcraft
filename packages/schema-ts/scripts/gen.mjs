@@ -5,7 +5,11 @@ import { compile } from "json-schema-to-typescript";
 
 const schemaDir = new URL("../../../schema/generated/", import.meta.url);
 const outFile = new URL("../src/generated.ts", import.meta.url);
+// "run-file" comes first: it embeds title-less copies of RunRequest and RunSummary, which the
+// run-request and run-summary roots then replace.
 const names = [
+  "run-file",
+  "design-file",
   "run-request",
   "run-update",
   "run-summary",
@@ -15,7 +19,7 @@ const names = [
   "flashsale-summary",
 ];
 
-// Merge all the schemas into one document with shared $defs so every type is declared once.
+// Merge the schemas listed above into one document with shared $defs so every type is declared once.
 const defs = {};
 for (const n of names) {
   const {

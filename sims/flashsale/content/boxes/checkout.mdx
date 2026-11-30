@@ -8,7 +8,7 @@ real_alternatives: ["Java Spring Boot 4 runtime (later)"]
 model_only: false
 available_from: "P2a"
 sources:
-  - title: "P2a architecture brief (checkout semantics)"
+  - title: "Failcraft architecture brief (checkout semantics)"
     url: "docs/superpowers/plans/2026-11-29-failcraft-p2a-architecture-brief.md"
   - title: "Failcraft design spec, section 7.3 and 8.8"
     url: "2026-11-29-failcraft-design.md"
@@ -54,5 +54,3 @@ Rules: each checkout has exactly one `stock_store` link and at most one `payment
 Default: the Failcraft checkout service in Go (pgx v5 for Postgres, failsafe-go for resilience). Go pods are about 30 to 80 MB each (estimate). A Spring Boot 4 option comes later (about 300 to 500 MB per pod, estimate) to teach virtual-thread pinning, HikariCP choke points and JIT warm-up against HPA. Runs on all targets.
 
 ## Sources
-
-See the frontmatter list.

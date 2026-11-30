@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ImageResponse } from "next/og";
+import { SITE_URL } from "./site";
 
 const font = (file: string) => readFile(join(process.cwd(), "node_modules/geist/dist/fonts", file));
 
@@ -62,7 +63,7 @@ export async function renderOgImage({
         </div>
       </div>
       <div style={{ display: "flex", fontFamily: "Geist Mono", fontSize: 24, color: "#8f8f8f" }}>
-        failcraft.vercel.app
+        {new URL(SITE_URL).host}
       </div>
     </div>,
     {

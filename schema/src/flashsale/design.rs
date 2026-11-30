@@ -28,6 +28,32 @@ pub enum BoxConfig {
     Checkout(CheckoutConfig),
     Postgres(PostgresConfig),
     Payment(PaymentConfig),
+    Mysql(MysqlConfig),
+    DistributedSql(DistributedSqlConfig),
+    Nosql(NosqlConfig),
+    ConnectionPooler(ConnectionPoolerConfig),
+    CacheKv(CacheKvConfig),
+    QueueStream(QueueStreamConfig),
+    Worker(WorkerConfig),
+    OutboxRelay(OutboxRelayConfig),
+    Reconciler(ReconcilerConfig),
+    ReservationExpiry(ReservationExpiryConfig),
+}
+
+pub(crate) fn is_default<T: Default + PartialEq>(t: &T) -> bool {
+    *t == T::default()
+}
+
+/// Default payment retry: a single attempt.
+pub fn no_retry() -> RetryPolicy {
+    RetryPolicy {
+        max_attempts: 1,
+        backoff: Backoff::None {},
+    }
+}
+
+fn is_no_retry(r: &RetryPolicy) -> bool {
+    *r == no_retry()
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +75,34 @@ pub struct CheckoutConfig {
     pub per_user_limit_check: PerUserLimitCheck,
     pub db_timeout_ms: u32,
     pub retry: RetryPolicy,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub gc_pause: GcPause,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub stock_check: StockCheck,
+    #[serde(default = "no_retry", skip_serializing_if = "is_no_retry")]
+    pub payment_retry: RetryPolicy,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GcPause {
+    None {},
+    Pauses { prob: f64, duration: Dist },
+}
+
+impl Default for GcPause {
+    fn default() -> Self {
+        GcPause::None {}
+    }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StockCheck {
+    #[default]
+    None,
+    Primary,
+    Replica,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +111,20 @@ pub enum PerUserLimitCheck {
     None,
     Naive,
     UniqueConstraint,
+    LockingRead,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Replication {
+    None {},
+    Async { replicas: u32, lag: Dist },
+}
+
+impl Default for Replication {
+    fn default() -> Self {
+        Replication::None {}
+    }
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -68,6 +136,8 @@ pub struct PostgresConfig {
     pub stmt_time: Dist,
     pub commit_time: Dist,
     pub strategy: StockStrategy,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub replication: Replication,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +157,27 @@ pub enum StockStrategy {
     SelectForUpdate {},
     Optimistic { max_retries: u32 },
     ConditionalUpdate {},
+    GroupCommit { max_batch: u32, max_wait_us: u32 },
+    RowPerUnit { on_empty: OnEmpty },
+    Bucketed { buckets: u32, probes: u32 },
+    LuaReservation {},
+    KvDecr {},
+    RedisLock { ttl_ms: u32, fencing: bool },
+    AdvisoryLock { scope: LockScope },
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OnEmpty {
+    SoldOut,
+    WaitLocked,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LockScope {
+    Session,
+    Transaction,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -95,6 +186,75 @@ pub struct PaymentConfig {
     pub latency: Dist,
     pub fail_prob: f64,
     pub timeout_ms: u32,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub error_prob: f64,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub unknown_outcome_prob: f64,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub rate_limit_per_s: u32,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub capture: Capture,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub pending: PendingMode,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub webhooks: Webhooks,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Capture {
+    Immediate {},
+    Delayed { after_ms: u32, auto_void_ms: u32 },
+}
+
+impl Default for Capture {
+    fn default() -> Self {
+        Capture::Immediate {}
+    }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PendingMode {
+    Off {},
+    On {
+        prob: f64,
+        settle: Dist,
+        settle_fail_prob: f64,
+        status_check: StatusCheck,
+    },
+}
+
+impl Default for PendingMode {
+    fn default() -> Self {
+        PendingMode::Off {}
+    }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct StatusCheck {
+    pub first_after_ms: u32,
+    pub interval_ms: u32,
+    pub max_checks: u32,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Webhooks {
+    Off {},
+    On {
+        delay: Dist,
+        duplicate_prob: f64,
+        late_auth_prob: f64,
+        late_auth_delay: Dist,
+    },
+}
+
+impl Default for Webhooks {
+    fn default() -> Self {
+        Webhooks::Off {}
+    }
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -111,6 +271,12 @@ pub enum Role {
     Http,
     StockStore,
     PaymentProvider,
+    OrderStore,
+    QueueProducer,
+    QueueConsumer,
+    LockBackend,
+    OutboxSource,
+    Upstream,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -127,4 +293,223 @@ pub enum Backoff {
     Fixed { ms: u32 },
     Exponential { base_ms: u32, cap_ms: u32 },
     FullJitter { base_ms: u32, cap_ms: u32 },
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MysqlConfig {
+    pub isolation: Isolation,
+    pub max_connections: u32,
+    pub cpu_cores: u32,
+    pub stmt_time: Dist,
+    pub commit_time: Dist,
+    pub strategy: StockStrategy,
+    pub deadlock_detect: bool,
+    pub deadlock_check_ns: u32,
+    pub lock_wait_timeout_ms: u32,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub replication: Replication,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DistributedSqlConfig {
+    pub flavor: DsqlFlavor,
+    pub isolation: Isolation,
+    pub max_connections: u32,
+    pub nodes: u32,
+    pub cores_per_node: u32,
+    pub stmt_time: Dist,
+    pub commit_time: Dist,
+    pub raft_rtt: Dist,
+    pub strategy: StockStrategy,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DsqlFlavor {
+    Yugabyte { read_committed_enabled: bool },
+    Tidb { tso_time: Dist },
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NosqlConfig {
+    pub flavor: NosqlFlavor,
+    pub op_time: Dist,
+    pub strategy: StockStrategy,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum NosqlFlavor {
+    Dynamodb {
+        item_wcu: u32,
+    },
+    CassandraLwt {
+        rounds: u32,
+        rtt: Dist,
+        cas_timeout_ms: u32,
+    },
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionPoolerConfig {
+    pub flavor: PoolerFlavor,
+    pub mode: PoolMode,
+    pub pool_size: u32,
+    pub max_client_conn: u32,
+    pub pin_prob: f64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolerFlavor {
+    Pgbouncer,
+    Proxysql,
+    RdsProxy,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolMode {
+    Session,
+    Transaction,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CacheKvConfig {
+    pub flavor: KvFlavor,
+    pub cmd_time: Dist,
+    pub script_time: Dist,
+    pub strategy: StockStrategy,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub replication: Replication,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum KvFlavor {
+    Valkey,
+    Redis,
+    Memcached,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct QueueStreamConfig {
+    pub broker: Broker,
+    pub publish_time: Dist,
+    pub deliver_time: Dist,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Broker {
+    Kafka {
+        partitions: u32,
+        key: PartitionKey,
+        rebalance: Rebalance,
+        rebalance_ms: u32,
+        commit: OffsetCommit,
+        consumer: KafkaConsumer,
+    },
+    Rabbitmq {
+        prefetch: u32,
+        delivery_limit: u32,
+        dead_letter: bool,
+        memory_alarm_msgs: u32,
+    },
+    Nats {
+        ack_wait_ms: u32,
+        max_deliver: u32,
+        max_ack_pending: u32,
+    },
+    RedisStreams {
+        autoclaim_idle_ms: u32,
+        autoclaim_interval_ms: u32,
+    },
+    Sqs {
+        visibility_timeout_ms: u32,
+        max_receive_count: u32,
+        dead_letter: bool,
+    },
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PartitionKey {
+    Sku,
+    Order,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Rebalance {
+    Classic,
+    Consumer,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OffsetCommit {
+    AfterProcess,
+    BeforeProcess,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum KafkaConsumer {
+    Group,
+    Share,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerConfig {
+    pub replicas: u32,
+    pub concurrency: u32,
+    pub pool_size: u32,
+    pub process_time: Dist,
+    pub db_timeout_ms: u32,
+    pub retry: RetryPolicy,
+    pub idempotent: bool,
+    pub crash_prob: f64,
+    pub restart_ms: u32,
+    pub poison_prob: f64,
+    #[serde(default = "no_retry", skip_serializing_if = "is_no_retry")]
+    pub payment_retry: RetryPolicy,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OutboxRelayConfig {
+    pub mode: OutboxMode,
+    pub crash_prob: f64,
+    pub restart_ms: u32,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OutboxMode {
+    Polling { interval_ms: u32, batch: u32 },
+    Cdc { lag: Dist },
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ReconcilerConfig {
+    pub interval_ms: u32,
+    pub repair_stock: bool,
+    pub repair_payments: bool,
+    pub settle_after_ms: u32,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ReservationExpiryConfig {
+    pub interval_ms: u32,
+    pub batch: u32,
 }

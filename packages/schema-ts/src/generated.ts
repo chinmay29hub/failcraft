@@ -178,6 +178,7 @@ export type DomainEventKind =
     };
 export type RejectReason = "sold_out" | "limit_exceeded" | "error" | "client_timeout";
 export type EngineKind = "exact" | "flow";
+export type RunMode = "exact" | "flow" | "real";
 export type Seed = string;
 /**
  * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
@@ -201,6 +202,12 @@ export type RunUpdate =
       type: "error";
     };
 
+export interface AppliedFault {
+  at_ns: number;
+  error?: string | null;
+  kind: string;
+  role: string;
+}
 export interface RetryPolicy {
   backoff: Backoff;
   max_attempts: number;
@@ -241,6 +248,10 @@ export interface BuyersSpec {
   timeout_ms: number;
 }
 export interface Check {
+  /**
+   * Set on real-mode estimates (such as undersold); model output never carries it.
+   */
+  estimate?: boolean;
   id: CheckId;
   status: CheckStatus;
   value: number;
@@ -271,6 +282,24 @@ export interface EngineInfo {
   protocol_version: number;
   schema_version: number;
   sims: string[];
+}
+export interface Environment {
+  cli_version: string;
+  compose_version: string;
+  docker_arch: string;
+  docker_cpus: number;
+  docker_mem_bytes: number;
+  docker_os: string;
+  docker_version: string;
+  host_arch: string;
+  host_os: string;
+  /**
+   * Image name to the digest it ran.
+   */
+  images: {
+    [k: string]: string;
+  };
+  target: string;
 }
 /**
  * Request params for the FlashSale sim.
@@ -312,9 +341,37 @@ export interface SkuOutcome {
 /**
  * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
  */
-export interface RunOptions {
-  bucket_ms?: number;
-  max_events?: number;
+export interface LedgerSummary {
+  faults: AppliedFault[];
+  latency: HistSummary;
+  /**
+   * Worst gap between a request's intended and actual send time.
+   */
+  max_lag_ns: number;
+  outcomes: {
+    [k: string]: number;
+  };
+  planned: number;
+  sent: number;
+  skipped_after_end: number;
+}
+/**
+ * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
+ */
+export interface RunFile {
+  buckets: BucketSnapshot[];
+  /**
+   * Real runs only: what the run ran on.
+   */
+  environment?: Environment | null;
+  /**
+   * Real runs only: what the traffic generator did.
+   */
+  ledger_summary?: LedgerSummary | null;
+  mode: RunMode;
+  request: RunRequest;
+  schema_version: number;
+  summary: RunSummary;
 }
 /**
  * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
@@ -327,6 +384,13 @@ export interface RunRequest {
   schema_version: number;
   seed: Seed;
   sim: string;
+}
+/**
+ * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
+ */
+export interface RunOptions {
+  bucket_ms?: number;
+  max_events?: number;
 }
 /**
  * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
@@ -359,4 +423,26 @@ export interface ToyParams {
    * Rate of the exponential service time; ignored when `service_dist` is set.
    */
   service_rate_per_s: number;
+}
+
+// HAND-WRITTEN (ruling P2b-1: `make schema` regeneration of this file is deferred to P2b Task 2).
+// Mirrors schema/generated/design-file.schema.json; the next regeneration replaces this block.
+/**
+ * A design on disk (spec §8.5): the whole workspace document, so it is also the share link's "export file" fallback. A CLI design file (a bare `Design`) is accepted on import too.
+ */
+export interface DesignFile {
+  layout: {
+    [k: string]: LayoutPoint;
+  };
+  name: string;
+  preset?: string | null;
+  request: RunRequest;
+  schema_version: number;
+}
+/**
+ * A box position on the canvas.
+ */
+export interface LayoutPoint {
+  x: number;
+  y: number;
 }

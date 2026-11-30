@@ -1,0 +1,332 @@
+{
+  "version": 1,
+  "seed": "000000000000002a",
+  "tolerances": {
+    "orders_confirmed": {
+      "rel": 0.05,
+      "abs": 50
+    },
+    "sell_out_s": {
+      "rel": 0.1,
+      "abs": 1.0
+    },
+    "ok": {
+      "rel": 0.05,
+      "abs": 50
+    },
+    "sold_out": {
+      "rel": 0.1,
+      "abs": 200
+    },
+    "client_failures": {
+      "rel": 0.25,
+      "abs": 500
+    },
+    "latency_p50_ms": {
+      "rel": 0.25,
+      "abs": 5
+    },
+    "latency_p99_ms": {
+      "rel": 0.4,
+      "abs": 20
+    },
+    "cpu_busy_mean": {
+      "rel": 0.15,
+      "abs": 0.1
+    },
+    "payment_captured": {
+      "rel": 0.05,
+      "abs": 50
+    },
+    "retries_checkout": {
+      "rel": 0.3,
+      "abs": 100
+    },
+    "errors_40001": {
+      "rel": 0.3,
+      "abs": 100
+    },
+    "check:oversold": {
+      "rel": 0.3,
+      "abs": 20
+    },
+    "check:undersold": {
+      "rel": 0.5,
+      "abs": 10
+    },
+    "check:duplicate_orders": {
+      "rel": 0.3,
+      "abs": 20
+    },
+    "check:per_user_limit": {
+      "rel": 0.3,
+      "abs": 20
+    },
+    "check:payment_order_match": {
+      "rel": 0.3,
+      "abs": 20
+    },
+    "check:fairness": {
+      "rel": 0,
+      "abs": 0.05
+    }
+  },
+  "tiers": {
+    "100k": {
+      "scenario": "xval-100k",
+      "design_patch": {
+        "/boxes/2/replicas": 40,
+        "/boxes/3/max_connections": 400,
+        "/boxes/3/cpu_cores": 8
+      },
+      "duration_ms": 260000
+    },
+    "1m": {
+      "scenario": "xval-1m",
+      "design_patch": {
+        "/boxes/2/replicas": 200,
+        "/boxes/3/max_connections": 2000,
+        "/boxes/3/cpu_cores": 16
+      },
+      "duration_ms": 180000
+    }
+  },
+  "cases": [
+    {
+      "name": "p1",
+      "tier": "100k",
+      "preset": "01-naive-rmw",
+      "patch": {},
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured",
+        "check:oversold"
+      ]
+    },
+    {
+      "name": "p1-rr",
+      "tier": "100k",
+      "preset": "01-naive-rmw",
+      "patch": {
+        "/boxes/3/isolation": "repeatable_read"
+      },
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured",
+        "errors_40001",
+        "check:oversold"
+      ]
+    },
+    {
+      "name": "p2",
+      "tier": "100k",
+      "preset": "02-select-for-update",
+      "patch": {},
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured"
+      ]
+    },
+    {
+      "name": "p3",
+      "tier": "100k",
+      "preset": "03-optimistic-retry",
+      "patch": {},
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured",
+        "retries_checkout"
+      ]
+    },
+    {
+      "name": "p4",
+      "tier": "100k",
+      "preset": "04-conditional-update",
+      "patch": {},
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured",
+        "check:fairness"
+      ]
+    },
+    {
+      "name": "p4-idem-off",
+      "tier": "100k",
+      "preset": "04-conditional-update",
+      "patch": {
+        "/boxes/2/idempotency": false,
+        "/boxes/2/per_user_limit_check": "none"
+      },
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured",
+        "check:duplicate_orders",
+        "check:per_user_limit"
+      ]
+    },
+    {
+      "name": "p4-late-capture",
+      "tier": "100k",
+      "preset": "04-conditional-update",
+      "patch": {
+        "/boxes/4/latency": {
+          "kind": "exponential",
+          "mean_ns": 100000000
+        },
+        "/boxes/4/timeout_ms": 150
+      },
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured",
+        "check:payment_order_match"
+      ]
+    },
+    {
+      "name": "p1-restore",
+      "tier": "100k",
+      "preset": "01-naive-rmw",
+      "patch": {
+        "/boxes/4/latency": {
+          "kind": "exponential",
+          "mean_ns": 100000000
+        },
+        "/boxes/4/fail_prob": 0.2,
+        "/boxes/4/timeout_ms": 5000
+      },
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured",
+        "check:undersold",
+        "check:oversold"
+      ]
+    },
+    {
+      "name": "p1",
+      "tier": "1m",
+      "preset": "01-naive-rmw",
+      "patch": {},
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured",
+        "check:oversold"
+      ]
+    },
+    {
+      "name": "p2",
+      "tier": "1m",
+      "preset": "02-select-for-update",
+      "patch": {},
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured"
+      ]
+    },
+    {
+      "name": "p3",
+      "tier": "1m",
+      "preset": "03-optimistic-retry",
+      "patch": {},
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured",
+        "retries_checkout"
+      ]
+    },
+    {
+      "name": "p4",
+      "tier": "1m",
+      "preset": "04-conditional-update",
+      "patch": {},
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured",
+        "check:fairness"
+      ]
+    }
+  ],
+  "known_gaps": []
+}

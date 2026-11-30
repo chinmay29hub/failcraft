@@ -1,6 +1,5 @@
 //! Entities, compact events and the id-addressed slab. Everything is addressed by `u32` ids.
 
-use failcraft_engine_core::Xoshiro256PlusPlus;
 use failcraft_schema::{AbortReason, RejectReason};
 
 pub const NONE: u32 = u32::MAX;
@@ -9,6 +8,7 @@ pub const NONE: u32 = u32::MAX;
 pub struct Slab<T> {
     items: Vec<T>,
     free: Vec<u32>,
+    live: Vec<bool>,
 }
 
 impl<T> Slab<T> {
@@ -16,15 +16,18 @@ impl<T> Slab<T> {
         Slab {
             items: Vec::with_capacity(n),
             free: Vec::with_capacity(n),
+            live: Vec::with_capacity(n),
         }
     }
 
     pub fn insert(&mut self, t: T) -> u32 {
         if let Some(id) = self.free.pop() {
             self.items[id as usize] = t;
+            self.live[id as usize] = true;
             id
         } else {
             self.items.push(t);
+            self.live.push(true);
             (self.items.len() - 1) as u32
         }
     }
@@ -40,8 +43,18 @@ impl<T> Slab<T> {
     /// The slot keeps its old value until reused; callers must not read a removed id.
     pub fn remove(&mut self, id: u32) {
         self.free.push(id);
+        self.live[id as usize] = false;
     }
 
+    /// Every live item, in id order.
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.items
+            .iter()
+            .zip(&self.live)
+            .filter_map(|(t, &l)| l.then_some(t))
+    }
+
+    #[cfg(test)]
     pub fn len_live(&self) -> usize {
         self.items.len() - self.free.len()
     }
@@ -80,6 +93,8 @@ pub enum EvKind {
     PaymentFailed,
     Rejected(RejectReason),
     Restored { sku: u16, value: i64 },
+    /// D12: the kv dropped the SKU's lock at its TTL.
+    LockExpired { sku: u16 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,12 +118,12 @@ pub enum Idem {
 
 pub struct Buyer {
     pub rank: u32,
-    pub stream: Xoshiro256PlusPlus,
+    /// From `buyer_schedule`: the k-th client retry waits `retry_backoff_ns[k - 1]`.
+    pub retry_backoff_ns: Vec<u64>,
     pub double_click: bool,
     pub dc_delay_ns: u64,
     pub tries: u32,
     pub primary: u32,
-    pub done: bool,
     /// Head of an intrusive list through `Order.next_for_buyer`.
     pub first_order: u32,
     pub idem: Idem,
@@ -116,19 +131,25 @@ pub struct Buyer {
 
 pub struct Attempt {
     pub buyer: u32,
-    pub try_no: u32,
-    pub double_click: bool,
     pub sent_ns: u64,
     pub replica: u32,
     /// Up to 4 LB hops for least-conn bookkeeping (validation rejects deeper chains).
     pub lb_path: [u16; 4],
     pub txn: u32,
+    /// The pool connection it holds (its gate slot), while it holds one.
+    pub conn: u32,
     pub order: u32,
     pub r#gen: u32, // `gen` is reserved in edition 2024
     pub db_tries: u32,
     pub opt_tries: u32,
+    /// When the attempt joined its pool's wait queue (for `pool_wait_ns`).
+    pub queued_ns: u64,
     pub client_done: bool,
     pub next_waiter: u32,
+    /// The transaction this attempt runs (or retries) next: the purchase, then confirm or restore.
+    pub phase: TxnKind,
+    /// The payment call's draw: whether the provider declines.
+    pub pay_failed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -140,12 +161,19 @@ pub enum TxnKind {
 
 pub struct Txn {
     pub attempt: u32,
+    /// Index into `topo.stores` of the store running it.
+    pub store: u16,
+    /// The stock row it works on.
+    pub row: u32,
     pub kind: TxnKind,
     pub step: u8,
     pub seq: u32,
     pub view: Snapshot,
     pub snapshot: Option<Snapshot>,
     pub holds_lock: bool,
+    /// The held row lock is shared only (MySQL SERIALIZABLE plain reads, D4).
+    pub shared: bool,
+    pub wait: Wait,
     pub read: Option<(i64, u64, Ev)>,
     /// (value, read_version, event)
     pub write: Option<(i64, u64, Ev)>,
@@ -153,6 +181,42 @@ pub struct Txn {
     pub order: u32,
     pub submitted_ns: u64,
     pub in_service: bool,
+    /// The naive per-user count reached the limit: the txn commits with no order.
+    pub limit_exceeded: bool,
+    /// D6: bucket probes done (empty buckets passed); D12: `SET NX` tries the kv refused.
+    pub probe: u16,
+    /// D8: the node whose core the current statement holds or awaits (0 on one-node stores).
+    pub node: u16,
+    /// D9: a timed-out CAS left queued after its client got `cas_timeout`. It is detached from
+    /// its attempt and freed when its write applies.
+    pub orphan: bool,
+    /// D10: the pooler server connection it holds, or `NONE` (no pooler, or still waiting).
+    pub server: u32,
+    /// D12: the kv lock token it holds (0: none); with fencing, its stock statements carry it.
+    pub token: u32,
+    /// D12: it holds its SKU's advisory lock.
+    pub advisory: bool,
+    /// D12: the outcome of its commit while a post-commit step (the kv release or the session
+    /// unlock) still runs.
+    pub committed: Option<Outcome>,
+}
+
+/// What a txn's current statement waits for besides a CPU core.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    None,
+    /// Queued on its row lock.
+    Row,
+    /// D4: `InsertOrder` waiting for other txns' gap locks on its buyer.
+    Gap,
+    /// D4: the pre-wait deadlock check, a CPU service of this many ns.
+    Check(u64),
+    /// D7: parked in its SKU's group-commit queue.
+    Batch,
+    /// D9: queued behind another write to its NoSQL stock item.
+    Item,
+    /// D12: queued on its SKU's advisory lock.
+    Advisory,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -168,12 +232,15 @@ pub struct Order {
     pub buyer: u32,
     pub key: u32,
     pub sku: u16,
+    /// The stock row the purchase claimed.
+    pub row: u32,
     pub status: OrderStatus,
     pub needs_payment: bool,
     pub commit_seq: u64,
     pub created_ev: Ev,
     pub capture_ev: Option<Ev>,
     pub captures: u8,
+    pub refunds: u8,
     pub next_for_buyer: u32,
 }
 
@@ -189,5 +256,7 @@ mod tests {
         assert_eq!(s.insert(3), a);
         assert_eq!(*s.get(b), 2);
         assert_eq!(s.len_live(), 2);
+        s.remove(b);
+        assert_eq!(s.iter().copied().collect::<Vec<_>>(), [3]);
     }
 }

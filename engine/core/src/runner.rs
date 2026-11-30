@@ -7,6 +7,10 @@ pub trait DynRunner {
     /// Steps up to `max_events`, returning the updates to publish.
     fn step_updates(&mut self, max_events: u64) -> Vec<RunUpdate>;
     fn is_done(&self) -> bool;
+    /// Token frames recorded since the last call (empty when none are pending).
+    fn take_frames(&mut self) -> Vec<u8> {
+        Vec::new()
+    }
 }
 
 impl<M: Model> DynRunner for Engine<M> {
@@ -34,5 +38,9 @@ impl<M: Model> DynRunner for Engine<M> {
 
     fn is_done(&self) -> bool {
         self.done_emitted
+    }
+
+    fn take_frames(&mut self) -> Vec<u8> {
+        self.take_tokens()
     }
 }

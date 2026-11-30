@@ -26,7 +26,7 @@ sources:
 
 ## Settings
 
-Planned — arrives in P2d: route rules, retry count and conditions, and timeouts.
+Planned: route rules, retry count and conditions, and timeouts.
 
 ## Failure modes
 
@@ -38,5 +38,3 @@ Planned — arrives in P2d: route rules, retry count and conditions, and timeout
 Default: **Envoy Gateway 1.10** (Apache-2.0; local and global rate limit via `envoyproxy/ratelimit` plus Redis). Alternatives: Traefik, NGINX Gateway Fabric 2.9. Ingress goes through Gateway API because ingress-nginx is retired (announced 2025-11-11, repository archived 2026-03). On Docker, the load balancer box (APISIX 3.21 in standalone compose mode) plays the gateway role (APISIX is the research's default API gateway for Docker; the load balancer page lists it as an alternative). Kubernetes path RAM is estimated at 1.5 to 2.5 GB before the app. Cilium gateway is skipped (too heavy for a laptop).
 
 ## Sources
-
-See the frontmatter list.

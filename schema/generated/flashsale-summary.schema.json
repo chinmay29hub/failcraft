@@ -13,6 +13,10 @@
     },
     "Check": {
       "properties": {
+        "estimate": {
+          "description": "Set on real-mode estimates (such as undersold); model output never carries it.",
+          "type": "boolean"
+        },
         "id": {
           "$ref": "#/$defs/CheckId"
         },

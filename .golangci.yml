@@ -1,4 +1,9 @@
 version: "2"
+run:
+  build-tags: # lint the Docker-backed and k8s-tagged tests too
+    - integration
+    - e2e
+    - k8s
 linters:
   default: standard
   enable:

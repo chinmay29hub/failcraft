@@ -57,7 +57,8 @@ impl Servers {
     }
 }
 
-/// Postgres `max_connections`: the global limit across pools.
+/// A store's `max_connections` (the global limit across pools), or a pooler's
+/// `max_client_conn` (D10).
 pub struct Gate {
     max: u32,
     open: u32,
@@ -84,7 +85,8 @@ impl Gate {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PoolGrant {
-    Granted,
+    /// The connection's id: its slot on the gate that opened it (D10: unique per gate).
+    Granted(u32),
     Queued,
     TooManyClients,
 }
@@ -92,7 +94,8 @@ pub enum PoolGrant {
 pub struct Pool {
     size: u32,
     opened: u32,
-    idle: u32,
+    /// Idle connection ids, reused LIFO.
+    idle: Vec<u32>,
     waiters: VecDeque<u32>,
 }
 
@@ -101,19 +104,19 @@ impl Pool {
         Pool {
             size,
             opened: 0,
-            idle: 0,
+            idle: Vec::with_capacity(reserve),
             waiters: VecDeque::with_capacity(reserve),
         }
     }
 
     pub fn acquire(&mut self, who: u32, gate: &mut Gate) -> PoolGrant {
-        if self.idle > 0 {
-            self.idle -= 1;
-            PoolGrant::Granted
+        if let Some(conn) = self.idle.pop() {
+            PoolGrant::Granted(conn)
         } else if self.opened < self.size {
+            let conn = gate.open();
             if gate.try_open() {
                 self.opened += 1;
-                PoolGrant::Granted
+                PoolGrant::Granted(conn)
             } else {
                 PoolGrant::TooManyClients
             }
@@ -123,11 +126,11 @@ impl Pool {
         }
     }
 
-    /// Hands the connection to the next waiter, else it goes idle.
-    pub fn release(&mut self) -> Option<u32> {
+    /// Hands connection `conn` to the next waiter, else it goes idle.
+    pub fn release(&mut self, conn: u32) -> Option<u32> {
         let next = self.waiters.pop_front();
         if next.is_none() {
-            self.idle += 1;
+            self.idle.push(conn);
         }
         next
     }
@@ -142,8 +145,12 @@ impl Pool {
         }
     }
 
-    pub fn in_use(&self) -> u32 {
-        self.opened - self.idle
+    pub fn opened(&self) -> u32 {
+        self.opened
+    }
+
+    pub fn waiting(&self) -> usize {
+        self.waiters.len()
     }
 }
 
@@ -168,14 +175,18 @@ mod tests {
     fn pool_opens_lazily_through_gate() {
         let mut gate = Gate { max: 3, open: 0 };
         let (mut a, mut b) = (Pool::new(2, 4), Pool::new(2, 4));
-        assert_eq!(a.acquire(1, &mut gate), PoolGrant::Granted);
-        assert_eq!(a.acquire(2, &mut gate), PoolGrant::Granted);
+        assert_eq!(a.acquire(1, &mut gate), PoolGrant::Granted(0));
+        assert_eq!(a.acquire(2, &mut gate), PoolGrant::Granted(1));
         assert_eq!(a.acquire(3, &mut gate), PoolGrant::Queued); // pool full, never TooManyClients
-        assert_eq!(b.acquire(4, &mut gate), PoolGrant::Granted);
+        assert_eq!(b.acquire(4, &mut gate), PoolGrant::Granted(2)); // ids are gate slots
         assert_eq!(b.acquire(5, &mut gate), PoolGrant::TooManyClients); // gate full (3/3)
-        assert_eq!(a.release(), Some(3));
-        assert_eq!(b.release(), None);
-        assert_eq!(b.acquire(6, &mut gate), PoolGrant::Granted); // reuses the idle connection
+        assert_eq!((a.waiting(), a.opened()), (1, 2));
+        assert_eq!(a.release(0), Some(3)); // connection 0 goes to waiter 3
+        assert_eq!(b.release(2), None);
+        assert_eq!(b.acquire(6, &mut gate), PoolGrant::Granted(2)); // reuses the idle connection
+        assert_eq!(a.release(1), None);
+        assert_eq!(a.release(0), None);
+        assert_eq!(a.acquire(7, &mut gate), PoolGrant::Granted(0)); // LIFO
         assert_eq!(gate.open(), 3);
     }
 }

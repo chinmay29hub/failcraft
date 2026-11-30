@@ -1,0 +1,600 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "pending-settles-captured",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 0,
+        "error_prob": 0,
+        "unknown_outcome_prob": 0,
+        "webhooks": {
+          "kind": "on",
+          "delay": { "kind": "constant", "ns": 0 },
+          "duplicate_prob": 0,
+          "late_auth_prob": 0,
+          "late_auth_delay": { "kind": "constant", "ns": 0 }
+        },
+        "webhook_url": "http://receiver/hooks",
+        "pending": {
+          "kind": "on",
+          "prob": 1,
+          "settle": { "kind": "constant", "ns": 200000000 },
+          "settle_fail_prob": 0,
+          "status_check": { "first_after_ms": 100, "interval_ms": 100, "max_checks": 3 }
+        }
+      },
+      "steps": [
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "buyer": 1,
+          "amount": 100,
+          "expect": { "status": 202, "payment_status": "pending" }
+        },
+        {
+          "op": "get",
+          "payment": "pay_1",
+          "expect": { "status": 200, "payment_status": "pending" }
+        },
+        { "op": "wait", "ms": 250 },
+        {
+          "op": "get",
+          "payment": "pay_1",
+          "expect": { "status": 200, "payment_status": "captured" }
+        },
+        { "op": "webhooks", "expect": [{ "type": "payment.captured", "payment": "pay_1" }] },
+        {
+          "op": "snapshot",
+          "expect": {
+            "payments": [{ "key": "k1", "status": "captured" }],
+            "inflight": 0,
+            "scheduled": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "pending-settles-declined",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 0,
+        "error_prob": 0,
+        "unknown_outcome_prob": 0,
+        "webhooks": {
+          "kind": "on",
+          "delay": { "kind": "constant", "ns": 0 },
+          "duplicate_prob": 0,
+          "late_auth_prob": 0,
+          "late_auth_delay": { "kind": "constant", "ns": 0 }
+        },
+        "webhook_url": "http://receiver/hooks",
+        "pending": {
+          "kind": "on",
+          "prob": 1,
+          "settle": { "kind": "constant", "ns": 200000000 },
+          "settle_fail_prob": 1,
+          "status_check": { "first_after_ms": 100, "interval_ms": 100, "max_checks": 3 }
+        }
+      },
+      "steps": [
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "buyer": 1,
+          "amount": 100,
+          "expect": { "status": 202, "payment_status": "pending" }
+        },
+        { "op": "wait", "ms": 250 },
+        {
+          "op": "get",
+          "payment": "pay_1",
+          "expect": { "status": 200, "payment_status": "declined" }
+        },
+        { "op": "webhooks", "expect": [{ "type": "payment.declined", "payment": "pay_1" }] },
+        {
+          "op": "snapshot",
+          "expect": {
+            "payments": [{ "key": "k1", "status": "declined" }],
+            "inflight": 0,
+            "scheduled": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "manual-capture-and-replay",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 0,
+        "error_prob": 0,
+        "unknown_outcome_prob": 0,
+        "webhooks": {
+          "kind": "on",
+          "delay": { "kind": "constant", "ns": 0 },
+          "duplicate_prob": 0,
+          "late_auth_prob": 0,
+          "late_auth_delay": { "kind": "constant", "ns": 0 }
+        },
+        "webhook_url": "http://receiver/hooks"
+      },
+      "steps": [
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "buyer": 1,
+          "amount": 100,
+          "capture_method": "manual",
+          "expect": { "status": 200, "payment_status": "authorized" }
+        },
+        {
+          "op": "capture",
+          "payment": "pay_1",
+          "key": "cap-1",
+          "expect": { "status": 200, "payment_status": "captured" }
+        },
+        {
+          "op": "capture",
+          "payment": "pay_1",
+          "key": "cap-1",
+          "expect": { "status": 200, "payment_status": "captured", "same_body_as": 1 }
+        },
+        {
+          "op": "capture",
+          "payment": "pay_1",
+          "expect": { "status": 400, "code": "payment_unexpected_state" }
+        },
+        { "op": "webhooks", "expect": [{ "type": "payment.captured", "payment": "pay_1" }] },
+        {
+          "op": "snapshot",
+          "expect": {
+            "payments": [{ "key": "k1", "status": "captured" }],
+            "inflight": 0,
+            "scheduled": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "auto-void",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 0,
+        "error_prob": 0,
+        "unknown_outcome_prob": 0,
+        "webhooks": {
+          "kind": "on",
+          "delay": { "kind": "constant", "ns": 0 },
+          "duplicate_prob": 0,
+          "late_auth_prob": 0,
+          "late_auth_delay": { "kind": "constant", "ns": 0 }
+        },
+        "webhook_url": "http://receiver/hooks",
+        "capture": { "kind": "delayed", "after_ms": 50, "auto_void_ms": 100 }
+      },
+      "steps": [
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "buyer": 1,
+          "amount": 100,
+          "capture_method": "manual",
+          "expect": { "status": 200, "payment_status": "authorized" }
+        },
+        { "op": "wait", "ms": 150 },
+        {
+          "op": "get",
+          "payment": "pay_1",
+          "expect": { "status": 200, "payment_status": "voided" }
+        },
+        { "op": "webhooks", "expect": [] },
+        {
+          "op": "snapshot",
+          "expect": {
+            "payments": [{ "key": "k1", "status": "voided" }],
+            "inflight": 0,
+            "scheduled": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "late-authorisation",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 1,
+        "error_prob": 0,
+        "unknown_outcome_prob": 0,
+        "webhooks": {
+          "kind": "on",
+          "delay": { "kind": "constant", "ns": 0 },
+          "duplicate_prob": 0,
+          "late_auth_prob": 1,
+          "late_auth_delay": { "kind": "constant", "ns": 50000000 }
+        },
+        "webhook_url": "http://receiver/hooks"
+      },
+      "steps": [
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "buyer": 1,
+          "amount": 100,
+          "expect": { "status": 402, "code": "card_declined" }
+        },
+        { "op": "wait", "ms": 100 },
+        {
+          "op": "get",
+          "payment": "pay_1",
+          "expect": { "status": 200, "payment_status": "captured" }
+        },
+        {
+          "op": "webhooks",
+          "expect": [
+            { "type": "payment.declined", "payment": "pay_1" },
+            { "type": "payment.captured", "payment": "pay_1" }
+          ]
+        },
+        {
+          "op": "snapshot",
+          "expect": {
+            "payments": [{ "key": "k1", "status": "captured" }],
+            "inflight": 0,
+            "scheduled": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "late-authorisation-out-of-order",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 1,
+        "error_prob": 0,
+        "unknown_outcome_prob": 0,
+        "webhooks": {
+          "kind": "on",
+          "delay": { "kind": "uniform", "min_ns": 0, "max_ns": 200000000 },
+          "duplicate_prob": 0,
+          "late_auth_prob": 1,
+          "late_auth_delay": { "kind": "constant", "ns": 1000000 }
+        },
+        "webhook_url": "http://receiver/hooks"
+      },
+      "steps": [
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "buyer": 1,
+          "amount": 100,
+          "expect": { "status": 402, "code": "card_declined" }
+        },
+        { "op": "wait", "ms": 100 },
+        {
+          "op": "webhooks",
+          "expect": [
+            { "type": "payment.captured", "payment": "pay_1" },
+            { "type": "payment.declined", "payment": "pay_1" }
+          ]
+        },
+        {
+          "op": "snapshot",
+          "expect": {
+            "payments": [{ "key": "k1", "status": "captured" }],
+            "inflight": 0,
+            "scheduled": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "refund-once",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 0,
+        "error_prob": 0,
+        "unknown_outcome_prob": 0,
+        "webhooks": {
+          "kind": "on",
+          "delay": { "kind": "constant", "ns": 0 },
+          "duplicate_prob": 0,
+          "late_auth_prob": 0,
+          "late_auth_delay": { "kind": "constant", "ns": 0 }
+        },
+        "webhook_url": "http://receiver/hooks"
+      },
+      "steps": [
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "buyer": 1,
+          "amount": 100,
+          "expect": { "status": 200, "payment_status": "captured" }
+        },
+        {
+          "op": "refund",
+          "payment": "pay_1",
+          "expect": { "status": 200, "payment_status": "refunded" }
+        },
+        {
+          "op": "refund",
+          "payment": "pay_1",
+          "expect": { "status": 400, "code": "payment_unexpected_state" }
+        },
+        {
+          "op": "webhooks",
+          "expect": [
+            { "type": "payment.captured", "payment": "pay_1" },
+            { "type": "payment.refunded", "payment": "pay_1" }
+          ]
+        },
+        {
+          "op": "snapshot",
+          "expect": {
+            "payments": [{ "key": "k1", "status": "refunded" }],
+            "inflight": 0,
+            "scheduled": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "duplicated-webhooks",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 0,
+        "error_prob": 0,
+        "unknown_outcome_prob": 0,
+        "webhooks": {
+          "kind": "on",
+          "delay": { "kind": "constant", "ns": 10000000 },
+          "duplicate_prob": 1,
+          "late_auth_prob": 0,
+          "late_auth_delay": { "kind": "constant", "ns": 0 }
+        },
+        "webhook_url": "http://receiver/hooks"
+      },
+      "steps": [
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "buyer": 1,
+          "amount": 100,
+          "expect": { "status": 200, "payment_status": "captured" }
+        },
+        { "op": "wait", "ms": 50 },
+        {
+          "op": "webhooks",
+          "expect": [
+            { "type": "payment.captured", "payment": "pay_1" },
+            { "type": "payment.captured", "payment": "pay_1" }
+          ]
+        },
+        {
+          "op": "snapshot",
+          "expect": {
+            "payments": [{ "key": "k1", "status": "captured" }],
+            "inflight": 0,
+            "scheduled": 0,
+            "webhooks": [
+              {
+                "event": "evt_1",
+                "type": "payment.captured",
+                "payment": "pay_1",
+                "copies": 2,
+                "delivered": true
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "failed-delivery-is-not-retried",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 0,
+        "error_prob": 0,
+        "unknown_outcome_prob": 0,
+        "webhooks": {
+          "kind": "on",
+          "delay": { "kind": "constant", "ns": 0 },
+          "duplicate_prob": 0,
+          "late_auth_prob": 0,
+          "late_auth_delay": { "kind": "constant", "ns": 0 }
+        },
+        "webhook_url": "http://receiver/hooks"
+      },
+      "steps": [
+        { "op": "receiver", "fail_next": 1 },
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "buyer": 1,
+          "amount": 100,
+          "expect": { "status": 200, "payment_status": "captured" }
+        },
+        { "op": "wait", "ms": 50 },
+        { "op": "webhooks", "expect": [] },
+        {
+          "op": "snapshot",
+          "expect": {
+            "payments": [{ "key": "k1", "status": "captured" }],
+            "inflight": 0,
+            "scheduled": 0,
+            "webhooks": [
+              {
+                "event": "evt_1",
+                "type": "payment.captured",
+                "payment": "pay_1",
+                "copies": 1,
+                "delivered": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "rate-limited-is-not-stored",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 0,
+        "error_prob": 0,
+        "unknown_outcome_prob": 0,
+        "webhooks": {
+          "kind": "on",
+          "delay": { "kind": "constant", "ns": 0 },
+          "duplicate_prob": 0,
+          "late_auth_prob": 0,
+          "late_auth_delay": { "kind": "constant", "ns": 0 }
+        },
+        "webhook_url": "http://receiver/hooks",
+        "rate_limit_per_s": 1
+      },
+      "steps": [
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "buyer": 1,
+          "amount": 100,
+          "expect": { "status": 200, "payment_status": "captured" }
+        },
+        {
+          "op": "pay",
+          "key": "k2",
+          "order": 2,
+          "buyer": 1,
+          "amount": 100,
+          "expect": { "status": 429, "code": "rate_limited" }
+        },
+        { "op": "wait", "ms": 1000 },
+        {
+          "op": "pay",
+          "key": "k2",
+          "order": 2,
+          "buyer": 1,
+          "amount": 100,
+          "expect": { "status": 200, "payment_status": "captured" }
+        },
+        {
+          "op": "snapshot",
+          "expect": {
+            "payments": [
+              { "key": "k1", "status": "captured" },
+              { "key": "k2", "status": "captured" }
+            ],
+            "inflight": 0,
+            "scheduled": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "reset-cancels-scheduled",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 0,
+        "error_prob": 0,
+        "unknown_outcome_prob": 0,
+        "webhooks": {
+          "kind": "on",
+          "delay": { "kind": "constant", "ns": 0 },
+          "duplicate_prob": 0,
+          "late_auth_prob": 0,
+          "late_auth_delay": { "kind": "constant", "ns": 0 }
+        },
+        "webhook_url": "http://receiver/hooks",
+        "pending": {
+          "kind": "on",
+          "prob": 1,
+          "settle": { "kind": "constant", "ns": 1000000000 },
+          "settle_fail_prob": 0,
+          "status_check": { "first_after_ms": 100, "interval_ms": 100, "max_checks": 3 }
+        }
+      },
+      "steps": [
+        {
+          "op": "pay",
+          "key": "k1",
+          "order": 1,
+          "buyer": 1,
+          "amount": 100,
+          "expect": { "status": 202, "payment_status": "pending" }
+        },
+        { "op": "reset", "seed": "0000000000000001" },
+        { "op": "wait", "ms": 1500 },
+        { "op": "webhooks", "expect": [] },
+        { "op": "snapshot", "expect": { "payments": [], "inflight": 0, "scheduled": 0 } }
+      ]
+    },
+    {
+      "name": "status-check-unknown-id",
+      "seed": "0000000000000001",
+      "config": {
+        "box_id": "pay",
+        "latency": { "kind": "constant", "ns": 0 },
+        "fail_prob": 0,
+        "error_prob": 0,
+        "unknown_outcome_prob": 0,
+        "webhooks": {
+          "kind": "on",
+          "delay": { "kind": "constant", "ns": 0 },
+          "duplicate_prob": 0,
+          "late_auth_prob": 0,
+          "late_auth_delay": { "kind": "constant", "ns": 0 }
+        },
+        "webhook_url": "http://receiver/hooks"
+      },
+      "steps": [
+        {
+          "op": "get",
+          "payment": "pay_9",
+          "expect": { "status": 404, "code": "resource_missing" }
+        },
+        {
+          "op": "capture",
+          "payment": "pay_9",
+          "expect": { "status": 404, "code": "resource_missing" }
+        },
+        {
+          "op": "refund",
+          "payment": "pay_9",
+          "expect": { "status": 404, "code": "resource_missing" }
+        }
+      ]
+    }
+  ]
+}

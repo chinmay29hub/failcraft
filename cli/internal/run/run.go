@@ -1,0 +1,512 @@
+package run
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/HdrHistogram/hdrhistogram-go"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/chinmay29hub/failcraft/cli/internal/engine"
+	"github.com/chinmay29hub/failcraft/cli/internal/faults"
+	"github.com/chinmay29hub/failcraft/cli/internal/flashsale"
+	"github.com/chinmay29hub/failcraft/cli/internal/loadgen"
+)
+
+const (
+	// AdvisoryLockID is the Postgres advisory lock a run, and the calibration benchmarks, hold on the stack.
+	AdvisoryLockID = 727274
+	maxPlans       = 200_000
+	startDelay     = 100 * time.Millisecond
+	drainEvery     = 100 * time.Millisecond
+	cleanupMax     = 2 * time.Minute // faults.Executor.Cleanup: a Compose unpause and start
+	lockMax        = 10 * time.Second
+	resetMax       = 30 * time.Second
+	gaugeMax       = 5 * time.Second
+)
+
+// drainMax is how long a backlog of abandoned checkouts may take to work off; tests shorten it.
+var drainMax = 60 * time.Second
+
+// restartHint is the next step when the stack is stuck.
+const restartHint = "run `failcraft down` then `failcraft up`"
+
+// Endpoints are base URLs. Fakepay is "" when the design has no payment box.
+type Endpoints struct {
+	LB        string
+	Checkouts []string
+	Fakepay   string
+	// ListCheckouts lists the ready checkout replicas (Kubernetes, where pods come and go); nil means Checkouts
+	// is fixed. When set, a run lists them at reset time (into Checkouts), at every bucket and when it settles.
+	ListCheckouts func(ctx context.Context) ([]string, error)
+}
+
+type Deps struct {
+	Engine    *engine.Engine
+	DB        *pgx.Conn // superuser, direct to the published Postgres port (not through Toxiproxy)
+	Endpoints Endpoints
+	Design    flashsale.Design
+	Env       engine.Environment
+	HTTP      *http.Client
+	Faults    *faults.Executor // nil: the stack cannot inject faults
+	// Reconnect opens a fresh superuser connection. A kill or restart of the stock store drops DB (pgx does not
+	// reconnect) and with it the advisory lock; nil means a dropped DB fails the run.
+	Reconnect func(ctx context.Context) (*pgx.Conn, error)
+}
+
+type Options struct {
+	Request []byte
+	Gen     loadgen.Config
+	Faults  []faults.Fault // applied from the start of the run (A11)
+}
+
+// Publisher receives RunUpdate JSON values as the run goes.
+type Publisher func(updates []json.RawMessage)
+
+var ErrBusy = errors.New("another run is in progress on this stack")
+
+// Execute runs one real run: lock, schedule, reset, send, settle, judge, and build the run file. A run that
+// fails (generator behind, overload, cancelled) publishes an error and returns no run file.
+func Execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunFile, []engine.LedgerEntry, error) {
+	rf, ledger, err := execute(ctx, d, o, pub)
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
+		pub([]json.RawMessage{Error("cancelled")})
+		return engine.RunFile{}, nil, ctx.Err()
+	default:
+		pub([]json.RawMessage{Error(err.Error())})
+	}
+	return rf, ledger, err
+}
+
+func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunFile, []engine.LedgerEntry, error) {
+	// 1. Lock. The lock belongs to the connection, so it dies with the CLI.
+	// A connection this run reopened (the one in Deps was dropped by an earlier run's kill) is closed at the end.
+	var reopened *pgx.Conn
+	defer func() {
+		if reopened != nil {
+			_ = reopened.Close(context.WithoutCancel(ctx))
+		}
+	}()
+	reopen := func() error {
+		if reopened != nil {
+			_ = reopened.Close(context.WithoutCancel(ctx))
+		}
+		c, err := d.Reconnect(ctx)
+		if err != nil {
+			return fmt.Errorf("reconnect to postgres: %w", err)
+		}
+		reopened, d.DB = c, c
+		return nil
+	}
+	if d.DB.IsClosed() && d.Reconnect != nil {
+		if err := reopen(); err != nil {
+			return engine.RunFile{}, nil, err
+		}
+	}
+	lock := func() error {
+		var locked bool
+		lctx, cancel := context.WithTimeout(ctx, lockMax)
+		defer cancel()
+		if err := d.DB.QueryRow(lctx, "SELECT pg_try_advisory_lock($1)", AdvisoryLockID).Scan(&locked); err != nil {
+			return fmt.Errorf("lock the stack: %w", err)
+		}
+		if !locked {
+			return ErrBusy
+		}
+		return nil
+	}
+	if err := lock(); err != nil {
+		return engine.RunFile{}, nil, err
+	}
+	defer func() { _, _ = d.DB.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", AdvisoryLockID) }()
+
+	// 2. Schedule.
+	var req engine.RunRequest
+	if err := json.Unmarshal(o.Request, &req); err != nil {
+		return engine.RunFile{}, nil, fmt.Errorf("run request: %w", err)
+	}
+	var params struct {
+		Scenario json.RawMessage `json:"scenario"`
+	}
+	if err := json.Unmarshal(req.Params, &params); err != nil || len(params.Scenario) == 0 {
+		return engine.RunFile{}, nil, errors.New("run request: params.scenario is missing")
+	}
+	if len(o.Faults) > 0 {
+		if d.Faults == nil {
+			return engine.RunFile{}, nil, errors.New("faults: this stack has no fault proxy to inject through")
+		}
+		if err := faults.Validate(o.Faults, d.Faults.Targets); err != nil {
+			return engine.RunFile{}, nil, err
+		}
+	}
+	sched, err := d.Engine.Schedule(ctx, o.Request)
+	if err != nil {
+		return engine.RunFile{}, nil, err
+	}
+	if len(sched.Plans) > maxPlans {
+		return engine.RunFile{}, nil, fmt.Errorf("the scenario plans %d buyers; the limit is %d", len(sched.Plans), maxPlans)
+	}
+	gen := o.Gen
+	if gen.Target == "" {
+		gen.Target = d.Endpoints.LB
+	}
+	gen.ClientTimeout = time.Duration(sched.TimeoutNs)         //nolint:gosec // at most 2^53-1
+	gen.End = time.Duration(req.DurationMS) * time.Millisecond //nolint:gosec // validated by the engine
+
+	// 3. Reset, on a stack put back first: no leftover fault, no work of an earlier run still in flight.
+	if err := d.recover(ctx); err != nil {
+		return engine.RunFile{}, nil, err
+	}
+	rctx, cancelReset := context.WithTimeout(ctx, resetMax)
+	err = flashsale.ResetForRun(rctx, d.DB, params.Scenario)
+	cancelReset()
+	if err != nil {
+		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			return engine.RunFile{}, nil, fmt.Errorf("reset: the database did not answer within %s (%s)", resetMax, restartHint)
+		}
+		return engine.RunFile{}, nil, err
+	}
+	resetBody, _ := json.Marshal(map[string]string{"seed": req.Seed}) // cannot fail
+	if d.Endpoints.Checkouts, err = d.checkouts(ctx); err != nil {
+		return engine.RunFile{}, nil, err
+	}
+	targets := append([]string{}, d.Endpoints.Checkouts...)
+	if d.Endpoints.Fakepay != "" {
+		targets = append(targets, d.Endpoints.Fakepay)
+	}
+	for _, u := range targets {
+		if err := d.post(ctx, u+"/admin/reset", resetBody); err != nil {
+			return engine.RunFile{}, nil, err
+		}
+	}
+	offset, err := flashsale.ClockOffset(ctx, d.DB)
+	if err != nil {
+		return engine.RunFile{}, nil, err
+	}
+
+	// 4. Start.
+	t0 := time.Now().Add(startDelay)
+	buyers, store := first(d.Design, "buyers"), first(d.Design, "postgres")
+	bucketNs := uint64(req.Options.BucketMS) * uint64(time.Millisecond)
+	if bucketNs == 0 {
+		bucketNs = 100 * uint64(time.Millisecond)
+	}
+	// The gauges use their own connection: a timed-out query closes the connection it runs on, and the run's
+	// advisory lock lives on d.DB. The collector runs one gauge query at a time, so gaugeDB is never shared.
+	gaugeCfg := d.DB.Config().Copy()
+	var gaugeDB *pgx.Conn
+	defer func() {
+		if gaugeDB != nil {
+			_ = gaugeDB.Close(context.WithoutCancel(ctx))
+		}
+	}()
+	col := NewCollector(CollectorConfig{
+		BuyersBox: buyers, Checkouts: d.Endpoints.Checkouts, ListCheckouts: d.Endpoints.ListCheckouts, BucketNs: bucketNs, HTTP: d.HTTP,
+		DBGauges: func(ctx context.Context) (map[string]float64, error) {
+			ctx, cancel := context.WithTimeout(ctx, gaugeMax) // only a hung database ever reaches this
+			defer cancel()
+			if gaugeDB == nil || gaugeDB.IsClosed() {
+				c, err := pgx.ConnectConfig(ctx, gaugeCfg.Copy())
+				if err != nil {
+					return nil, err
+				}
+				gaugeDB = c
+			}
+			return flashsale.Gauges(ctx, gaugeDB, store)
+		},
+	})
+	publishBucket := func(b engine.BucketSnapshot) {
+		pub([]json.RawMessage{Progress(b.EndNs, col.Completed()), Metrics([]engine.BucketSnapshot{b})})
+	}
+	tickCtx, stopTicks := context.WithCancel(ctx)
+	defer stopTicks()
+	var ticks sync.WaitGroup
+	ticks.Go(func() {
+		if sleepUntil(tickCtx, t0.Add(time.Duration(bucketNs))) != nil { //nolint:gosec // 100 ms buckets
+			return
+		}
+		tk := time.NewTicker(time.Duration(bucketNs)) //nolint:gosec // see above
+		defer tk.Stop()
+		for {
+			elapsed := uint64(max(time.Since(t0), 0)) //nolint:gosec // clamped at 0
+			for next := col.nextEnd(bucketNs); next <= elapsed; next = col.nextEnd(bucketNs) {
+				if b, ok := col.Tick(tickCtx, next); ok {
+					publishBucket(b)
+				}
+			}
+			select {
+			case <-tickCtx.Done():
+				return
+			case <-tk.C:
+			}
+		}
+	})
+	// Faults run from t0. They end with the load: whatever is still in effect is reverted, and Cleanup puts the
+	// stack back, before the settle and the database snapshot, which need Postgres and Toxiproxy healthy.
+	var applied []engine.AppliedFault
+	finishFaults := func() error { return nil }
+	if len(o.Faults) > 0 {
+		faultCtx, stopFaults := context.WithCancel(ctx)
+		var fw sync.WaitGroup
+		fw.Go(func() { applied = d.Faults.Run(faultCtx, t0, o.Faults) })
+		var once sync.Once
+		var cleanErr error
+		finishFaults = func() error {
+			once.Do(func() {
+				stopFaults()
+				fw.Wait()
+				cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupMax)
+				defer cancel()
+				cleanErr = d.Faults.Cleanup(cctx)
+			})
+			return cleanErr
+		}
+		defer func() { _ = finishFaults() }()
+	}
+	res, runErr := loadgen.Run(ctx, sched.Plans, gen, t0, col.Observe)
+	if err := finishFaults(); err != nil && runErr == nil {
+		runErr = fmt.Errorf("undo the faults: %w", err)
+	}
+
+	// 5. Settle: a checkout or payment still in flight (its client may have given up) would change the final
+	// state, and an order inserted after the snapshot would leave an orphan capture.
+	if runErr == nil {
+		runErr = d.drain(ctx, drainMax)
+	}
+	stopTicks()
+	ticks.Wait()
+	col.Wait()
+	if runErr != nil {
+		return engine.RunFile{}, nil, runErr
+	}
+	// A kill or restart of the store drops the direct connection and the lock with it: reopen both. Nothing ran
+	// on d.DB during the load (the gauges have their own connection), so ask it whether it is still alive.
+	pctx, cancelPing := context.WithTimeout(ctx, lockMax)
+	alive := d.DB.Ping(pctx) == nil
+	cancelPing()
+	if !alive && d.Reconnect != nil {
+		if err := reopen(); err != nil {
+			return engine.RunFile{}, nil, err
+		}
+		if err := lock(); err != nil {
+			return engine.RunFile{}, nil, err
+		}
+	}
+	end := uint64(max(time.Since(t0), 0)) //nolint:gosec // clamped at 0
+	if b, ok := col.Tick(ctx, end); ok {
+		publishBucket(b)
+	}
+	col.Wait()
+
+	// 6. Summary.
+	db, err := flashsale.Snapshot(ctx, d.DB, t0, offset)
+	if err != nil {
+		return engine.RunFile{}, nil, err
+	}
+	var payments []engine.PaymentRecord
+	if d.Endpoints.Fakepay != "" {
+		if payments, err = d.payments(ctx, t0, offset); err != nil {
+			return engine.RunFile{}, nil, err
+		}
+	}
+	buckets := col.Buckets()
+	summary, err := d.Engine.RealSummary(ctx, engine.RealRunInput{
+		Request: req, DurationNs: end, Buckets: buckets, Ledger: res.Ledger, DB: db, Payments: payments,
+	})
+	if err != nil {
+		return engine.RunFile{}, nil, err
+	}
+
+	// 7. Run file.
+	env := d.Env
+	rf := engine.RunFile{
+		SchemaVersion: 1, Mode: "real", Request: req, Summary: summary, Buckets: buckets, Environment: &env,
+		LedgerSummary: ledgerSummary(res),
+	}
+	if applied != nil {
+		rf.LedgerSummary.Faults = applied
+	}
+	pub([]json.RawMessage{Done(summary)})
+	return rf, res.Ledger, nil
+}
+
+func first(d flashsale.Design, kind string) string {
+	if ids := d.IDsOfKind(kind); len(ids) > 0 {
+		return ids[0]
+	}
+	return ""
+}
+
+// nextEnd is the end of the bucket after the last closed one.
+func (c *Collector) nextEnd(bucketNs uint64) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.last + bucketNs
+}
+
+func ledgerSummary(res loadgen.Result) *engine.LedgerSummary {
+	outcomes := map[string]uint64{}
+	h := hdrhistogram.New(1, histMaxNs, histSigFigs)
+	for _, e := range res.Ledger {
+		outcomes[e.Outcome]++
+		record(h, int64(e.DoneNs)-int64(e.IntendedNs)) //nolint:gosec // schedule nanoseconds are at most 2^53-1
+	}
+	return &engine.LedgerSummary{
+		Planned: uint64(res.Planned), Sent: uint64(res.Sent), SkippedAfterEnd: uint64(res.SkippedAfterEnd), //nolint:gosec // counts
+		Outcomes: outcomes, MaxLagNs: uint64(res.MaxLag), //nolint:gosec // never negative
+		Latency: Summary(h),
+		Faults:  []engine.AppliedFault{},
+	}
+}
+
+// checkouts is the checkout replicas as of now.
+func (d Deps) checkouts(ctx context.Context) ([]string, error) {
+	if d.Endpoints.ListCheckouts == nil {
+		return append([]string{}, d.Endpoints.Checkouts...), nil
+	}
+	l, err := d.Endpoints.ListCheckouts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the checkout replicas: %w", err)
+	}
+	if len(l) == 0 {
+		return nil, fmt.Errorf("no checkout replica is ready (%s)", restartHint)
+	}
+	return l, nil
+}
+
+func (d Deps) post(ctx context.Context, url string, body []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := d.HTTP.Do(req)
+	if err != nil {
+		return fmt.Errorf("reset %s: %w", url, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("reset %s: status %d", url, resp.StatusCode)
+	}
+	return nil
+}
+
+type fakepaySnapshot struct {
+	Payments []struct {
+		ID      string `json:"id"`
+		Order   uint64 `json:"order"`
+		Buyer   uint32 `json:"buyer"`
+		Key     string `json:"key"`
+		Status  string `json:"status"`
+		Created int64  `json:"created_unix_ns"`
+	} `json:"payments"`
+	Inflight int `json:"inflight"`
+}
+
+// snapshot reads GET <base>/admin/snapshot of a checkout replica ({"inflight"}) or fakepay (also "payments").
+func (d Deps) snapshot(ctx context.Context, base string) (s fakepaySnapshot, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/admin/snapshot", nil)
+	if err != nil {
+		return s, err
+	}
+	resp, err := d.HTTP.Do(req)
+	if err != nil {
+		return s, fmt.Errorf("snapshot %s: %w", base, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound { // images from before /admin/snapshot existed
+		return s, fmt.Errorf("snapshot %s: stack images are older than this CLI; re-run `failcraft up`", base)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return s, fmt.Errorf("snapshot %s: status %d", base, resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&s); err != nil {
+		return s, fmt.Errorf("snapshot %s: %w", base, err)
+	}
+	return s, nil
+}
+
+// drain waits, at most limit, until one pass finds every checkout replica and then fakepay with nothing in
+// flight. Checkout work outlives its client (P2a D3), so a run is not judged, nor the next one reset, before.
+func (d Deps) drain(ctx context.Context, limit time.Duration) error {
+	deadline := time.Now().Add(limit)
+	for {
+		services, err := d.checkouts(ctx) // listed each pass: a pod may go; checkouts first, an idle one starts no payment
+		if err != nil {
+			return err
+		}
+		if d.Endpoints.Fakepay != "" {
+			services = append(services, d.Endpoints.Fakepay)
+		}
+		busy, n := "", 0
+		for _, u := range services {
+			s, err := d.snapshot(ctx, u)
+			if err != nil {
+				return err
+			}
+			if s.Inflight > 0 {
+				busy, n = u, s.Inflight
+				break
+			}
+		}
+		if n == 0 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s still has %d requests in flight after %s; "+restartHint, busy, n, limit)
+		}
+		if err := sleepFor(ctx, drainEvery); err != nil {
+			return err
+		}
+	}
+}
+
+// recover puts the stack back before a run. Faults a killed CLI left in effect (a paused store, a toxic) are
+// undone: the caller holds the stack's lock, so they belong to no live run. Then leftover work drains.
+func (d Deps) recover(ctx context.Context) error {
+	if d.Faults != nil {
+		cctx, cancel := context.WithTimeout(ctx, cleanupMax)
+		err := d.Faults.Cleanup(cctx)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("undo leftover faults: %w", err)
+		}
+	}
+	return d.drain(ctx, drainMax)
+}
+
+func (d Deps) payments(ctx context.Context, t0 time.Time, offset time.Duration) ([]engine.PaymentRecord, error) {
+	s, err := d.snapshot(ctx, d.Endpoints.Fakepay)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]engine.PaymentRecord, 0, len(s.Payments))
+	for _, p := range s.Payments {
+		ns := p.Created - t0.UnixNano() - offset.Nanoseconds()
+		out = append(out, engine.PaymentRecord{ID: p.ID, Order: p.Order, Buyer: p.Buyer, Key: p.Key, Status: p.Status, CreatedNs: uint64(max(ns, 0))}) //nolint:gosec // clamped at 0
+	}
+	return out, nil
+}
+
+func sleepUntil(ctx context.Context, t time.Time) error { return sleepFor(ctx, time.Until(t)) }
+
+func sleepFor(ctx context.Context, d time.Duration) error {
+	tm := time.NewTimer(d)
+	defer tm.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-tm.C:
+		return nil
+	}
+}

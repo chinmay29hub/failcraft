@@ -1,0 +1,52 @@
+{
+  "cases": [
+    {
+      "id": "double11-peak",
+      "title": "Double 11 peak: 175M buyers",
+      "teaches": "One hot row caps an unlimited fleet",
+      "preset": "04-conditional-update",
+      "scenario": "double11-peak",
+      "duration_ms": 900000,
+      "bucket_ms": 1000,
+      "design_patch": {
+        "/boxes/2/replicas": 2000,
+        "/boxes/2/threads_per_replica": 64,
+        "/boxes/2/pool_size": 16,
+        "/boxes/3/max_connections": 32000,
+        "/boxes/3/cpu_cores": 128
+      }
+    },
+    {
+      "id": "double11-2012",
+      "title": "Double 11 2012: lost updates",
+      "teaches": "Lost updates at giant scale",
+      "preset": "01-naive-rmw",
+      "scenario": "double11-2012",
+      "duration_ms": 600000,
+      "bucket_ms": 1000,
+      "design_patch": {
+        "/boxes/2/replicas": 2000,
+        "/boxes/2/threads_per_replica": 64,
+        "/boxes/2/pool_size": 16,
+        "/boxes/3/max_connections": 32000,
+        "/boxes/3/cpu_cores": 128
+      }
+    },
+    {
+      "id": "double11-waves",
+      "title": "Double 11 in waves",
+      "teaches": "Retry storms in waves",
+      "preset": "03-optimistic-retry",
+      "scenario": "double11-waves",
+      "duration_ms": 900000,
+      "bucket_ms": 1000,
+      "design_patch": {
+        "/boxes/2/replicas": 2000,
+        "/boxes/2/threads_per_replica": 64,
+        "/boxes/2/pool_size": 16,
+        "/boxes/3/max_connections": 32000,
+        "/boxes/3/cpu_cores": 128
+      }
+    }
+  ]
+}

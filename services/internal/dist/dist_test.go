@@ -73,3 +73,12 @@ func TestUnknownKindAndFieldsRejected(t *testing.T) {
 		}
 	}
 }
+
+func TestMarshalRoundTrips(t *testing.T) {
+	for _, s := range []string{`{"kind":"constant","ns":7}`, `{"kind":"uniform","max_ns":9,"min_ns":1}`, `{"kind":"exponential","mean_ns":5}`, `{"kind":"log_normal","median_ns":3,"sigma":0.5}`} {
+		b, err := json.Marshal(parse(t, s))
+		if err != nil || string(b) != s {
+			t.Errorf("%s -> %s %v", s, b, err)
+		}
+	}
+}

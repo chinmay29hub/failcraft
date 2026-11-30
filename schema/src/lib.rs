@@ -1,23 +1,33 @@
 //! Wire and file contracts shared by the engine, wasm bindings and web UI.
 
+mod design_file;
 mod dist;
 pub mod flashsale;
 mod run;
+mod run_file;
 mod seed;
 mod toy;
 
+pub use design_file::{DesignFile, LayoutPoint};
 pub use dist::Dist;
 pub use flashsale::{
-    AbortReason, Arrival, Backoff, BoxConfig, BoxId, BoxSpec, BuyersSpec, Check, CheckId,
-    CheckStatus, CheckoutConfig, Design, DomainEvent, DomainEventKind, FlashSaleParams,
-    FlashSaleSummary, Ident, Isolation, LbAlgorithm, Link, PaymentConfig, PerUserLimitCheck,
-    PostgresConfig, RejectReason, RetryPolicy, Role, Scenario, Sku, SkuId, SkuOutcome,
-    StockStrategy,
+    AbortReason, Arrival, Backoff, BoxConfig, BoxId, BoxSpec, Broker, BuyerPlan, BuyerSchedule,
+    BuyersSpec, CacheKvConfig, Capture, Check, CheckId, CheckStatus, CheckoutConfig,
+    ConnectionPoolerConfig, DbSnapshot, Design, DistributedSqlConfig, DomainEvent, DomainEventKind,
+    DsqlFlavor, Fault, FaultKind, FlashSaleParams, FlashSaleSummary, GcPause, Ident, Isolation,
+    KafkaConsumer, KvFlavor, LbAlgorithm, LedgerEntry, Link, LockScope, MysqlConfig, NosqlConfig,
+    NosqlFlavor, OffsetCommit, OnEmpty, OrderRow, OrderStatus, OutboxMode, OutboxRelayConfig,
+    Outcome, PartitionKey, PaymentConfig, PaymentEvent, PaymentRecord, PaymentStatus, PendingMode,
+    PerUserLimitCheck, PoolMode, PoolerFlavor, PostgresConfig, QueueStreamConfig, RealRunInput,
+    Rebalance, ReconcilerConfig, RejectReason, Replication, RequestKind, ReservationExpiryConfig,
+    RetryPolicy, Role, Scenario, Sku, SkuId, SkuOutcome, SkuRow, StatusCheck, StockCheck,
+    StockStrategy, Uncertainty, Webhooks, WorkerConfig, no_retry,
 };
 pub use run::{
     BucketSnapshot, EngineInfo, EngineKind, HistSummary, RunOptions, RunRequest, RunSummary,
     RunUpdate,
 };
+pub use run_file::{AppliedFault, Environment, LedgerSummary, RunFile, RunMode};
 pub use seed::Seed;
 pub use toy::ToyParams;
 

@@ -30,7 +30,7 @@ sources:
 
 ## Settings
 
-Planned — arrives in P2d: replica count, CPU and memory requests and limits, rollout strategy (RollingUpdate, canary, blue-green), maxSurge and maxUnavailable, and drain time.
+Planned: replica count, CPU and memory requests and limits, rollout strategy (RollingUpdate, canary, blue-green), maxSurge and maxUnavailable, and drain time.
 
 ## Failure modes
 
@@ -42,5 +42,3 @@ Planned — arrives in P2d: replica count, CPU and memory requests and limits, r
 Default: a Kubernetes Deployment with RollingUpdate. Alternative: **Argo Rollouts** v1.10 for canary and blue-green (about 0.15 GB RAM, estimate). On the Docker target a group means container replicas. Kubernetes behaviours (HPA interplay, Rollouts) apply on the Kubernetes target only.
 
 ## Sources
-
-See the frontmatter list.

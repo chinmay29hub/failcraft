@@ -1,6 +1,8 @@
 import type { EngineInfo, RunRequest, RunSummary, RunUpdate } from "@failcraft/schema-ts";
 import { type FromWorker, PROTOCOL_VERSION, type ToWorker } from "./protocol";
 
+export * from "./frames";
+
 export interface WorkerLike {
   postMessage(m: ToWorker): void;
   addEventListener(t: "message", f: (e: { data: FromWorker }) => void): void;
@@ -18,7 +20,12 @@ export interface EngineClient {
   /** Engine info, fetched once and cached; rejects if the worker speaks another protocol. */
   info(): Promise<EngineInfo>;
   /** Waits for `info()` (the protocol check) before posting the run. */
-  run(req: RunRequest, onUpdates: (u: RunUpdate[]) => void): RunHandle;
+  run(
+    req: RunRequest,
+    onUpdates: (u: RunUpdate[]) => void,
+    /** Sampled token frames (`decodeFrames`), delivered before the same slice's updates. */
+    onFrames?: (buffer: ArrayBuffer) => void,
+  ): RunHandle;
   dispose(): void;
   /**
    * True once the worker died (including a failed wasm boot); every call then rejects. Create a
@@ -31,6 +38,7 @@ export interface EngineClient {
 interface Pending {
   onInfo?: (i: EngineInfo) => void;
   onUpdates?: (u: RunUpdate[]) => void;
+  onFrames?: (buffer: ArrayBuffer) => void;
   reject: (e: Error) => void;
   resolveDone?: (s: RunSummary) => void;
 }
@@ -68,6 +76,14 @@ export function createEngineClient(worker: WorkerLike): EngineClient {
     } else if (m.type === "error") {
       pending.delete(m.id);
       p.reject(new Error(m.message));
+    } else if (m.type === "frames") {
+      if (m.buffer instanceof ArrayBuffer) {
+        try {
+          p.onFrames?.(m.buffer);
+        } catch (e) {
+          console.error("engine-client: onFrames callback threw", e);
+        }
+      }
     } else if (m.type === "updates") {
       // A throwing consumer must not stall the run: log it and keep processing the batch.
       try {
@@ -114,11 +130,11 @@ export function createEngineClient(worker: WorkerLike): EngineClient {
 
   return {
     info,
-    run(request, onUpdates) {
+    run(request, onUpdates, onFrames) {
       if (dead) return { done: Promise.reject(new Error(dead)), cancel() {} };
       const id = nextId++;
       const done = new Promise<RunSummary>((resolveDone, reject) => {
-        pending.set(id, { onUpdates, resolveDone, reject });
+        pending.set(id, { onUpdates, onFrames, resolveDone, reject });
       });
       info().then(
         () => {

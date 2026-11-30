@@ -25,7 +25,7 @@ sources:
 ## Body sections (H2, in this order)
 
 1. What it models
-2. Settings (exact field names for P2a boxes; for later boxes, a line starting "Planned — arrives in P2x:" followed by prose, with no invented field names)
+2. Settings (exact field names for P2a boxes; for later boxes, a line starting "Planned:" followed by prose, with no invented field names)
 3. Failure modes
 4. Real mode
 5. Sources

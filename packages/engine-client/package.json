@@ -6,7 +6,8 @@
   "type": "module",
   "exports": {
     ".": "./src/client.ts",
-    "./protocol": "./src/protocol.ts"
+    "./protocol": "./src/protocol.ts",
+    "./real": "./src/real-client.ts"
   },
   "scripts": {
     "test": "vitest run",

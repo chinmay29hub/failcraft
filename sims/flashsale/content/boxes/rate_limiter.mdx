@@ -30,7 +30,7 @@ sources:
 
 ## Settings
 
-Planned — arrives in P2c: algorithm, rate and burst, scope (per client, per instance, global), window type, backend failure policy (open or closed), and whether `Retry-After` is sent.
+Planned: algorithm, rate and burst, scope (per client, per instance, global), window type, backend failure policy (open or closed), and whether `Retry-After` is sent.
 
 ## Failure modes
 
@@ -45,5 +45,3 @@ Planned — arrives in P2c: algorithm, rate and burst, scope (per client, per in
 Default: nginx `limit_req` (leaky bucket) plus Envoy global rate limit (fixed window, Redis via `envoyproxy/ratelimit`). Alternatives: APISIX sliding window, HAProxy stick tables, an app-level Redis limiter. Gateway API does not standardise rate limiting; it remains a vendor policy (Gateway API v1.7.0).
 
 ## Sources
-
-See the frontmatter list.
