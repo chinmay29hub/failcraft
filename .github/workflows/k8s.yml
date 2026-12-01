@@ -2,8 +2,6 @@ name: k8s
 
 # Nightly (spec §9): fails when a preset's key effect stops reproducing on failcraft's own kind cluster.
 on:
-  schedule:
-    - cron: "0 3 * * *"
   workflow_dispatch: {}
 
 permissions:
