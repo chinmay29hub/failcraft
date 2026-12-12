@@ -225,7 +225,12 @@ fn walk(program: &[Step], c: &PgCost, count_orders: bool, sold_out: bool) -> Pat
             | Step::UpdateDecrementIf
             | Step::UpdateIncrement
             | Step::InsertOrder
+            | Step::InsertOrderIdempotent
+            | Step::InsertOutbox
             | Step::SetOrder
+            | Step::SetOrderGuarded
+            | Step::SelectExpired
+            | Step::CancelAndRestore
             // flow refuses row_per_unit, bucketed and group_commit (`kind_flow_arm`);
             // unreachable until it models them
             | Step::ClaimSkipLocked
@@ -309,6 +314,9 @@ fn threads_behind(topo: &Topology, t: Target) -> f64 {
             .iter()
             .map(|&t| threads_behind(topo, t))
             .sum(),
+        Target::Pods { .. } | Target::Gateway(_) => {
+            unreachable!("k8s kinds rejected by check_kinds for flow")
+        }
     }
 }
 
@@ -331,6 +339,9 @@ fn route(topo: &Topology, t: Target, w: f64, checkouts: &mut [f64], lbs: &mut [f
                     route(topo, t, w * weight(t) / total, checkouts, lbs);
                 }
             }
+        }
+        Target::Pods { .. } | Target::Gateway(_) => {
+            unreachable!("k8s kinds rejected by check_kinds for flow")
         }
     }
 }

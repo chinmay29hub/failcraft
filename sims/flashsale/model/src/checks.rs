@@ -49,6 +49,9 @@ pub struct OrderFacts {
     pub captures: u32,
     /// The first `payment_captured` event id.
     pub first_capture: Option<u64>,
+    /// D15: refunds of its captures (absent in P2a facts).
+    #[serde(default)]
+    pub refunds: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,14 +140,17 @@ pub fn evaluate(f: &CheckFacts) -> Vec<Check> {
         .map(|(_, os)| os)
         .collect();
 
-    // Only settled orders are judged: a pending one may still capture or cancel.
+    // Only settled orders are judged: a pending one may still capture or cancel. D15: refunds
+    // settle captures, so the money kept is `captures - refunds` (refunds never exceed captures;
+    // saturating keeps a confirmed order with nothing kept a mismatch).
     let mut mismatches: Vec<Vec<u64>> = Vec::new();
     for o in f.orders.iter().filter(|o| o.needs_payment) {
         let with_capture = || std::iter::once(o.created).chain(o.first_capture).collect();
+        let kept = o.captures.saturating_sub(o.refunds);
         match o.status {
-            OrderState::Cancelled if o.captures > 0 => mismatches.push(with_capture()),
-            OrderState::Confirmed if o.captures == 0 => mismatches.push(vec![o.created]),
-            OrderState::Confirmed | OrderState::Cancelled if o.captures > 1 => {
+            OrderState::Cancelled if kept > 0 => mismatches.push(with_capture()),
+            OrderState::Confirmed if kept == 0 => mismatches.push(vec![o.created]),
+            OrderState::Confirmed | OrderState::Cancelled if kept > 1 => {
                 mismatches.push(with_capture())
             }
             _ => {}

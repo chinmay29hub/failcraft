@@ -1,6 +1,8 @@
 //! Entities, compact events and the id-addressed slab. Everything is addressed by `u32` ids.
 
-use failcraft_schema::{AbortReason, RejectReason};
+use failcraft_schema::{AbortReason, PaymentEvent, RejectReason};
+
+use crate::payment::Caller;
 
 pub const NONE: u32 = u32::MAX;
 
@@ -38,6 +40,14 @@ impl<T> Slab<T> {
 
     pub fn get_mut(&mut self, id: u32) -> &mut T {
         &mut self.items[id as usize]
+    }
+
+    pub fn is_live(&self, id: u32) -> bool {
+        self.live.get(id as usize).copied().unwrap_or(false)
+    }
+
+    pub fn capacity_len(&self) -> u32 {
+        self.items.len() as u32
     }
 
     /// The slot keeps its old value until reused; callers must not read a removed id.
@@ -82,19 +92,58 @@ pub struct Snapshot {
 #[derive(Clone, Copy)]
 pub enum EvKind {
     Arrive,
-    Read { sku: u16, value: i64 },
-    Write { sku: u16, value: i64 },
-    LockWait { sku: u16 },
-    LockAcquire { sku: u16 },
+    Read {
+        sku: u16,
+        value: i64,
+    },
+    Write {
+        sku: u16,
+        value: i64,
+    },
+    LockWait {
+        sku: u16,
+    },
+    LockAcquire {
+        sku: u16,
+    },
     Commit,
     Abort(AbortReason),
     OrderCreated(u32),
     PaymentCaptured,
     PaymentFailed,
     Rejected(RejectReason),
-    Restored { sku: u16, value: i64 },
+    Restored {
+        sku: u16,
+        value: i64,
+    },
     /// D12: the kv dropped the SKU's lock at its TTL.
-    LockExpired { sku: u16 },
+    LockExpired {
+        sku: u16,
+    },
+    /// D13: a kv stock command (Lua reservation or `DECR`) ran; `value` is the kv's stock after.
+    Reserved {
+        sku: u16,
+        value: i64,
+    },
+    /// D21: a kv failover lost `lost` acked writes.
+    Failover {
+        lost: u32,
+    },
+    /// D15: the provider answered pending.
+    PaymentPending,
+    /// D15: the provider refunded a capture.
+    PaymentRefunded,
+    /// D15: a webhook copy reached the caller box.
+    Webhook(PaymentEvent),
+    /// D20: an unpaid pending order reached `expires_ns` and was cancelled.
+    Expired {
+        order: u32,
+    },
+    /// D13/D20: reconciler repaired cached stock for `sku` to `value`.
+    Reconciled {
+        sku: u16,
+        value: i64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +153,8 @@ pub enum Outcome {
     PaymentFailed,
     LimitExceeded,
     Error,
+    /// D15: the payment is pending; a business outcome (stored by idempotency, never retried).
+    Pending,
 }
 
 pub enum Idem {
@@ -148,8 +199,27 @@ pub struct Attempt {
     pub next_waiter: u32,
     /// The transaction this attempt runs (or retries) next: the purchase, then confirm or restore.
     pub phase: TxnKind,
-    /// The payment call's draw: whether the provider declines.
+    /// The payment call's draw: whether the provider declines. For a system attempt: its
+    /// webhook or status check says declined (else captured).
     pub pay_failed: bool,
+    /// D13: it holds a kv stock claim its order has not committed yet (released on give-up).
+    pub kv_claimed: bool,
+    /// D15: a webhook or status-check handler on a checkout thread: no client, no LB hop, no
+    /// idempotency key; it settles `order` or refunds it.
+    pub system: bool,
+    /// D17: row claimed on the direct async path before an order exists.
+    pub claim_row: u32,
+    /// K7: server work finished (no more pod events/kills affect this attempt).
+    pub server_done: bool,
+    pub(crate) hop: Option<usize>,
+    pub(crate) hop_try: u32,
+    pub(crate) mesh_request: Option<usize>,
+    pub(crate) mesh_retry: Option<usize>,
+    pub(crate) health_probe: Option<crate::k8s::probes::ProbeKind>,
+    /// K5: unscaled and CPU-scaled app segment durations when running on a managed pod.
+    pub app_base_ns: u64,
+    pub app_scaled_ns: u64,
+    pub killed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,7 +230,7 @@ pub enum TxnKind {
 }
 
 pub struct Txn {
-    pub attempt: u32,
+    pub owner: Caller,
     /// Index into `topo.stores` of the store running it.
     pub store: u16,
     /// The stock row it works on.
@@ -199,12 +269,20 @@ pub struct Txn {
     /// D12: the outcome of its commit while a post-commit step (the kv release or the session
     /// unlock) still runs.
     pub committed: Option<Outcome>,
+    /// D17: a direct-path purchase won and claimed a unit without inserting an order.
+    pub claimed: bool,
+    /// D18: an idempotent worker insert hit an existing order key (`ON CONFLICT DO NOTHING`).
+    pub deduped: bool,
+    /// D19: running the `InsertOutbox` step after `InsertOrder`/`PutOrder`.
+    pub outbox: bool,
 }
 
 /// What a txn's current statement waits for besides a CPU core.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Wait {
     None,
+    /// The statement has not reached the store.
+    Network,
     /// Queued on its row lock.
     Row,
     /// D4: `InsertOrder` waiting for other txns' gap locks on its buyer.
@@ -242,6 +320,13 @@ pub struct Order {
     pub captures: u8,
     pub refunds: u8,
     pub next_for_buyer: u32,
+    /// D15: the confirm or restore started for it (it always lands), so a second settlement,
+    /// a duplicate webhook say, sees the order as taken.
+    pub settling: Option<TxnKind>,
+    /// D15: its payment (index into `FlashSale::payments`), `NONE` before the first call.
+    pub payment: u32,
+    /// D20: reservation expiry time in ns (set at purchase commit for `needs_payment` orders).
+    pub expires_ns: u64,
 }
 
 #[cfg(test)]

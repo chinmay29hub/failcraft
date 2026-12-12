@@ -6,8 +6,8 @@ use std::str::FromStr;
 
 use failcraft_engine_core::{Engine, EngineOptions, Model, StepOutcome};
 use failcraft_schema::{
-    BucketSnapshot, DomainEvent, DomainEventKind, EngineKind, FlashSaleSummary, RunOptions,
-    RunRequest, RunSummary, Seed,
+    BucketSnapshot, DomainEvent, DomainEventKind, EngineKind, FlashSaleSummary, K8sSummary,
+    RunOptions, RunRequest, RunSummary, Seed,
 };
 use failcraft_sim_flashsale::flow::FlashSaleFlow;
 use failcraft_sim_flashsale::{FlashSale, build, build_flow};
@@ -276,6 +276,194 @@ pub fn gauge_last(r: &Run, id: &str) -> Option<f64> {
         .find_map(|b| b.gauges.get(id).copied())
 }
 
+pub fn max_gauge(r: &Run, id: &str) -> f64 {
+    r.buckets
+        .iter()
+        .filter_map(|b| b.gauges.get(id))
+        .fold(0.0, |a, &x| a.max(x))
+}
+
+pub fn go(d: Value, s: Value, ms: u64) -> Run {
+    run(&request(d, s, "000000000000002a", ms))
+}
+
+pub fn rabbit(prefetch: u32, limit: u32, dlq: bool, alarm: u32) -> Value {
+    json!({
+        "kind": "rabbitmq",
+        "prefetch": prefetch,
+        "delivery_limit": limit,
+        "dead_letter": dlq,
+        "memory_alarm_msgs": alarm,
+    })
+}
+
+pub fn nats(ack_wait_ms: u32, max_deliver: u32, max_ack_pending: u32) -> Value {
+    json!({
+        "kind": "nats",
+        "ack_wait_ms": ack_wait_ms,
+        "max_deliver": max_deliver,
+        "max_ack_pending": max_ack_pending,
+    })
+}
+
+pub fn sqs(vis_ms: u32, max_receive: u32, dlq: bool) -> Value {
+    json!({
+        "kind": "sqs",
+        "visibility_timeout_ms": vis_ms,
+        "max_receive_count": max_receive,
+        "dead_letter": dlq,
+    })
+}
+
+pub fn kafka(partitions: u32, key: &str, rebalance: &str, commit: &str, consumer: &str) -> Value {
+    json!({
+        "kind": "kafka",
+        "partitions": partitions,
+        "key": key,
+        "rebalance": rebalance,
+        "rebalance_ms": 300,
+        "commit": commit,
+        "consumer": consumer,
+    })
+}
+
+pub fn streams(idle_ms: u32, interval_ms: u32) -> Value {
+    json!({
+        "kind": "redis_streams",
+        "autoclaim_idle_ms": idle_ms,
+        "autoclaim_interval_ms": interval_ms,
+    })
+}
+
+pub fn worker_patch(
+    d: &mut Value,
+    crash: f64,
+    restart_ms: u32,
+    poison: f64,
+    idempotent: bool,
+    process_ns: u64,
+) {
+    set(d, "/boxes/4/crash_prob", json!(crash));
+    set(d, "/boxes/4/restart_ms", json!(restart_ms));
+    set(d, "/boxes/4/poison_prob", json!(poison));
+    set(d, "/boxes/4/idempotent", json!(idempotent));
+    set(
+        d,
+        "/boxes/4/process_time",
+        json!({"kind": "constant", "ns": process_ns}),
+    );
+}
+
+/// `[buyers, checkout, db(pg conditional_update rc), q(queue_stream), worker]` with links
+/// `buyers→checkout http`, `checkout→db stock_store`, `checkout→q queue_producer`,
+/// `worker→q queue_consumer`, `worker→db order_store`.
+pub fn async_design(broker: Value) -> Value {
+    let q = json!({
+        "id": "q",
+        "kind": "queue_stream",
+        "broker": broker,
+        "publish_time": {"kind": "constant", "ns": 1_000_000},
+        "deliver_time": {"kind": "constant", "ns": 1_000_000},
+    });
+    let worker = json!({
+        "id": "worker",
+        "kind": "worker",
+        "replicas": 2,
+        "concurrency": 2,
+        "pool_size": 2,
+        "process_time": {"kind": "constant", "ns": 5_000_000},
+        "db_timeout_ms": 5000,
+        "retry": {"max_attempts": 3, "backoff": {"kind": "none"}},
+        "idempotent": true,
+        "crash_prob": 0.0,
+        "restart_ms": 5000,
+        "poison_prob": 0.0,
+    });
+    design(
+        vec![
+            buyers(),
+            checkout_box("checkout"),
+            pg_box(
+                "db",
+                json!({"kind": "conditional_update"}),
+                "read_committed",
+            ),
+            q,
+            worker,
+        ],
+        &[
+            ("buyers", "checkout", "http"),
+            ("checkout", "db", "stock_store"),
+            ("checkout", "q", "queue_producer"),
+            ("worker", "q", "queue_consumer"),
+            ("worker", "db", "order_store"),
+        ],
+    )
+}
+
+pub fn outbox_design(mode: Value, crash_prob: f64) -> Value {
+    let q = json!({
+        "id": "q",
+        "kind": "queue_stream",
+        "broker": rabbit(10, 20, true, 100_000),
+        "publish_time": {"kind": "constant", "ns": 1_000_000},
+        "deliver_time": {"kind": "constant", "ns": 1_000_000},
+    });
+    let worker = json!({
+        "id": "worker",
+        "kind": "worker",
+        "replicas": 2,
+        "concurrency": 2,
+        "pool_size": 2,
+        "process_time": {"kind": "constant", "ns": 5_000_000},
+        "db_timeout_ms": 5000,
+        "retry": {"max_attempts": 3, "backoff": {"kind": "none"}},
+        "idempotent": true,
+        "crash_prob": 0.0,
+        "restart_ms": 5000,
+        "poison_prob": 0.0,
+    });
+    let relay = json!({
+        "id": "relay",
+        "kind": "outbox_relay",
+        "mode": mode,
+        "crash_prob": crash_prob,
+        "restart_ms": 2000,
+    });
+    let pay = json!({
+        "id": "pay",
+        "kind": "payment",
+        "latency": {"kind": "constant", "ns": 100_000_000},
+        "fail_prob": 0.1,
+        "timeout_ms": 2000,
+    });
+    design(
+        vec![
+            buyers(),
+            checkout_box("checkout"),
+            pg_box(
+                "db",
+                json!({"kind": "conditional_update"}),
+                "read_committed",
+            ),
+            relay,
+            q,
+            worker,
+            pay,
+        ],
+        &[
+            ("buyers", "checkout", "http"),
+            ("checkout", "db", "stock_store"),
+            ("relay", "db", "outbox_source"),
+            ("relay", "q", "queue_producer"),
+            ("worker", "q", "queue_consumer"),
+            ("worker", "db", "order_store"),
+            ("worker", "pay", "payment_provider"),
+            ("worker", "db", "stock_store"),
+        ],
+    )
+}
+
 /// skus [{id "sku-0", stock, per_user_limit null}], buyers {count, uniform{window_ms}, dc 0,
 /// dc_delay constant 0, think constant 0, retry {1, none}, timeout_ms 10000},
 /// payment_window_ms 900000.
@@ -378,6 +566,17 @@ pub fn set(v: &mut Value, ptr: &str, x: Value) {
         .insert(key.into(), x);
 }
 
+pub fn drop_box(d: &mut Value, id: &str) {
+    d["boxes"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|b| b["id"].as_str() != Some(id));
+    d["links"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|l| l["from"].as_str() != Some(id) && l["to"].as_str() != Some(id));
+}
+
 /// Adds a `payment` box `pay` (constant latency, the given failure rate and timeout) and a
 /// `checkout -> pay` link to a `tiny()` design.
 pub fn with_pay(mut d: Value, latency_ns: u64, fail_prob: f64, timeout_ms: u32) -> Value {
@@ -388,6 +587,37 @@ pub fn with_pay(mut d: Value, latency_ns: u64, fail_prob: f64, timeout_ms: u32) 
     d["links"].as_array_mut().unwrap().push(json!(
         {"from": "checkout", "to": "pay", "role": "payment_provider"}
     ));
+    d
+}
+
+pub fn pay_counter(r: &Run, outcome: &str) -> u64 {
+    counter(
+        r,
+        &format!(r#"requests_total{{box="pay",outcome="{outcome}"}}"#),
+    )
+}
+
+pub fn ttl_design(with_expiry: bool) -> Value {
+    let mut d = with_pay(
+        tiny(json!({"kind": "conditional_update"}), "read_committed"),
+        5_000_000_000,
+        0.0,
+        10_000,
+    );
+    if with_expiry {
+        d["boxes"].as_array_mut().unwrap().push(json!({
+            "id": "expiry",
+            "kind": "reservation_expiry",
+            "interval_ms": 1000,
+            "batch": 100
+        }));
+        d["links"].as_array_mut().unwrap().push(json!(
+            {"from": "expiry", "to": "pg", "role": "order_store"}
+        ));
+        d["links"].as_array_mut().unwrap().push(json!(
+            {"from": "expiry", "to": "pg", "role": "stock_store"}
+        ));
+    }
     d
 }
 
@@ -478,6 +708,128 @@ pub fn summary(r: &Run) -> FlashSaleSummary {
         .expect("sim_summary is a FlashSaleSummary")
 }
 
+pub fn push_box(d: &mut Value, b: Value) {
+    d["boxes"].as_array_mut().unwrap().push(b);
+}
+
+pub fn push_link(d: &mut Value, from: &str, to: &str, role: &str) {
+    d["links"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"from": from, "to": to, "role": role}));
+}
+
+pub fn with_deployment(
+    mut d: Value,
+    cpu_request: Option<u32>,
+    startup_ms: (u64, u64, u64),
+) -> Value {
+    let ms = 1_000_000u64;
+    push_box(
+        &mut d,
+        json!({
+            "id": "dep",
+            "kind": "deployment",
+            "cpu_request_millis": cpu_request,
+            "cpu_limit_millis": null,
+            "memory_request_mib": 256,
+            "startup": {
+                "scheduling": {"kind": "constant", "ns": startup_ms.0 * ms},
+                "image_pull": {"kind": "constant", "ns": startup_ms.1 * ms},
+                "app_init": {"kind": "constant", "ns": startup_ms.2 * ms}
+            },
+            "termination": {"pre_stop_ms": 0, "grace_ms": 30_000, "endpoint_lag_ms": 0},
+            "rollout": {"kind": "none"}
+        }),
+    );
+    push_link(&mut d, "dep", "checkout", "manages");
+    d
+}
+
+pub fn with_cluster(mut d: Value, nodes: u32, node_cpu: u32, node_autoscaler: Value) -> Value {
+    push_box(
+        &mut d,
+        json!({
+            "id": "cluster",
+            "kind": "cluster",
+            "nodes": nodes,
+            "node_cpu_millis": node_cpu,
+            "node_memory_mib": 65_536,
+            "node_autoscaler": node_autoscaler
+        }),
+    );
+    d
+}
+
+pub fn k8s(r: &Run) -> K8sSummary {
+    summary(r).k8s.expect("run has k8s summary")
+}
+
+pub fn pod_events(r: &Run, kind: &str) -> Vec<(u64, u32)> {
+    let want: failcraft_schema::PodEventKind =
+        serde_json::from_value(json!(kind)).expect("valid pod event kind");
+    k8s(r)
+        .pod_events
+        .into_iter()
+        .filter(|e| e.kind == want)
+        .map(|e| (e.t_ns, e.pod))
+        .collect()
+}
+
+pub fn gauge_at(r: &Run, id: &str, t_ns: u64) -> f64 {
+    r.buckets
+        .iter()
+        .rfind(|b| b.start_ns <= t_ns && b.gauges.contains_key(id))
+        .map(|b| b.gauges[id])
+        .unwrap_or_else(|| panic!("missing gauge {id} at {t_ns}"))
+}
+
+pub fn set_box(d: &mut Value, id: &str, ptr: &str, v: Value) {
+    let bx = d["boxes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|b| b["id"].as_str() == Some(id))
+        .unwrap_or_else(|| panic!("missing box {id}"));
+    set(bx, ptr, v);
+}
+
+pub fn with_rollout(
+    mut d: Value,
+    at_ms: u32,
+    surge: u32,
+    unavail: u32,
+    set_replicas: Option<u32>,
+) -> Value {
+    set_box(
+        &mut d,
+        "dep",
+        "/rollout",
+        json!({
+            "kind": "rolling_update",
+            "at_ms": at_ms,
+            "max_surge_pct": surge,
+            "max_unavailable_pct": unavail,
+            "set_replicas": set_replicas,
+        }),
+    );
+    d
+}
+
+pub fn with_chaos(mut d: Value, id: &str, target: &str, at_ms: u32, fault: Value) -> Value {
+    push_box(
+        &mut d,
+        json!({
+            "id": id,
+            "kind": "chaos",
+            "target": target,
+            "at_ms": at_ms,
+            "fault": fault,
+        }),
+    );
+    d
+}
+
 /// The serde `type` tag of witness event `id`.
 pub fn kind_name(events: &[DomainEvent], id: u64) -> &'static str {
     let e = events
@@ -511,4 +863,49 @@ pub fn kind_name(events: &[DomainEvent], id: u64) -> &'static str {
         DomainEventKind::Failover { .. } => "failover",
         DomainEventKind::LockExpired { .. } => "lock_expired",
     }
+}
+
+pub fn mesh(
+    max_concurrency: u32,
+    max_pending: u32,
+    retries: u32,
+    per_try_timeout_ms: u32,
+) -> Value {
+    json!({
+        "id": "mesh", "kind": "service_mesh",
+        "retry": { "retries": retries, "per_try_timeout_ms": per_try_timeout_ms, "backoff": {"kind": "none"} },
+        "retry_budget_pct": 20,
+        "outlier": { "enabled": true, "consecutive_5xx": 5, "base_ejection_ms": 30000, "max_ejection_pct": 10 },
+        "sidecar": {
+            "max_concurrency": max_concurrency, "max_pending": max_pending,
+            "cpu_request_millis": 100, "cpu_limit_millis": 1000,
+            "cpu_per_request": { "kind": "constant", "ns": 100000 }
+        }
+    })
+}
+
+pub fn with_mesh(mut d: Value, config: Value) -> Value {
+    push_box(&mut d, config);
+    push_link(&mut d, "mesh", "dep", "sidecar");
+    d
+}
+
+pub fn with_gateway(mut d: Value, timeout_ms: u32, retries: u32, per_try_timeout_ms: u32) -> Value {
+    let link = d["links"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|l| l["from"] == "buyers" && l["role"] == "http")
+        .unwrap();
+    let target = link["to"].as_str().unwrap().to_owned();
+    link["to"] = json!("gw");
+    push_box(
+        &mut d,
+        json!({
+            "id": "gw", "kind": "gateway", "timeout_ms": timeout_ms,
+            "retry": { "retries": retries, "per_try_timeout_ms": per_try_timeout_ms, "backoff": {"kind": "none"} }
+        }),
+    );
+    push_link(&mut d, "gw", &target, "http");
+    d
 }

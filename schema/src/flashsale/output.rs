@@ -12,6 +12,57 @@ pub struct FlashSaleSummary {
     pub witness_events: Vec<DomainEvent>,
     pub skus: Vec<SkuOutcome>,
     pub latency: HistSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k8s: Option<K8sSummary>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct K8sSummary {
+    pub deployments: Vec<DeploymentOutcome>,
+    pub scale_events: Vec<ScaleEvent>,
+    pub pod_events: Vec<PodEvent>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct DeploymentOutcome {
+    pub id: BoxId,
+    pub pods_created: u64,
+    pub restarts: u64,
+    pub min_ready: u32,
+    pub max_ready: u32,
+    pub final_ready: u32,
+    pub rollout_done_ns: Option<u64>,
+    pub min_ready_during_rollout: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct ScaleEvent {
+    pub t_ns: u64,
+    #[serde(rename = "box")]
+    pub box_id: BoxId,
+    pub from: u32,
+    pub to: u32,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct PodEvent {
+    pub t_ns: u64,
+    #[serde(rename = "box")]
+    pub box_id: BoxId,
+    pub pod: u32,
+    pub kind: PodEventKind,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PodEventKind {
+    Created,
+    Ready,
+    NotReady,
+    Restarted,
+    Killed,
+    Terminating,
+    Deleted,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -131,6 +182,7 @@ pub enum AbortReason {
     Throttled,
     CasTimeout,
     Fencing,
+    ConnectionReset,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]

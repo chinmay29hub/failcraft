@@ -19,6 +19,7 @@ type composeConfig struct {
 
 type composeService struct {
 	Image           string                       `json:"image"`
+	Platform        string                       `json:"platform,omitempty"`
 	PullPolicy      string                       `json:"pull_policy,omitempty"`
 	Restart         string                       `json:"restart"`
 	Labels          map[string]string            `json:"labels"`
@@ -81,11 +82,12 @@ func RenderCompose(project string, svcs []Service) ([]byte, error) {
 			return nil, fmt.Errorf("service %q: replicas > 1 is Kubernetes only (Compose runs one container per service)", s.Name)
 		}
 		cs := composeService{
-			Image:   s.Image,
-			Restart: "no",
-			Labels:  map[string]string{"dev.failcraft.sim": sim, "dev.failcraft.box": s.Box, "dev.failcraft.kind": s.Kind},
-			Command: escAll(s.Command),
-			CPUs:    s.CPUs,
+			Image:    s.Image,
+			Platform: s.Platform,
+			Restart:  "no",
+			Labels:   map[string]string{"dev.failcraft.sim": sim, "dev.failcraft.box": s.Box, "dev.failcraft.kind": s.Kind},
+			Command:  escAll(s.Command),
+			CPUs:     s.CPUs,
 		}
 		if s.DevImage {
 			cs.PullPolicy = "never"

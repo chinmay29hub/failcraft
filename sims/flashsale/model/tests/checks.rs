@@ -222,6 +222,7 @@ fn order(buyer: u32, status: OrderState, created: u64) -> OrderFacts {
         created,
         captures: 0,
         first_capture: None,
+        refunds: 0,
     }
 }
 
@@ -421,6 +422,22 @@ fn evaluate_payment_judges_settled_orders_only() {
             vec![vec![1, 101], vec![2], vec![3, 103]]
         )
     );
+}
+
+#[test]
+fn refunds_settle_captures_on_cancelled_orders() {
+    use OrderState::*;
+    let paid = |status, captures, refunds| OrderFacts {
+        needs_payment: true,
+        captures,
+        refunds,
+        first_capture: Some(101),
+        ..order(0, status, 1)
+    };
+    let pom = |o| evaluate(&facts(9, None, vec![o]))[4].status;
+    assert_eq!(pom(paid(Cancelled, 1, 1)), CheckStatus::Pass);
+    assert_eq!(pom(paid(Confirmed, 2, 1)), CheckStatus::Pass);
+    assert_eq!(pom(paid(Confirmed, 1, 1)), CheckStatus::Fail);
 }
 
 #[test]

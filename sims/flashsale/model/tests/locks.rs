@@ -15,13 +15,19 @@ fn kv_box() -> Value {
 
 fn locked(strategy: Value, pause: Option<Value>) -> Run {
     let mut co = checkout_box("checkout");
-    co["retry"] = json!({"max_attempts":10,"backoff":{"kind":"full_jitter","base_ms":1,"cap_ms":20}});
+    co["retry"] =
+        json!({"max_attempts":10,"backoff":{"kind":"full_jitter","base_ms":1,"cap_ms":20}});
     if let Some(p) = pause {
         co["gc_pause"] = p;
     }
     run(&request(
         design(
-            vec![buyers(), co, pg_box("db", strategy, "read_committed"), kv_box()],
+            vec![
+                buyers(),
+                co,
+                pg_box("db", strategy, "read_committed"),
+                kv_box(),
+            ],
             &[
                 ("buyers", "checkout", "http"),
                 ("checkout", "db", "stock_store"),

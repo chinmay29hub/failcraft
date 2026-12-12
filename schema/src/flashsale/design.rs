@@ -2,6 +2,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::BoxId;
+use super::k8s::{
+    AutoscalerConfig, ChaosConfig, ClusterConfig, DeploymentConfig, GatewayConfig,
+    HealthProbesConfig, ServiceMeshConfig,
+};
 use crate::Dist;
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -38,6 +42,13 @@ pub enum BoxConfig {
     OutboxRelay(OutboxRelayConfig),
     Reconciler(ReconcilerConfig),
     ReservationExpiry(ReservationExpiryConfig),
+    Cluster(ClusterConfig),
+    Deployment(DeploymentConfig),
+    Autoscaler(AutoscalerConfig),
+    HealthProbes(HealthProbesConfig),
+    Gateway(GatewayConfig),
+    ServiceMesh(ServiceMeshConfig),
+    Chaos(ChaosConfig),
 }
 
 pub(crate) fn is_default<T: Default + PartialEq>(t: &T) -> bool {
@@ -277,6 +288,10 @@ pub enum Role {
     LockBackend,
     OutboxSource,
     Upstream,
+    Manages,
+    Scales,
+    Probes,
+    Sidecar,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]

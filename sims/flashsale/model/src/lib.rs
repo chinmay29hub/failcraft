@@ -3,14 +3,22 @@
 mod capabilities;
 pub mod checks;
 mod entities;
+mod expiry;
+pub mod fakepay;
+mod faults;
 pub mod flow;
+mod k8s;
 mod kv;
 mod locks;
 mod metrics;
 mod model;
 mod nosql;
+mod outbox;
+mod payment;
 mod pooler;
+pub mod queue;
 pub mod real;
+mod reconciler;
 mod replica;
 mod resources;
 mod sql;
@@ -18,22 +26,26 @@ mod stock;
 mod truth;
 mod validate;
 mod values;
+mod worker;
 
 use failcraft_engine_core::{Engine, EngineOptions};
-use failcraft_schema::{BoxSpec, EngineKind, FlashSaleParams, Link, RunRequest};
+use failcraft_schema::{BoxConfig, BoxSpec, EngineKind, FlashSaleParams, Link, RunRequest};
 use serde::Deserialize;
 use serde_json::Value;
 
 pub use capabilities::{CAPABILITIES, Capability, capability};
 pub use checks::WITNESS_CAP;
+pub use kv::KvView;
 pub use model::{
     Event, FlashSale, OutcomeCounts, PaymentView, PlannedBuyer, ScheduledBuyer, StockView,
     backoff_ns, buyer_schedule,
 };
+pub use outbox::RelayView;
 pub use pooler::PoolerView;
+pub use queue::QueueView;
 pub use validate::{
-    CheckoutTopo, ExpiryTopo, FaultTopo, LbTopo, PoolerTopo, QueueTopo, ReconcilerTopo, RelayTopo,
-    StoreCfg, StoreTopo, Target, Topology, WorkerTopo, validate,
+    CheckoutTopo, DepTopo, ExpiryTopo, FaultTopo, GwTopo, K8sTopo, LbTopo, PoolerTopo, QueueTopo,
+    ReconcilerTopo, RelayTopo, StoreCfg, StoreTopo, Target, Topology, WorkerTopo, validate,
 };
 
 pub const SIM_ID: &str = "flashsale";
@@ -49,6 +61,54 @@ pub fn build(
         return Err("engine must be \"exact\" for sim flashsale".into());
     }
     let (params, topo) = parse_and_validate(req)?;
+    let end_ms = opts.end.as_ns() / model::MS;
+    let gateway_factor = k8s::mesh::gateway_attempt_factor(&topo);
+    let max_mesh = topo
+        .k8s
+        .meshes
+        .iter()
+        .map(|(_, m)| u64::from(m.retry.retries))
+        .max()
+        .unwrap_or(0);
+    let child_bound = u64::from(params.scenario.buyers.count)
+        .saturating_mul(u64::from(params.scenario.buyers.retry.max_attempts) + 1)
+        .saturating_mul(gateway_factor)
+        .saturating_mul(max_mesh + 1);
+    let probe_bound: u64 = topo
+        .k8s
+        .deployments
+        .iter()
+        .map(|dep| {
+            let Some(p_ix) = dep.probes else {
+                return 0;
+            };
+            let pc = &topo.k8s.probes[p_ix].1;
+            let per_pod: u64 = [&pc.liveness, &pc.readiness, &pc.startup]
+                .into_iter()
+                .filter(|p| p.enabled)
+                .map(|p| end_ms.div_ceil(u64::from(p.period_ms)))
+                .sum();
+            u64::from(dep.max_pods).saturating_mul(per_pod)
+        })
+        .sum();
+    if probe_bound.saturating_add(child_bound) > validate::MAX_ATTEMPTS_TOTAL {
+        return Err("design: probes and retries exceed the attempt budget".into());
+    }
+    for b in &params.design.boxes {
+        if let Some(kind) = match &b.config {
+            BoxConfig::Autoscaler(c)
+                if matches!(c.metric, failcraft_schema::ScaleMetric::QueueLag { .. }) =>
+            {
+                Some("autoscaler")
+            }
+            _ => None,
+        } {
+            return Err(format!(
+                "{}: kind {kind} is not supported yet",
+                b.id.as_str()
+            ));
+        }
+    }
     let model = FlashSale::new(topo, params, req.seed);
     Ok(Engine::new(model, req.seed, SIM_ID, engine_version, opts))
 }
@@ -69,8 +129,7 @@ pub fn build_flow(
     Ok(Engine::new(model, req.seed, SIM_ID, engine_version, opts))
 }
 
-/// Flow duration cap, params parse, design/scenario validation for `req.engine`, then (exact
-/// only) the `MODELLED` gate (ruling P2b-4) and the kv stock gate (Task 14 removes it).
+/// Flow duration cap, params parse, and design/scenario validation for `req.engine`.
 /// Request options are the registry's concern (ruling P2a-10).
 pub fn parse_and_validate(req: &RunRequest) -> Result<(FlashSaleParams, Topology), String> {
     if req.engine == EngineKind::Flow && req.duration_ms > flow::MAX_FLOW_DURATION_MS {
@@ -83,16 +142,6 @@ pub fn parse_and_validate(req: &RunRequest) -> Result<(FlashSaleParams, Topology
     let params: FlashSaleParams =
         serde_json::from_value(req.params.clone()).map_err(|e| format!("invalid params: {e}"))?;
     let topo = validate(&params, req.engine)?;
-    if req.engine == EngineKind::Exact {
-        validate::check_modelled(&params)?;
-        let stock = &topo.stores[topo.stock_store];
-        if matches!(stock.cfg, StoreCfg::CacheKv(_)) {
-            return Err(format!(
-                "{}: cache_kv as a stock store is not modelled yet",
-                topo.box_ids[stock.box_ix].as_str()
-            ));
-        }
-    }
     Ok((params, topo))
 }
 

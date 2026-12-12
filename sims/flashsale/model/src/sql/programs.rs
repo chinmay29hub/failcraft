@@ -22,8 +22,18 @@ pub(crate) enum Step {
     /// `UPDATE … SET stock = stock + 1`
     UpdateIncrement,
     InsertOrder,
+    /// D18: `INSERT INTO orders … ON CONFLICT (key) DO NOTHING`.
+    InsertOrderIdempotent,
+    /// D19: `INSERT INTO outbox …` in the same txn when the store has a relay.
+    InsertOutbox,
     /// `UPDATE orders SET status = …`; the txn's kind says confirmed or cancelled.
     SetOrder,
+    /// D20: `UPDATE orders SET status = 'confirmed' WHERE id = … AND status = 'pending'`.
+    SetOrderGuarded,
+    /// D20: `SELECT id FROM orders WHERE status = 'pending' AND expires_at <= now LIMIT batch`.
+    SelectExpired,
+    /// D20: cancel the expired orders and restore their stock holds.
+    CancelAndRestore,
     /// D5: `SELECT id … WHERE status = 'free' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED`; the
     /// claimed unit becomes `txn.row`. No unit: sold out.
     ClaimSkipLocked,
@@ -200,6 +210,10 @@ const RESTORE_CONDITIONAL_UPDATE: &[Step] = &[Step::UpdateIncrement, Step::SetOr
 const RESTORE_ROW_PER_UNIT: &[Step] = &[Step::MarkFree, Step::SetOrder, Step::Commit];
 /// A row-per-unit confirm also marks the unit sold, at commit: its value stays 0.
 const CONFIRM: &[Step] = &[Step::SetOrder, Step::Commit];
+/// D20: when expiry exists, confirm only if still pending.
+const CONFIRM_GUARDED: &[Step] = &[Step::SetOrderGuarded, Step::Commit];
+/// D20: reservation expiry sweeps expired pending orders and restores stock.
+const EXPIRE: &[Step] = &[Step::SelectExpired, Step::CancelAndRestore, Step::Commit];
 
 // D9 NoSQL programs: every step is its own operation and the program ends without a `Commit`
 // step. A purchase decrement that finds no stock ends the txn as sold out.
@@ -215,6 +229,154 @@ const NOSQL_BUCKETED: &[Step] = &[Step::App, Step::PutProbe, Step::PutOrder];
 /// Also the compensating increment after a failed order put (`txn.order` NONE).
 const NOSQL_RESTORE: &[Step] = &[Step::PutIncrement, Step::SetOrder];
 const NOSQL_CONFIRM: &[Step] = &[Step::SetOrder];
+const NOSQL_CONFIRM_GUARDED: &[Step] = &[Step::SetOrderGuarded];
+const NOSQL_EXPIRE: &[Step] = &[Step::SelectExpired, Step::CancelAndRestore];
+
+// D13: with kv stock the order store only writes the order; the kv holds the stock.
+const ORDER_ONLY: &[Step] = &[Step::InsertOrder, Step::Commit];
+const ORDER_ONLY_IDEMPOTENT: &[Step] = &[Step::InsertOrderIdempotent, Step::Commit];
+const RESTORE_ORDER_ONLY: &[Step] = &[Step::SetOrder, Step::Commit];
+
+// D17: direct async path purchase programs (stock decision without InsertOrder / PutOrder).
+const DIRECT_NAIVE_RMW: &[Step] = &[
+    Step::CountUserOrders,
+    Step::Read,
+    Step::App,
+    Step::UpdateLiteral(-1),
+    Step::Commit,
+];
+const DIRECT_SELECT_FOR_UPDATE: &[Step] = &[
+    Step::CountUserOrders,
+    Step::ReadForUpdate,
+    Step::App,
+    Step::UpdateLiteral(-1),
+    Step::Commit,
+];
+const DIRECT_OPTIMISTIC: &[Step] = &[
+    Step::CountUserOrders,
+    Step::Read,
+    Step::App,
+    Step::UpdateIfVersion(-1),
+    Step::Commit,
+];
+const DIRECT_CONDITIONAL_UPDATE: &[Step] = &[
+    Step::CountUserOrders,
+    Step::App,
+    Step::UpdateDecrementIf,
+    Step::Commit,
+];
+const DIRECT_ROW_PER_UNIT: &[Step] = &[
+    Step::CountUserOrders,
+    Step::ClaimSkipLocked,
+    Step::App,
+    Step::MarkReserved,
+    Step::Commit,
+];
+const DIRECT_BUCKETED: &[Step] = &[
+    Step::CountUserOrders,
+    Step::App,
+    Step::ProbeDecrement,
+    Step::Commit,
+];
+const DIRECT_REDIS_LOCK: &[Step] = &[
+    Step::CountUserOrders,
+    Step::AcquireKvLock,
+    Step::Read,
+    Step::App,
+    Step::UpdateLiteral(-1),
+    Step::Commit,
+    Step::ReleaseKvLock,
+];
+const DIRECT_ADVISORY_XACT: &[Step] = &[
+    Step::CountUserOrders,
+    Step::AdvisoryLock,
+    Step::Read,
+    Step::App,
+    Step::UpdateLiteral(-1),
+    Step::Commit,
+];
+const DIRECT_ADVISORY_SESSION: &[Step] = &[
+    Step::CountUserOrders,
+    Step::AdvisoryLock,
+    Step::Read,
+    Step::App,
+    Step::UpdateLiteral(-1),
+    Step::Commit,
+    Step::AdvisoryUnlock,
+];
+const DIRECT_NOSQL_NAIVE_RMW: &[Step] = &[Step::Read, Step::App, Step::PutLiteral(-1)];
+const DIRECT_NOSQL_OPTIMISTIC: &[Step] = &[Step::Read, Step::App, Step::PutIfVersion(-1)];
+const DIRECT_NOSQL_CONDITIONAL_UPDATE: &[Step] = &[Step::App, Step::PutDecrementIf];
+const DIRECT_NOSQL_BUCKETED: &[Step] = &[Step::App, Step::PutProbe];
+
+/// D13/D18: the order store's program for a txn of `kind` with a kv stock store or worker.
+pub(crate) fn order_only(kind: TxnKind, idempotent: bool) -> &'static [Step] {
+    match kind {
+        TxnKind::Purchase if idempotent => ORDER_ONLY_IDEMPOTENT,
+        TxnKind::Purchase => ORDER_ONLY,
+        TxnKind::Confirm => CONFIRM,
+        TxnKind::Restore => RESTORE_ORDER_ONLY,
+    }
+}
+
+/// D19: one-statement read used by a polling outbox relay.
+const SYSTEM_READ: &[Step] = &[Step::Read, Step::Commit];
+const SYSTEM_NOSQL_READ: &[Step] = &[Step::Read];
+
+pub(crate) fn system_read(cfg: &StoreCfg) -> &'static [Step] {
+    if matches!(cfg, StoreCfg::Nosql(_)) {
+        SYSTEM_NOSQL_READ
+    } else {
+        SYSTEM_READ
+    }
+}
+
+pub(crate) fn confirm(cfg: &StoreCfg, guarded: bool) -> &'static [Step] {
+    match (matches!(cfg, StoreCfg::Nosql(_)), guarded) {
+        (true, true) => NOSQL_CONFIRM_GUARDED,
+        (true, false) => NOSQL_CONFIRM,
+        (false, true) => CONFIRM_GUARDED,
+        (false, false) => CONFIRM,
+    }
+}
+
+pub(crate) fn expire(cfg: &StoreCfg) -> &'static [Step] {
+    if matches!(cfg, StoreCfg::Nosql(_)) {
+        NOSQL_EXPIRE
+    } else {
+        EXPIRE
+    }
+}
+
+/// D17: the direct async path's purchase program on store `cfg` (no `InsertOrder`/`PutOrder`).
+pub(crate) fn program_of_direct(cfg: &StoreCfg) -> &'static [Step] {
+    if let StoreCfg::Nosql(c) = cfg {
+        return match c.strategy {
+            StockStrategy::NaiveRmw {} => DIRECT_NOSQL_NAIVE_RMW,
+            StockStrategy::Optimistic { .. } => DIRECT_NOSQL_OPTIMISTIC,
+            StockStrategy::ConditionalUpdate {} => DIRECT_NOSQL_CONDITIONAL_UPDATE,
+            StockStrategy::Bucketed { .. } => DIRECT_NOSQL_BUCKETED,
+            _ => unreachable!("validation refuses this strategy"),
+        };
+    }
+    match cfg.strategy() {
+        StockStrategy::NaiveRmw {} => DIRECT_NAIVE_RMW,
+        StockStrategy::SelectForUpdate {} => DIRECT_SELECT_FOR_UPDATE,
+        StockStrategy::Optimistic { .. } => DIRECT_OPTIMISTIC,
+        StockStrategy::ConditionalUpdate {} => DIRECT_CONDITIONAL_UPDATE,
+        StockStrategy::RowPerUnit { .. } => DIRECT_ROW_PER_UNIT,
+        StockStrategy::Bucketed { .. } => DIRECT_BUCKETED,
+        StockStrategy::GroupCommit { .. } => GROUP_COMMIT,
+        StockStrategy::RedisLock { .. } => DIRECT_REDIS_LOCK,
+        StockStrategy::AdvisoryLock {
+            scope: LockScope::Transaction,
+        } => DIRECT_ADVISORY_XACT,
+        StockStrategy::AdvisoryLock {
+            scope: LockScope::Session,
+        } => DIRECT_ADVISORY_SESSION,
+        _ => unreachable!("validation refuses this strategy"),
+    }
+}
 
 /// The program a txn of `kind` runs on store `cfg`.
 pub(crate) fn program_of(cfg: &StoreCfg, kind: TxnKind) -> &'static [Step] {

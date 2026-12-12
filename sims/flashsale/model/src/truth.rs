@@ -6,12 +6,12 @@ use std::collections::VecDeque;
 
 use failcraft_engine_core::{TokenStatus, Tokens};
 use failcraft_schema::{
-    BoxId, DomainEvent, DomainEventKind, FlashSaleSummary, HistSummary, RejectReason, Sku,
-    SkuOutcome,
+    BoxId, DomainEvent, DomainEventKind, FlashSaleSummary, HistSummary, K8sSummary, RejectReason,
+    Sku, SkuOutcome,
 };
 
 use crate::checks::{self, CheckFacts, OrderFacts, OrderState, SkuFacts, Undersold, WITNESS_CAP};
-use crate::entities::{Buyer, Ev, EvKind, Order, OrderStatus, Outcome};
+use crate::entities::{Buyer, Ev, EvKind, NONE, Order, OrderStatus, Outcome};
 use crate::model::StockView;
 
 const RING_CAP: usize = 256;
@@ -60,7 +60,8 @@ impl Truth {
             self.ring.pop_front();
         }
         self.ring.push_back(ev);
-        if self.tokens.sampled(buyer) {
+        // a system event (buyer `NONE`, e.g. a failover) is no request's token record
+        if buyer != NONE && self.tokens.sampled(buyer) {
             let status = match kind {
                 EvKind::Rejected(RejectReason::ClientTimeout) => TokenStatus::Failed,
                 _ => TokenStatus::Moving,
@@ -112,7 +113,8 @@ impl Truth {
 impl From<Outcome> for TokenStatus {
     fn from(o: Outcome) -> TokenStatus {
         match o {
-            Outcome::Ok => TokenStatus::Ok,
+            // D15: pending is an accepted order whose payment settles later
+            Outcome::Ok | Outcome::Pending => TokenStatus::Ok,
             Outcome::SoldOut | Outcome::LimitExceeded => TokenStatus::Rejected,
             Outcome::PaymentFailed | Outcome::Error => TokenStatus::Failed,
         }
@@ -128,9 +130,12 @@ pub struct SummaryInput<'a> {
     pub skus: &'a [Sku],
     /// Per SKU: the row and the true stock.
     pub stock: Vec<StockView>,
+    /// Per SKU: the kv stock store's final value (D13), `None` without one.
+    pub cache_values: Vec<Option<i64>>,
     pub box_ids: &'a [BoxId],
     pub latency: HistSummary,
     pub truth: &'a Truth,
+    pub k8s: Option<K8sSummary>,
 }
 
 pub fn build_summary(s: SummaryInput<'_>) -> FlashSaleSummary {
@@ -198,16 +203,18 @@ pub fn build_summary(s: SummaryInput<'_>) -> FlashSaleSummary {
             .skus
             .iter()
             .zip(&s.stock)
-            .map(|(k, v)| SkuOutcome {
+            .zip(&s.cache_values)
+            .map(|((k, v), &cache_value)| SkuOutcome {
                 id: k.id.clone(),
                 initial: k.stock,
                 confirmed: v.confirmed,
                 true_remaining: v.true_remaining,
                 row_value: v.row_value,
-                cache_value: None,
+                cache_value,
             })
             .collect(),
         latency: s.latency,
+        k8s: s.k8s,
     }
 }
 
@@ -228,6 +235,7 @@ fn order_facts(o: &Order) -> Option<OrderFacts> {
         created: o.created_ev.id,
         captures: u32::from(o.captures),
         first_capture: o.capture_ev.map(|e| e.id),
+        refunds: u32::from(o.refunds),
     })
 }
 
@@ -247,6 +255,13 @@ fn domain_event(e: &Ev, box_ids: &[BoxId], skus: &[Sku]) -> DomainEvent {
         EvKind::Rejected(reason) => DomainEventKind::Rejected { reason },
         EvKind::Restored { sku: k, value } => DomainEventKind::Restored { sku: sku(k), value },
         EvKind::LockExpired { sku: k } => DomainEventKind::LockExpired { sku: sku(k) },
+        EvKind::Reserved { sku: k, value } => DomainEventKind::Reserved { sku: sku(k), value },
+        EvKind::Failover { lost } => DomainEventKind::Failover { lost },
+        EvKind::PaymentPending => DomainEventKind::PaymentPending,
+        EvKind::PaymentRefunded => DomainEventKind::PaymentRefunded,
+        EvKind::Webhook(status) => DomainEventKind::Webhook { status },
+        EvKind::Expired { order } => DomainEventKind::Expired { order },
+        EvKind::Reconciled { sku: k, value } => DomainEventKind::Reconciled { sku: sku(k), value },
     };
     DomainEvent {
         id: e.id,

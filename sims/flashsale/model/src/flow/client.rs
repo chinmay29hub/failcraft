@@ -320,7 +320,11 @@ impl Client {
                 self.ok_early += mass * early;
             }
             Outcome::Error => self.retry(k, try_ix, mass, early, false, m, h),
-            Outcome::SoldOut | Outcome::PaymentFailed | Outcome::LimitExceeded => {}
+            // the flow never answers pending: it models no D15 flows
+            Outcome::SoldOut
+            | Outcome::PaymentFailed
+            | Outcome::LimitExceeded
+            | Outcome::Pending => {}
         }
         if try_ix == 0 && o != Outcome::Error {
             self.mix_acc[ix] += mass;
@@ -465,7 +469,14 @@ mod tests {
             checkouts: Vec::new(),
             stores: Vec::new(),
             payments: Vec::new(),
+            webhooks: Vec::new(),
             poolers: Vec::new(),
+            queues: Vec::new(),
+            workers: Vec::new(),
+            relays: Vec::new(),
+            expiry: None,
+            reconcilers: Vec::new(),
+            k8s: None,
             skus: Vec::new(),
         }
     }

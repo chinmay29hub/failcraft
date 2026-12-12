@@ -34,35 +34,50 @@ use failcraft_schema::{
 use crate::entities::{
     Ev, EvKind, NONE, Order, OrderStatus, Outcome, Slab, Snapshot, Txn, TxnKind, Wait,
 };
+use crate::k8s::{
+    K8sEvent,
+    chaos::{LinkHop, LinkVerdict},
+};
 use crate::kv::{KvOp, KvReply};
 use crate::locks::{Applied, GapLocks, LockMode, rr_conflict};
 use crate::metrics;
 use crate::model::{Event, FlashSale, MS, StockView};
 use crate::nosql::{ItemBuckets, LwtQueue};
+use crate::payment::{Caller, PayResult};
+use crate::queue::Producer;
 use crate::resources::Servers;
 use crate::stock::{Layout, StockTable, UnitStatus};
 use crate::validate::StoreCfg;
+pub(crate) use flavor::rules;
 pub(crate) use flavor::times;
-use flavor::{deadlock_check_ns, item_wcu, lock_wait_timeout_ms, lwt, nodes, rules, tso_time};
+use flavor::{deadlock_check_ns, item_wcu, lock_wait_timeout_ms, lwt, nodes, tso_time};
 use group_commit::Coalescer;
-use programs::{Step, program_of};
+use programs::{Step, confirm, expire, order_only, program_of, program_of_direct, system_read};
 
 /// What the request flow must do after a DB call.
 #[derive(Clone, Copy)]
 pub(crate) enum Effect {
     /// The txn's next step is `App`: spend `app_time` on the checkout thread, then `resume`.
-    App { attempt: u32 },
+    App { caller: Caller },
     /// The txn is over and freed; its connection goes back to the pool.
-    Done { attempt: u32, end: End },
-    /// The gate refused a connection (`too_many_clients`); the attempt holds none. Deferred
+    Done { caller: Caller, end: End },
+    /// The gate refused a connection (`too_many_clients`); the caller holds none. Deferred
     /// because a thread handoff calls `connect`: answering at once would recurse once per
     /// queued thread.
-    TooManyClients { attempt: u32 },
+    TooManyClients { caller: Caller },
     /// D8: the idempotency key holds a finished outcome; answer it without running. Deferred
     /// for the same reason as `TooManyClients`.
     Replay { attempt: u32, outcome: Outcome },
     /// D13: the kv answered a command the attempt sent.
     KvReply { attempt: u32, reply: KvReply },
+    /// D15: `caller`'s payment of `order` ended with `result`.
+    PayResult {
+        caller: Caller,
+        order: u32,
+        result: PayResult,
+    },
+    /// D16: queue finished publishing `msg` (memory alarm cleared).
+    PublishAck { producer: Producer, msg: u32 },
 }
 
 /// InnoDB's `LOCK_MAX_DEPTH_IN_DEADLOCK_CHECK`: a request that finds this many txns already
@@ -229,24 +244,126 @@ impl Db {
 }
 
 impl FlashSale {
+    pub(crate) fn owner_buyer_attempt(&self, owner: Caller) -> (u32, u32) {
+        match owner {
+            Caller::Attempt(a) => (self.attempts[a as usize].buyer, a),
+            Caller::Job(j) => self.job_buyer_attempt(j),
+            Caller::System(_) => (NONE, NONE),
+        }
+    }
+
+    pub(crate) fn owner_pooler(&self, owner: Caller) -> Option<usize> {
+        match owner {
+            Caller::Attempt(a) => self.topo.checkouts[self.locate(a).0].pooler,
+            Caller::Job(j) => {
+                let w = usize::from(self.jobs.get(j).worker);
+                let s = self.job_sql_store(w, self.jobs.get(j).phase);
+                (s == self.topo.workers[w].db)
+                    .then_some(self.topo.workers[w].pooler)
+                    .flatten()
+            }
+            Caller::System(_) => None,
+        }
+    }
+
+    pub(crate) fn owner_conn(&self, owner: Caller) -> u32 {
+        match owner {
+            Caller::Attempt(a) => self.attempts[a as usize].conn,
+            Caller::Job(j) => self.jobs.get(j).conn,
+            Caller::System(_) => NONE,
+        }
+    }
+
+    pub(crate) fn owner_db_timeout_ms(&self, owner: Caller) -> u32 {
+        match owner {
+            Caller::Attempt(a) => self.topo.checkouts[self.locate(a).0].cfg.db_timeout_ms,
+            Caller::Job(j) => {
+                self.topo.workers[usize::from(self.jobs.get(j).worker)]
+                    .cfg
+                    .db_timeout_ms
+            }
+            Caller::System(_) => 0,
+        }
+    }
+
     /// Starts the attempt's current transaction (`phase`) on the connection it holds. Only the
     /// purchase has the `CountUserOrders` step, and only for the naive and locking-read checks.
     pub(crate) fn begin_txn(&mut self, ctx: &mut Ctx<Event>, a: u32) {
-        let (c, s) = self.locate(a);
-        let counts = matches!(
-            self.topo.checkouts[c].cfg.per_user_limit_check,
-            PerUserLimitCheck::Naive | PerUserLimitCheck::LockingRead
-        );
-        let kind = self.attempts[a as usize].phase;
-        let first = program_of(&self.topo.stores[s].cfg, kind)[0];
-        // confirm and restore work on the order the purchase committed
-        let order = if kind == TxnKind::Purchase {
-            NONE
-        } else {
-            self.attempts[a as usize].order
+        self.begin_txn_for(ctx, Caller::Attempt(a));
+    }
+
+    pub(crate) fn begin_txn_for(&mut self, ctx: &mut Ctx<Event>, owner: Caller) {
+        let (s, counts, kind, order, has_pooler, claim_row) = match owner {
+            Caller::Attempt(a) => {
+                let (c, s) = self.locate(a);
+                let counts = matches!(
+                    self.topo.checkouts[c].cfg.per_user_limit_check,
+                    PerUserLimitCheck::Naive | PerUserLimitCheck::LockingRead
+                );
+                let kind = self.attempts[a as usize].phase;
+                let order = if kind == TxnKind::Purchase {
+                    NONE
+                } else {
+                    self.attempts[a as usize].order
+                };
+                (
+                    s,
+                    counts,
+                    kind,
+                    order,
+                    self.topo.checkouts[c].pooler.is_some(),
+                    None,
+                )
+            }
+            Caller::Job(j) => {
+                let (w, kind, job_order, msg) = {
+                    let job = self.jobs.get(j);
+                    (usize::from(job.worker), job.phase, job.order, job.msg)
+                };
+                let s = self.job_sql_store(w, kind);
+                let has_pooler =
+                    s == self.topo.workers[w].db && self.topo.workers[w].pooler.is_some();
+                let order = if kind == TxnKind::Purchase {
+                    NONE
+                } else {
+                    job_order
+                };
+                let claim_row = (order == NONE && msg != NONE).then(|| {
+                    let q = self.topo.workers[w].queue;
+                    self.queues[q].msgs[msg as usize].claim_row
+                });
+                (s, false, kind, order, has_pooler, claim_row)
+            }
+            Caller::System(box_ix) => {
+                if let Some(et) = &self.topo.expiry
+                    && et.box_ix == usize::from(box_ix)
+                {
+                    (et.order_store, false, TxnKind::Restore, NONE, false, None)
+                } else if let Some(rec) = self.reconciler_by_box(box_ix) {
+                    let s_order = self.topo.reconcilers[rec]
+                        .order_store
+                        .expect("reconciler running txn has order_store");
+                    match self.reconcilers[rec].active_op {
+                        Some((order, kind)) => (s_order, false, kind, order, false, None),
+                        None => (s_order, false, TxnKind::Confirm, NONE, false, None),
+                    }
+                } else {
+                    let r = self.relay_by_box(box_ix).expect("relay box");
+                    (
+                        self.topo.relays[r].source,
+                        false,
+                        TxnKind::Confirm,
+                        NONE,
+                        false,
+                        None,
+                    )
+                }
+            }
         };
         let row = if order != NONE {
             self.orders[order as usize].row
+        } else if let Some(r) = claim_row {
+            r
         } else if let Some(stream) = &mut self.db.stores[s].bucket {
             // D6: the start bucket, a system draw
             let n = self.db.stock.rows_of(0).len() as u64;
@@ -255,11 +372,11 @@ impl FlashSale {
             self.db.stock.rows_of(0).start // P2a: every buyer buys SKU 0's single row
         };
         let t = self.db.txns.insert(Txn {
-            attempt: a,
+            owner,
             store: s as u16,
             row,
             kind,
-            step: u8::from(first == Step::CountUserOrders && !counts),
+            step: 0,
             seq: 0,
             view: Snapshot {
                 seq: 0,
@@ -285,10 +402,19 @@ impl FlashSale {
             token: 0,
             advisory: false,
             committed: None,
+            claimed: false,
+            deduped: false,
+            outbox: false,
         });
-        self.attempts[a as usize].txn = t;
+        let first = self.program(t)[0];
+        self.db.txns.get_mut(t).step = u8::from(first == Step::CountUserOrders && !counts);
+        match owner {
+            Caller::Attempt(a) => self.attempts[a as usize].txn = t,
+            Caller::Job(j) => self.jobs.get_mut(j).txn = t,
+            Caller::System(_) => {}
+        }
         // D10: behind a pooler, the txn first takes a server connection
-        if self.topo.checkouts[c].pooler.is_none() || self.server_acquire(ctx, t) {
+        if !has_pooler || self.server_acquire(ctx, t) {
             self.start_txn(ctx, t);
         }
     }
@@ -376,18 +502,32 @@ impl FlashSale {
     fn step_node(&self, t: u32) -> usize {
         let txn = self.db.txns.get(t);
         let key = match self.step_of(t) {
-            Step::CountUserOrders | Step::InsertOrder | Step::SetOrder if txn.order != NONE => {
+            Step::CountUserOrders
+            | Step::InsertOrder
+            | Step::InsertOutbox
+            | Step::SetOrder
+            | Step::SetOrderGuarded
+                if txn.order != NONE =>
+            {
                 txn.order
             }
-            Step::CountUserOrders | Step::InsertOrder | Step::SetOrder => self.orders.len() as u32,
+            Step::CountUserOrders
+            | Step::InsertOrder
+            | Step::InsertOutbox
+            | Step::SetOrder
+            | Step::SetOrderGuarded => self.orders.len() as u32,
             _ => txn.row,
         };
         self.node_of(usize::from(txn.store), key)
     }
 
     /// The attempt's `App` step is over: run the next step.
-    pub(crate) fn resume(&mut self, ctx: &mut Ctx<Event>, a: u32) {
-        let t = self.attempts[a as usize].txn;
+    pub(crate) fn resume(&mut self, ctx: &mut Ctx<Event>, caller: Caller) {
+        let t = match caller {
+            Caller::Attempt(a) => self.attempts[a as usize].txn,
+            Caller::Job(j) => self.jobs.get(j).txn,
+            Caller::System(_) => return,
+        };
         self.advance(ctx, t);
     }
 
@@ -427,6 +567,9 @@ impl FlashSale {
     /// A statement still waiting for a lock or a core at its deadline aborts with `Timeout`.
     /// Stale (the statement completed or the txn ended) or in service: nothing.
     pub(crate) fn wait_timeout(&mut self, ctx: &mut Ctx<Event>, t: u32, seq: u32) {
+        if !self.db.txns.is_live(t) {
+            return;
+        }
         let txn = self.db.txns.get(t);
         if txn.seq != seq || txn.in_service {
             return;
@@ -451,6 +594,7 @@ impl FlashSale {
                 self.items_mut(s).remove(row as u32, t);
                 self.store_gauges(ctx, s);
             }
+            Wait::Network => {}
             Wait::None | Wait::Check(_) => {
                 let s = self.store_of(t);
                 self.db.stores[s].nodes[node].remove(t);
@@ -478,14 +622,19 @@ impl FlashSale {
         ctx.metrics.set_gauge(h.cpu_busy, f64::from(busy));
     }
 
-    /// The SKU's row value, truth and oversold units.
+    /// The SKU's stock value (the rows, or the kv with kv stock), truth, oversold units and,
+    /// with kv stock, the drift between the kv and truth (D13).
     pub(crate) fn sku_gauges(&self, ctx: &mut Ctx<Event>, sku: usize) {
         let (truth, h) = (&self.db.stock.truth[sku], &self.hd().skus[sku]);
         let oversold = truth
             .confirmed
             .saturating_sub(self.scenario.skus[sku].stock);
-        ctx.metrics
-            .set_gauge(h.stock_remaining, self.db.stock.row_sum(sku) as f64);
+        let value = self.stock_value(sku);
+        ctx.metrics.set_gauge(h.stock_remaining, value as f64);
+        if let Some(drift) = h.drift {
+            ctx.metrics
+                .set_gauge(drift, (value - truth.true_remaining) as f64);
+        }
         ctx.metrics
             .set_gauge(h.stock_true, truth.true_remaining as f64);
         ctx.metrics.set_gauge(h.oversold, oversold as f64);
@@ -502,12 +651,68 @@ impl FlashSale {
     }
 
     fn step_of(&self, t: u32) -> Step {
-        self.program(t)[usize::from(self.db.txns.get(t).step)]
+        let txn = self.db.txns.get(t);
+        if txn.outbox {
+            Step::InsertOutbox
+        } else {
+            self.program(t)[usize::from(txn.step)]
+        }
     }
 
     fn program(&self, t: u32) -> &'static [Step] {
         let txn = self.db.txns.get(t);
-        program_of(&self.topo.stores[usize::from(txn.store)].cfg, txn.kind)
+        if let Caller::Attempt(a) = txn.owner
+            && self.attempts[a as usize].health_probe.is_some()
+        {
+            return &[Step::Read];
+        }
+        let s = usize::from(txn.store);
+        let guarded = txn.kind == TxnKind::Confirm && self.topo.expiry.is_some();
+        match txn.owner {
+            Caller::Attempt(a) => {
+                if guarded {
+                    return confirm(&self.topo.stores[s].cfg, true);
+                }
+                if self.kv_stock() {
+                    return order_only(txn.kind, false);
+                }
+                let c = self.locate(a).0;
+                if txn.kind == TxnKind::Purchase && self.topo.checkouts[c].queue.is_some() {
+                    return program_of_direct(&self.topo.stores[s].cfg);
+                }
+                program_of(&self.topo.stores[s].cfg, txn.kind)
+            }
+            Caller::Job(j) => {
+                if guarded {
+                    return confirm(&self.topo.stores[s].cfg, true);
+                }
+                let idempotent = self.topo.workers[usize::from(self.jobs.get(j).worker)]
+                    .cfg
+                    .idempotent;
+                if self.kv_stock() || txn.kind == TxnKind::Purchase {
+                    order_only(txn.kind, idempotent)
+                } else {
+                    program_of(&self.topo.stores[s].cfg, txn.kind)
+                }
+            }
+            Caller::System(box_ix) => {
+                if self.expiry_by_box(box_ix) {
+                    expire(&self.topo.stores[s].cfg)
+                } else if let Some(rec) = self.reconciler_by_box(box_ix)
+                    && let Some((_, kind)) = self.reconcilers[rec].active_op
+                {
+                    if guarded {
+                        confirm(&self.topo.stores[s].cfg, true)
+                    } else if self.kv_stock() {
+                        order_only(kind, false)
+                    } else {
+                        program_of(&self.topo.stores[s].cfg, kind)
+                    }
+                } else {
+                    system_read(&self.topo.stores[s].cfg)
+                }
+            }
+        }
     }
 
     /// `(value, version)` the txn read; programs read before they write.
@@ -522,7 +727,7 @@ impl FlashSale {
     }
 
     fn buyer_of(&self, t: u32) -> u32 {
-        self.attempts[self.db.txns.get(t).attempt as usize].buyer
+        self.owner_buyer_attempt(self.db.txns.get(t).owner).0
     }
 
     fn next_seq(&mut self) -> u32 {
@@ -532,14 +737,24 @@ impl FlashSale {
 
     /// A store-side domain event: box = the txn's postgres box.
     fn emit_db(&mut self, now: u64, t: u32, kind: EvKind) -> Ev {
-        let (a, s) = (self.db.txns.get(t).attempt, self.store_of(t));
+        let (owner, s) = (self.db.txns.get(t).owner, self.store_of(t));
         let pg = self.topo.stores[s].box_ix as u16;
-        let buyer = self.attempts[a as usize].buyer;
-        self.truth.emit(now, pg, buyer, a, kind)
+        let (buyer, attempt) = self.owner_buyer_attempt(owner);
+        self.truth.emit(now, pg, buyer, attempt, kind)
     }
 
     /// Runs the next step; a program without a `Commit` step (D9) commits after its last.
     fn advance(&mut self, ctx: &mut Ctx<Event>, t: u32) {
+        let step = self.step_of(t);
+        if step == Step::InsertOutbox {
+            self.db.txns.get_mut(t).outbox = false;
+        } else if matches!(step, Step::InsertOrder | Step::PutOrder)
+            && self.store_has_relay(self.store_of(t))
+        {
+            self.db.txns.get_mut(t).outbox = true;
+            self.issue(ctx, t);
+            return;
+        }
         self.db.txns.get_mut(t).step += 1;
         if usize::from(self.db.txns.get(t).step) == self.program(t).len() {
             self.commit(ctx, t);
@@ -552,8 +767,8 @@ impl FlashSale {
     fn issue(&mut self, ctx: &mut Ctx<Event>, t: u32) {
         match self.step_of(t) {
             Step::App => {
-                let attempt = self.db.txns.get(t).attempt;
-                self.effects.push_back(Effect::App { attempt });
+                let caller = self.db.txns.get(t).owner;
+                self.effects.push_back(Effect::App { caller });
             }
             Step::UpdateLiteral(d)
             | Step::UpdateIfVersion(d)
@@ -583,6 +798,32 @@ impl FlashSale {
 
     fn submit(&mut self, ctx: &mut Ctx<Event>, t: u32) {
         let now = ctx.now().as_ns();
+        let seq = self.next_seq();
+        let txn = self.db.txns.get_mut(t);
+        txn.seq = seq;
+        txn.submitted_ns = now;
+        let verdict = if self.store_of(t) == self.topo.stock_store {
+            self.link_verdict(LinkHop::StockStore, now)
+        } else {
+            LinkVerdict::Pass
+        };
+        match verdict {
+            LinkVerdict::Pass => self.statement_arrived(ctx, t, seq),
+            LinkVerdict::Reset => self.abort(ctx, t, AbortReason::ConnectionReset),
+            LinkVerdict::Delay(_) | LinkVerdict::Lost => {
+                self.db.txns.get_mut(t).wait = Wait::Network;
+                self.arm_wait_timeout(ctx, t, false);
+                if let LinkVerdict::Delay(ns) = verdict {
+                    ctx.schedule_in(ns, Event::K8s(K8sEvent::StatementArrived { txn: t, seq }));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn statement_arrived(&mut self, ctx: &mut Ctx<Event>, t: u32, seq: u32) {
+        if !self.db.txns.is_live(t) || self.db.txns.get(t).seq != seq {
+            return;
+        }
         let snapshot_reads = rules(&self.topo.stores[self.store_of(t)].cfg).snapshot_reads;
         let (r, sku) = self.row_of(t);
         let row = &self.db.stock.rows[r];
@@ -592,10 +833,10 @@ impl FlashSale {
             version: row.version,
             truth: self.db.stock.truth[sku].true_remaining,
         };
-        let seq = self.next_seq();
         let txn = self.db.txns.get_mut(t);
-        txn.seq = seq;
-        txn.submitted_ns = now;
+        if txn.wait == Wait::Network {
+            txn.wait = Wait::None;
+        }
         txn.view = view; // READ COMMITTED: each statement sees what was committed before it
         if snapshot_reads {
             // [RR] the txn keeps the snapshot of its first statement
@@ -623,7 +864,10 @@ impl FlashSale {
         }
         let txn = self.db.txns.get(t);
         let rules = rules(&self.topo.stores[usize::from(txn.store)].cfg);
-        let mode = if step.locks_row() {
+        let probe = matches!(txn.owner, Caller::Attempt(a) if self.attempts[a as usize].health_probe.is_some());
+        let mode = if probe {
+            None
+        } else if step.locks_row() {
             Some(LockMode::Exclusive)
         } else if step == Step::Read && rules.shared_plain_reads {
             Some(LockMode::Shared)
@@ -762,7 +1006,12 @@ impl FlashSale {
         match txn.wait {
             Wait::Row => self.db.stock.locks[txn.row as usize].holders().contains(&t),
             Wait::Gap => self.db.gaps.others(self.buyer_of(h), h).any(|x| x == t),
-            Wait::None | Wait::Check(_) | Wait::Batch | Wait::Item | Wait::Advisory => false,
+            Wait::None
+            | Wait::Network
+            | Wait::Check(_)
+            | Wait::Batch
+            | Wait::Item
+            | Wait::Advisory => false,
         }
     }
 
@@ -849,9 +1098,7 @@ impl FlashSale {
     /// once per statement.
     fn arm_wait_timeout(&mut self, ctx: &mut Ctx<Event>, t: u32, lock: bool) {
         let txn = self.db.txns.get(t);
-        let mut ms = self.topo.checkouts[self.locate(txn.attempt).0]
-            .cfg
-            .db_timeout_ms;
+        let mut ms = self.owner_db_timeout_ms(txn.owner);
         let cfg = &self.topo.stores[self.store_of(t)].cfg;
         if lock && let Some((_, _, cas_timeout_ms)) = lwt(cfg) {
             ms = cas_timeout_ms;
@@ -904,6 +1151,11 @@ impl FlashSale {
 
     /// The statement finished its service: apply it, then run the next step.
     fn apply(&mut self, ctx: &mut Ctx<Event>, t: u32) {
+        let owner = self.db.txns.get(t).owner;
+        if matches!(owner, Caller::Attempt(a) if self.attempts[a as usize].health_probe.is_some()) {
+            self.free(ctx, t, owner, End::Committed(Outcome::Ok));
+            return;
+        }
         let now = ctx.now().as_ns();
         let (r, k) = self.row_of(t);
         let sku = k as u16;
@@ -921,17 +1173,23 @@ impl FlashSale {
                 let session = self.session_of(t);
                 self.advisory_release(ctx, k, session);
                 let txn = self.db.txns.get(t);
-                let (a, o) = (txn.attempt, txn.committed.expect("the unlock follows the commit"));
-                self.free(ctx, t, a, End::Committed(o));
+                let (owner, o) = (
+                    txn.owner,
+                    txn.committed.expect("the unlock follows the commit"),
+                );
+                self.free(ctx, t, owner, End::Committed(o));
                 return;
             }
             Step::CountUserOrders => {
                 // D9: committed live orders visible to this statement; racy by design
                 let txn = self.db.txns.get(t);
-                let (buyer, mut seen) = (self.attempts[txn.attempt as usize].buyer, txn.view.seq);
+                let Caller::Attempt(a) = txn.owner else {
+                    unreachable!("only checkouts run CountUserOrders");
+                };
+                let (buyer, mut seen) = (self.attempts[a as usize].buyer, txn.view.seq);
                 // D4: MySQL RR/SERIALIZABLE run `locking_read` as SELECT … FOR UPDATE: a
                 // current read that takes a gap lock when the buyer has no live order
-                let gap = self.topo.checkouts[self.locate(txn.attempt).0]
+                let gap = self.topo.checkouts[self.locate(a).0]
                     .cfg
                     .per_user_limit_check
                     == PerUserLimitCheck::LockingRead
@@ -964,6 +1222,11 @@ impl FlashSale {
                 }
             }
             Step::Read if !self.db.txns.get(t).holds_lock => {
+                if let Caller::System(box_ix) = self.db.txns.get(t).owner
+                    && let Some(rec) = self.reconciler_by_box(box_ix)
+                {
+                    self.reconciler_read(rec);
+                }
                 let view = self.db.txns.get(t).view;
                 let ev = self.emit_db(
                     now,
@@ -989,7 +1252,9 @@ impl FlashSale {
             Step::UpdateLiteral(d) | Step::PutLiteral(d) => {
                 let (v, ver) = self.read_of(t);
                 let ev = self.emit_db(now, t, EvKind::Write { sku, value: v + d });
-                self.db.txns.get_mut(t).write = Some((v + d, ver, ev));
+                let txn = self.db.txns.get_mut(t);
+                txn.write = Some((v + d, ver, ev));
+                txn.claimed |= d < 0;
             }
             Step::UpdateIfVersion(d) | Step::PutIfVersion(d) => {
                 let (v, ver) = self.read_of(t);
@@ -999,7 +1264,9 @@ impl FlashSale {
                     return;
                 }
                 let ev = self.emit_db(now, t, EvKind::Write { sku, value: v + d });
-                self.db.txns.get_mut(t).write = Some((v + d, ver, ev));
+                let txn = self.db.txns.get_mut(t);
+                txn.write = Some((v + d, ver, ev));
+                txn.claimed |= d < 0;
             }
             Step::UpdateDecrementIf
             | Step::ProbeDecrement
@@ -1026,7 +1293,9 @@ impl FlashSale {
                     return;
                 }
                 let ev = self.emit_db(now, t, EvKind::Write { sku, value: v - 1 });
-                self.db.txns.get_mut(t).write = Some((v - 1, ver, ev));
+                let txn = self.db.txns.get_mut(t);
+                txn.write = Some((v - 1, ver, ev));
+                txn.claimed = true;
             }
             Step::UpdateIncrement | Step::PutIncrement => {
                 let (v, ver) = (self.db.stock.rows[r].value, self.db.stock.rows[r].version);
@@ -1054,24 +1323,58 @@ impl FlashSale {
                 }
             }
             Step::MarkReserved | Step::MarkFree => {
-                let value = i64::from(self.step_of(t) == Step::MarkFree);
+                let free = self.step_of(t) == Step::MarkFree;
+                let value = i64::from(free);
                 let version = self.db.stock.rows[r].version; // the txn holds the unit's lock
                 let ev = self.emit_db(now, t, EvKind::Write { sku, value });
-                self.db.txns.get_mut(t).write = Some((value, version, ev));
+                let txn = self.db.txns.get_mut(t);
+                txn.write = Some((value, version, ev));
+                txn.claimed |= !free;
             }
-            Step::SetOrder => {} // applied at commit
+            Step::SelectExpired => self.select_expired(now),
+            Step::SetOrder
+            | Step::SetOrderGuarded
+            | Step::InsertOutbox
+            | Step::CancelAndRestore => {} // applied at commit
             Step::InsertOrder | Step::PutOrder => {
-                let a = self.db.txns.get(t).attempt;
-                if self.unique_blocks(a, sku) && step == Step::PutOrder {
-                    self.compensate_put(ctx, t);
-                    return;
+                let owner = self.db.txns.get(t).owner;
+                if let Caller::Attempt(a) = owner {
+                    if self.unique_blocks(a, sku) && step == Step::PutOrder {
+                        self.compensate_put(ctx, t);
+                        return;
+                    }
+                    if self.unique_blocks(a, sku) {
+                        self.unique_violation(ctx, t);
+                        return;
+                    }
                 }
-                if self.unique_blocks(a, sku) {
-                    self.unique_violation(ctx, t);
-                    return;
-                }
-                let id = self.insert_order(now, a, r as u32);
+                let id = self.insert_order(now, owner, r as u32);
                 self.db.txns.get_mut(t).order = id;
+            }
+            Step::InsertOrderIdempotent => {
+                let owner = self.db.txns.get(t).owner;
+                let buyer = self.owner_buyer_attempt(owner).0;
+                let mut cur = self.buyers[buyer as usize].first_order;
+                let mut existing = None;
+                while cur != NONE {
+                    let o = &self.orders[cur as usize];
+                    if o.sku == sku
+                        && o.key == buyer
+                        && !matches!(o.status, OrderStatus::Aborted | OrderStatus::Uncommitted)
+                    {
+                        existing = Some(cur);
+                        break;
+                    }
+                    cur = o.next_for_buyer;
+                }
+                if let Some(id) = existing {
+                    let txn = self.db.txns.get_mut(t);
+                    txn.order = id;
+                    txn.deduped = true;
+                } else {
+                    let id = self.insert_order(now, owner, r as u32);
+                    self.db.txns.get_mut(t).order = id;
+                }
             }
             Step::GroupDecrement => unreachable!("the coalescing writer runs the batch"),
             Step::Commit => {
@@ -1172,13 +1475,17 @@ impl FlashSale {
         let txn = self.db.txns.get_mut(t);
         txn.seq = seq;
         txn.orphan = true;
-        let a = txn.attempt;
+        let owner = txn.owner;
         self.emit_db(now, t, EvKind::Abort(AbortReason::CasTimeout));
         let abort = self.hd().stores[self.store_of(t)].abort;
         ctx.metrics.inc(abort, 1);
-        self.attempts[a as usize].txn = NONE;
+        match owner {
+            Caller::Attempt(a) => self.attempts[a as usize].txn = NONE,
+            Caller::Job(j) => self.jobs.get_mut(j).txn = NONE,
+            Caller::System(_) => {}
+        }
         let end = End::Aborted(AbortReason::CasTimeout);
-        self.effects.push_back(Effect::Done { attempt: a, end });
+        self.effects.push_back(Effect::Done { caller: owner, end });
     }
 
     /// D9: an orphan reached its row's head and its CAS ran: the write applies if its
@@ -1247,22 +1554,41 @@ impl FlashSale {
     /// `t` aborts with `unique_violation` (never retried).
     fn unique_violation(&mut self, ctx: &mut Ctx<Event>, t: u32) {
         self.counts.unique_violations += 1;
-        let c = self.locate(self.db.txns.get(t).attempt).0;
-        let unique = self.hd().checkouts[c].errors[metrics::UNIQUE_VIOLATION];
-        ctx.metrics.inc(unique, 1);
+        if let Caller::Attempt(a) = self.db.txns.get(t).owner {
+            let c = self.locate(a).0;
+            let unique = self.hd().checkouts[c].errors[metrics::UNIQUE_VIOLATION];
+            ctx.metrics.inc(unique, 1);
+        }
         self.abort(ctx, t, AbortReason::UniqueViolation);
     }
 
-    /// A new uncommitted order of attempt `a` on stock row `row` (`OrderCreated`); its id.
-    fn insert_order(&mut self, now: u64, a: u32, row: u32) -> u32 {
-        let co = &self.topo.checkouts[self.locate(a).0];
-        let (checkout_box, needs_payment) = (co.box_ix as u16, co.payment.is_some());
-        let buyer = self.attempts[a as usize].buyer;
+    /// A new uncommitted order of `owner` on stock row `row` (`OrderCreated`); its id.
+    fn insert_order(&mut self, now: u64, owner: Caller, row: u32) -> u32 {
+        let (box_ix, needs_payment, buyer, attempt) = match owner {
+            Caller::Attempt(a) => {
+                let (c, s) = self.locate(a);
+                let co = &self.topo.checkouts[c];
+                let needs_payment = co.payment.is_some() || self.store_relay_worker_pays(s);
+                (
+                    co.box_ix as u16,
+                    needs_payment,
+                    self.attempts[a as usize].buyer,
+                    a,
+                )
+            }
+            Caller::Job(j) => {
+                let w = usize::from(self.jobs.get(j).worker);
+                let wt = &self.topo.workers[w];
+                let (buyer, attempt) = self.job_buyer_attempt(j);
+                (wt.box_ix as u16, wt.payment.is_some(), buyer, attempt)
+            }
+            Caller::System(_) => unreachable!("system boxes never insert orders"),
+        };
         let sku = self.db.stock.sku_of(row) as u16;
         let id = self.orders.len() as u32;
         let created_ev = self
             .truth
-            .emit(now, checkout_box, buyer, a, EvKind::OrderCreated(id));
+            .emit(now, box_ix, buyer, attempt, EvKind::OrderCreated(id));
         let b = &mut self.buyers[buyer as usize];
         self.orders.push(Order {
             buyer,
@@ -1277,6 +1603,9 @@ impl FlashSale {
             captures: 0,
             refunds: 0,
             next_for_buyer: b.first_order,
+            settling: None,
+            payment: NONE,
+            expires_ns: 0,
         });
         b.first_order = id;
         id
@@ -1323,51 +1652,119 @@ impl FlashSale {
             self.replicate_row(ctx, s, r as u32); // D11
         }
         let txn = self.db.txns.get(t);
-        let (a, kind, read_ev, observed_truth, order, holds, limited) = (
-            txn.attempt,
+        let (owner, kind, read_ev, observed_truth, order, holds, limited, claimed, deduped) = (
+            txn.owner,
             txn.kind,
             txn.read.map(|r| r.2),
             txn.observed_truth,
             txn.order,
             txn.holds_lock,
             txn.limit_exceeded,
+            txn.claimed,
+            txn.deduped,
         );
-        // D9: a NoSQL write claimed or released its unit when it applied
+        if let Caller::System(box_ix) = owner
+            && self.expiry_by_box(box_ix)
+        {
+            self.commit_expiry(ctx, now);
+            self.emit_db(now, t, EvKind::Commit);
+            let commit = self.hd().stores[s].commit;
+            ctx.metrics.inc(commit, 1);
+            if holds {
+                self.release_lock(ctx, t);
+            }
+            self.release_gaps(ctx, t);
+            self.free(ctx, t, owner, End::Committed(Outcome::Ok));
+            return;
+        }
+        // D9: a NoSQL write claimed or released its unit when it applied; D13: a kv stock
+        // purchase claimed its unit when its reservation ran; D17: a worker purchase's unit was
+        // already claimed by the checkout.
         let autocommit = rules(&self.topo.stores[self.store_of(t)].cfg).autocommit;
+        let kv = self.kv_stock();
         let mut confirmed = false;
-        if order != NONE {
-            let o = &mut self.orders[order as usize];
-            let sku = o.sku;
-            let stock = &mut self.db.stock;
-            let ix = usize::from(sku);
-            if stock.layout == Layout::Units {
-                // D5: the unit row follows its order (written above for reserve and free)
-                let status = match kind {
-                    TxnKind::Purchase => UnitStatus::Reserved,
-                    TxnKind::Confirm => UnitStatus::Sold,
-                    TxnKind::Restore => UnitStatus::Free,
-                };
-                stock.set_unit(o.row, status);
-            }
-            match kind {
-                TxnKind::Purchase => {
-                    self.attempts[a as usize].order = order;
-                    confirmed = settle_purchase(o, stock, seq, autocommit);
+        let mut expired_confirm_refund = false;
+        let direct_win = order == NONE && kind == TxnKind::Purchase && claimed && !limited;
+        if order != NONE && !deduped {
+            let guard_failed = kind == TxnKind::Confirm
+                && self.orders[order as usize].status != OrderStatus::Pending;
+            if !guard_failed {
+                let expiry_window = u64::from(self.scenario.payment_window_ms) * MS;
+                let o = &mut self.orders[order as usize];
+                let sku = o.sku;
+                let stock = &mut self.db.stock;
+                let ix = usize::from(sku);
+                if stock.layout == Layout::Units {
+                    // D5: the unit row follows its order (written above for reserve and free)
+                    let status = match kind {
+                        TxnKind::Purchase => UnitStatus::Reserved,
+                        TxnKind::Confirm => UnitStatus::Sold,
+                        TxnKind::Restore => UnitStatus::Free,
+                    };
+                    stock.set_unit(o.row, status);
                 }
-                TxnKind::Confirm => {
-                    o.status = OrderStatus::Confirmed;
-                    stock.truth[ix].confirmed += 1;
-                    confirmed = true;
-                }
-                TxnKind::Restore => {
-                    o.status = OrderStatus::Cancelled;
-                    if !autocommit {
-                        stock.release(ix);
+                match kind {
+                    TxnKind::Purchase => {
+                        let already_claimed = autocommit || kv || matches!(owner, Caller::Job(_));
+                        if o.needs_payment {
+                            o.expires_ns = now + expiry_window;
+                        }
+                        match owner {
+                            Caller::Attempt(a) => {
+                                let at = &mut self.attempts[a as usize];
+                                at.order = order;
+                                at.kv_claimed = false; // the order holds the claim now
+                            }
+                            Caller::Job(j) => self.jobs.get_mut(j).order = order,
+                            Caller::System(_) => {}
+                        }
+                        confirmed = settle_purchase(o, stock, seq, already_claimed);
                     }
-                    let value = stock.row_sum(ix);
-                    self.emit_db(now, t, EvKind::Restored { sku, value });
+                    TxnKind::Confirm => {
+                        o.status = OrderStatus::Confirmed;
+                        stock.truth[ix].confirmed += 1;
+                        confirmed = true;
+                    }
+                    TxnKind::Restore => {
+                        o.status = OrderStatus::Cancelled;
+                        if !autocommit {
+                            stock.release(ix);
+                        }
+                        let value = self.stock_value(ix);
+                        self.emit_db(now, t, EvKind::Restored { sku, value });
+                        if kv {
+                            // D13: the unit goes back to the kv with a script INCR
+                            let kv = self.topo.stock_store;
+                            self.kv_send(ctx, kv, NONE, KvOp::Incr { sku });
+                        }
+                    }
                 }
+            } else {
+                let o = &self.orders[order as usize];
+                expired_confirm_refund = o.captures > o.refunds;
             }
+        } else if deduped {
+            if let Caller::Job(j) = owner {
+                self.jobs.get_mut(j).order = order;
+            }
+        } else if direct_win {
+            let stock = &mut self.db.stock;
+            if stock.layout == Layout::Units {
+                stock.set_unit(r as u32, UnitStatus::Reserved);
+            }
+            if !autocommit {
+                stock.truth[k].true_remaining -= 1;
+            }
+            if let Caller::Attempt(a) = owner {
+                self.attempts[a as usize].claim_row = r as u32;
+            }
+        }
+        if order != NONE && !deduped && kind == TxnKind::Purchase {
+            self.outbox_enqueue(ctx, s, order);
+        }
+        if expired_confirm_refund {
+            self.pay.expired_refunds += 1;
+            self.refund(ctx, order);
         }
         self.emit_db(now, t, EvKind::Commit);
         let h = &self.hd();
@@ -1383,25 +1780,30 @@ impl FlashSale {
         self.release_gaps(ctx, t);
         let outcome = match kind {
             TxnKind::Purchase if order == NONE && limited => Outcome::LimitExceeded,
+            TxnKind::Purchase if order == NONE && direct_win => Outcome::Ok,
             TxnKind::Purchase if order == NONE => {
-                let co = self.topo.checkouts[self.locate(a).0].box_ix as u16;
-                let buyer = self.attempts[a as usize].buyer;
-                let kind = EvKind::Rejected(RejectReason::SoldOut);
-                let rejected = self.truth.emit(now, co, buyer, a, kind);
-                // every sold-out path decided on a read
-                if let Some(read) = read_ev {
-                    self.truth.sold_out(observed_truth, read, rejected);
+                if let Caller::Attempt(a) = owner {
+                    let co = self.topo.checkouts[self.locate(a).0].box_ix as u16;
+                    let buyer = self.attempts[a as usize].buyer;
+                    let kind = EvKind::Rejected(RejectReason::SoldOut);
+                    let rejected = self.truth.emit(now, co, buyer, a, kind);
+                    // every sold-out path decided on a read
+                    if let Some(read) = read_ev {
+                        self.truth.sold_out(observed_truth, read, rejected);
+                    }
                 }
                 Outcome::SoldOut
             }
             TxnKind::Restore => Outcome::PaymentFailed,
             _ => Outcome::Ok,
         };
-        let next = self.program(t).get(usize::from(self.db.txns.get(t).step) + 1);
+        let next = self
+            .program(t)
+            .get(usize::from(self.db.txns.get(t).step) + 1);
         if matches!(next, Some(Step::ReleaseKvLock | Step::AdvisoryUnlock)) {
             self.after_commit(ctx, t, outcome);
         } else {
-            self.free(ctx, t, a, End::Committed(outcome));
+            self.free(ctx, t, owner, End::Committed(outcome));
         }
     }
 
@@ -1437,7 +1839,7 @@ impl FlashSale {
         if txn.server != NONE {
             txn.server
         } else {
-            self.attempts[txn.attempt as usize].conn
+            self.owner_conn(txn.owner)
         }
     }
 
@@ -1499,9 +1901,15 @@ impl FlashSale {
     /// D12: `t`'s lock step sends its kv command: `SET NX` with the TTL, or the
     /// compare-and-delete of its token.
     fn kv_lock_send(&mut self, ctx: &mut Ctx<Event>, t: u32) {
-        let (a, token) = (self.db.txns.get(t).attempt, self.db.txns.get(t).token);
+        let (owner, token) = (self.db.txns.get(t).owner, self.db.txns.get(t).token);
+        let Caller::Attempt(a) = owner else {
+            unreachable!("only checkout attempts hold kv locks");
+        };
         let sku = self.row_of(t).1 as u16;
-        let op = match (self.step_of(t), self.topo.stores[self.store_of(t)].cfg.strategy()) {
+        let op = match (
+            self.step_of(t),
+            self.topo.stores[self.store_of(t)].cfg.strategy(),
+        ) {
             (Step::AcquireKvLock, &StockStrategy::RedisLock { ttl_ms, .. }) => KvOp::SetNx {
                 sku,
                 ttl_ns: u64::from(ttl_ms) * MS,
@@ -1523,6 +1931,10 @@ impl FlashSale {
     /// taken one tries again; the release ends the txn with its commit's outcome.
     pub(crate) fn kv_reply(&mut self, ctx: &mut Ctx<Event>, a: u32, reply: KvReply) {
         let t = self.attempts[a as usize].txn;
+        if t == NONE {
+            self.kv_stock_reply(ctx, a, reply); // D13: no txn yet, the reservation answered
+            return;
+        }
         match (self.step_of(t), reply) {
             (Step::AcquireKvLock, KvReply::Ok(token)) => {
                 self.db.txns.get_mut(t).token = token as u32;
@@ -1530,8 +1942,14 @@ impl FlashSale {
             }
             (Step::AcquireKvLock, KvReply::Busy) => self.kv_lock_busy(ctx, t),
             (Step::ReleaseKvLock, _) => {
+                let owner = self.db.txns.get(t).owner;
                 let o = self.db.txns.get(t).committed;
-                self.free(ctx, t, a, End::Committed(o.expect("the release follows the commit")));
+                self.free(
+                    ctx,
+                    t,
+                    owner,
+                    End::Committed(o.expect("the release follows the commit")),
+                );
             }
             _ => unreachable!("only the lock steps wait for the kv"),
         }
@@ -1540,14 +1958,17 @@ impl FlashSale {
     /// D12: the lock is taken. `SET NX` again after the checkout backoff, up to
     /// `retry.max_attempts` tries in all; then the attempt answers `error`.
     fn kv_lock_busy(&mut self, ctx: &mut Ctx<Event>, t: u32) {
-        let a = self.db.txns.get(t).attempt;
+        let owner = self.db.txns.get(t).owner;
+        let Caller::Attempt(a) = owner else {
+            unreachable!("only checkout attempts hold kv locks");
+        };
         let c = self.locate(a).0;
         let txn = self.db.txns.get_mut(t);
         txn.probe = txn.probe.saturating_add(1);
         let tries = u32::from(txn.probe);
         if tries >= self.topo.checkouts[c].cfg.retry.max_attempts {
             self.release_gaps(ctx, t);
-            self.free(ctx, t, a, End::Committed(Outcome::Error));
+            self.free(ctx, t, owner, End::Committed(Outcome::Error));
             return;
         }
         txn.step -= 1; // `resume` advances back onto AcquireKvLock
@@ -1593,8 +2014,8 @@ impl FlashSale {
         let seq = self.next_seq();
         let txn = self.db.txns.get_mut(t);
         txn.seq = seq; // pending StmtDone / WaitTimeout events go stale
-        let (a, holds, order, kind, row, token) = (
-            txn.attempt,
+        let (owner, holds, order, kind, row, token) = (
+            txn.owner,
             txn.holds_lock,
             txn.order,
             txn.kind,
@@ -1603,9 +2024,11 @@ impl FlashSale {
         );
         if token != 0 {
             // D12: the app's error path releases its kv lock; nobody waits for the reply
-            let sku = self.db.stock.sku_of(row as u32) as u16;
-            let kv = self.lock_backend(a);
-            self.kv_send(ctx, kv, NONE, KvOp::CompareDel { sku, token });
+            if let Caller::Attempt(a) = owner {
+                let sku = self.db.stock.sku_of(row as u32) as u16;
+                let kv = self.lock_backend(a);
+                self.kv_send(ctx, kv, NONE, KvOp::CompareDel { sku, token });
+            }
         }
         if order != NONE && kind == TxnKind::Purchase {
             self.orders[order as usize].status = OrderStatus::Aborted;
@@ -1613,16 +2036,99 @@ impl FlashSale {
         self.emit_db(now, t, EvKind::Abort(reason));
         let abort = self.hd().stores[self.store_of(t)].abort;
         ctx.metrics.inc(abort, 1);
-        self.free(ctx, t, a, End::Aborted(reason));
+        self.free(ctx, t, owner, End::Aborted(reason));
         if holds {
             self.pass_lock(ctx, row, t); // only the id is used: the slot is free now
         }
         self.release_gaps(ctx, t);
     }
 
+    /// D18: silently cancels an open txn whose worker replica crashed, freeing any held lock,
+    /// wait slot, CPU core or pooler server without emitting `Done`.
+    pub(crate) fn probe_stmt_running(&self, t: u32) -> bool {
+        self.db.txns.get(t).in_service
+    }
+
+    pub(crate) fn cancel_txn(&mut self, ctx: &mut Ctx<Event>, t: u32) {
+        let seq = self.next_seq();
+        let txn = self.db.txns.get_mut(t);
+        txn.seq = seq;
+        let (owner, s, row, node, wait, in_service, holds, advisory, order, kind) = (
+            txn.owner,
+            usize::from(txn.store),
+            txn.row as usize,
+            usize::from(txn.node),
+            txn.wait,
+            txn.in_service,
+            txn.holds_lock,
+            txn.advisory,
+            txn.order,
+            txn.kind,
+        );
+        let sku = self.db.stock.sku_of(row as u32);
+        if in_service {
+            if self.item_row(t).is_some() {
+                if let Some(next) = self.items_mut(s).pop(row as u32) {
+                    self.start_service(ctx, next);
+                }
+            } else if let Some(next) = self.db.stores[s].nodes[node].release() {
+                self.start_service(ctx, next);
+            }
+        } else {
+            match wait {
+                Wait::Row => {
+                    self.db.stock.locks[row].cancel(t);
+                    let next = self.db.stock.locks[row].grant();
+                    self.hand_over(ctx, row, next);
+                }
+                Wait::Gap => self.db.gap_waits.retain(|&w| w != t),
+                Wait::Batch => self.batch_leave(t),
+                Wait::Advisory => self.db.advisory[sku].waiters.retain(|&w| w != t),
+                Wait::Item => {
+                    self.items_mut(s).remove(row as u32, t);
+                }
+                Wait::Network => {}
+                Wait::None | Wait::Check(_) => {
+                    self.db.stores[s].nodes[node].remove(t);
+                    if let Some(tso) = &mut self.db.stores[s].tso {
+                        tso.remove(t);
+                    }
+                    if let Some(p) = self.owner_pooler(owner) {
+                        self.poolers[p].servers.remove(t);
+                    }
+                }
+            }
+        }
+        if holds {
+            self.release_lock(ctx, t);
+        }
+        self.release_gaps(ctx, t);
+        if advisory {
+            let session = self.session_of(t);
+            self.advisory_release(ctx, sku, session);
+        }
+        self.server_release(ctx, t);
+        if order != NONE && kind == TxnKind::Purchase {
+            self.orders[order as usize].status = OrderStatus::Aborted;
+        }
+        self.store_gauges(ctx, s);
+        self.db.txns.remove(t);
+    }
+
+    /// Abruptly kills an open txn whose pod was terminated or crashed (`AbortReason::ConnectionReset`).
+    pub(crate) fn kill_txn(&mut self, ctx: &mut Ctx<Event>, t: u32) {
+        ctx.metrics.inc(self.hd().stores[self.store_of(t)].abort, 1);
+        self.emit_db(
+            ctx.now().as_ns(),
+            t,
+            EvKind::Abort(AbortReason::ConnectionReset),
+        );
+        self.cancel_txn(ctx, t);
+    }
+
     /// Frees `t` at commit or abort. Its advisory lock goes first (D12: transaction scope, or an
     /// aborted session-scope holder), then a pooler server connection it holds (D10).
-    pub(crate) fn free(&mut self, ctx: &mut Ctx<Event>, t: u32, a: u32, end: End) {
+    pub(crate) fn free(&mut self, ctx: &mut Ctx<Event>, t: u32, owner: Caller, end: End) {
         let txn = self.db.txns.get(t);
         let xact = matches!(
             self.topo.stores[self.store_of(t)].cfg.strategy(),
@@ -1638,8 +2144,12 @@ impl FlashSale {
         }
         self.server_release(ctx, t);
         self.db.txns.remove(t);
-        self.attempts[a as usize].txn = NONE;
-        self.effects.push_back(Effect::Done { attempt: a, end });
+        match owner {
+            Caller::Attempt(a) => self.attempts[a as usize].txn = NONE,
+            Caller::Job(j) => self.jobs.get_mut(j).txn = NONE,
+            Caller::System(_) => {}
+        }
+        self.effects.push_back(Effect::Done { caller: owner, end });
     }
 }
 

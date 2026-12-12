@@ -5,23 +5,36 @@ use std::collections::VecDeque;
 
 use failcraft_engine_core::rand_core::Rng;
 use failcraft_engine_core::{
-    Ctx, Model, RngStreams, SampleNs, SimTime, Traceable, Xoshiro256PlusPlus, splitmix64, unit_f64,
+    Ctx, Model, RngStreams, SampleNs, SimTime, Traceable, Xoshiro256PlusPlus, fnv1a64, splitmix64,
+    unit_f64,
 };
 use failcraft_schema::{
-    AbortReason, Arrival, Backoff, FlashSaleParams, GcPause, HistSummary, LbAlgorithm,
-    RejectReason, Replication, Scenario, Seed, StockCheck, StockStrategy,
+    AbortReason, Arrival, Backoff, Broker, FlashSaleParams, GcPause, HistSummary, KvFlavor,
+    LbAlgorithm, OutboxMode, RejectReason, Replication, Scenario, Seed, StockCheck, StockStrategy,
 };
 use hdrhistogram::Histogram;
 
-use crate::entities::{Attempt, Buyer, EvKind, Idem, NONE, Order, OrderStatus, Outcome, TxnKind};
-use crate::kv::Kv;
+use crate::entities::{
+    Attempt, Buyer, EvKind, Idem, NONE, Order, OrderStatus, Outcome, Slab, TxnKind,
+};
+use crate::expiry::Expiry;
+use crate::faults;
+use crate::k8s::chaos::{LinkHop, LinkVerdict};
+use crate::k8s::mesh::HopKind;
+use crate::k8s::{K8sEvent, K8sState};
+use crate::kv::{Kv, KvOp, KvReply};
 use crate::metrics::{self, Handles};
+use crate::outbox::Relay;
+use crate::payment::{Caller, PayBox, Payment};
 use crate::pooler::Pooler;
+use crate::queue::{MsgKind, Producer, Queue};
+use crate::reconciler::Reconciler;
 use crate::replica::Replicas;
 use crate::resources::{Gate, Pool, PoolGrant, Servers};
 use crate::sql::{Db, Effect, End, times};
 use crate::truth::{SummaryInput, Truth, build_summary};
 use crate::validate::{StoreCfg, Target, Topology};
+use crate::worker::{Job, Worker};
 
 pub(crate) const MS: u64 = 1_000_000;
 /// Unused `Attempt::lb_path` slot.
@@ -106,6 +119,104 @@ pub enum Event {
         kv: u16,
         cmd: u32,
     },
+    /// D13: replica `replica` of kv `kv` applies the stock writes up to `seq`.
+    KvReplicate {
+        kv: u16,
+        replica: u16,
+        seq: u32,
+    },
+    /// D21: scenario fault `ix` hits its boxes.
+    FaultFire {
+        ix: u16,
+    },
+    /// D15: the provider finishes call `n` of payment `payment`.
+    PayDone {
+        payment: u32,
+        n: u32,
+    },
+    /// D15: the caller's timeout or backoff after call `n` ran out: call again or give up.
+    PayRetry {
+        payment: u32,
+        n: u32,
+    },
+    /// D15: a webhook copy reaches the caller box; `copy` is the event's index × 2, plus 1 for
+    /// the duplicate.
+    Webhook {
+        payment: u32,
+        copy: u32,
+    },
+    /// D15: status check `n` of a pending payment.
+    StatusCheck {
+        payment: u32,
+        n: u32,
+    },
+    /// D15: the provider settles a pending payment, or late-authorizes a declined one.
+    Settle {
+        payment: u32,
+    },
+    /// D15: the caller captures a delayed-capture authorization.
+    Capture {
+        payment: u32,
+    },
+    /// D15: an authorization never captured voids itself.
+    AutoVoid {
+        payment: u32,
+    },
+    /// D16: queue `queue` finished publishing `msg`.
+    Published {
+        queue: u16,
+        msg: u32,
+    },
+    /// D16: queue `queue` finished delivering `msg` (delivery `n`, 1-based).
+    Deliver {
+        queue: u16,
+        msg: u32,
+        n: u32,
+    },
+    /// D18: worker job `job` finished its current step (`gen`).
+    JobStep {
+        job: u32,
+        r#gen: u32,
+    },
+    /// D16: a NATS or SQS delivery lease (`n` = `lease_gen`) expired without an ack.
+    LeaseExpire {
+        queue: u16,
+        msg: u32,
+        n: u32,
+    },
+    /// D18: crashed worker replica comes back up.
+    WorkerRestart {
+        worker: u16,
+        replica: u16,
+    },
+    /// D16: a Kafka consumer-group rebalance finished.
+    RebalanceDone {
+        queue: u16,
+        r#gen: u32,
+    },
+    /// D16: a Redis Streams worker runs `XAUTOCLAIM`.
+    Autoclaim {
+        queue: u16,
+        worker: u16,
+    },
+    /// D19: outbox relay poll tick or CDC lag delivery.
+    RelayTick {
+        relay: u16,
+        r#gen: u32,
+    },
+    /// D19: crashed outbox relay restarts and republishes `sending`.
+    RelayRestart {
+        relay: u16,
+        r#gen: u32,
+    },
+    /// D20: background reservation expiry sweep tick.
+    ExpiryTick,
+    /// D13/D20: background reconciler sweep tick.
+    ReconcileTick {
+        reconciler: u16,
+    },
+    /// K1–K15: Kubernetes control-plane and pod lifecycle events.
+    K8s(K8sEvent),
 }
 
 /// `(variant index, entity id, seq or gen)`, so swapping which entity wins changes the hash.
@@ -131,6 +242,27 @@ impl Traceable for Event {
             Event::ReplicaApply { store, value, .. } => (15, u32::from(store), value as u32),
             Event::LockExpire { kv, token } => (16, u32::from(kv), token),
             Event::KvDone { kv, cmd } => (17, u32::from(kv), cmd),
+            Event::KvReplicate { kv, replica, .. } => (18, u32::from(kv), u32::from(replica)),
+            Event::FaultFire { ix } => (19, u32::from(ix), 0),
+            Event::PayDone { payment, n } => (20, payment, n),
+            Event::PayRetry { payment, n } => (21, payment, n),
+            Event::Webhook { payment, copy } => (22, payment, copy),
+            Event::StatusCheck { payment, n } => (23, payment, n),
+            Event::Settle { payment } => (24, payment, 0),
+            Event::Capture { payment } => (25, payment, 0),
+            Event::AutoVoid { payment } => (26, payment, 0),
+            Event::Published { queue, msg } => (27, u32::from(queue), msg),
+            Event::Deliver { queue, msg, .. } => (28, u32::from(queue), msg),
+            Event::JobStep { job, r#gen } => (29, job, r#gen),
+            Event::LeaseExpire { queue, msg, .. } => (30, u32::from(queue), msg),
+            Event::WorkerRestart { worker, replica } => (31, u32::from(worker), u32::from(replica)),
+            Event::RebalanceDone { queue, r#gen } => (32, u32::from(queue), r#gen),
+            Event::Autoclaim { queue, worker } => (33, u32::from(queue), u32::from(worker)),
+            Event::RelayTick { relay, r#gen } => (34, u32::from(relay), r#gen),
+            Event::RelayRestart { relay, r#gen } => (35, u32::from(relay), r#gen),
+            Event::ExpiryTick => (36, 0, 0),
+            Event::ReconcileTick { reconciler } => (37, u32::from(reconciler), 0),
+            Event::K8s(e) => e.trace_parts(),
         };
         // nested, so `second` never overlaps the bits of `kind` or `id`
         splitmix64(splitmix64((kind << 32) | u64::from(id)) ^ u64::from(second))
@@ -147,8 +279,8 @@ pub struct StockView {
     pub lost_updates: u64,
 }
 
-/// Payment-side counters and the orders' states. `captured` counts every capture the provider
-/// made, late ones included.
+/// Payment-side counters and the orders' states. `captured` and `failed` count every capture
+/// and decline the provider made, late ones included; `late_captures` counts the P2a path's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PaymentView {
     pub captured: u64,
@@ -158,6 +290,15 @@ pub struct PaymentView {
     pub orders_pending: u64,
     pub orders_confirmed: u64,
     pub orders_cancelled: u64,
+    /// D15: refunds, 202 answers, 429s, stored 500s, dropped replies, webhook copies delivered.
+    pub refunded: u64,
+    pub pending: u64,
+    pub rate_limited: u64,
+    pub errors: u64,
+    pub unknown: u64,
+    pub webhooks: u64,
+    /// D20: late captures refunded after reservation expiry cancelled the order.
+    pub expired_refunds: u64,
 }
 
 /// Client-side per-attempt outcomes plus DB counters.
@@ -168,6 +309,8 @@ pub struct OutcomeCounts {
     pub payment_failed: u64,
     pub limit_exceeded: u64,
     pub error: u64,
+    /// D15: answered `pending`.
+    pub pending: u64,
     pub client_timeout: u64,
     pub serialization_failures: u64,
     /// D4: MySQL deadlock victims.
@@ -280,15 +423,15 @@ fn reserve(n: u64) -> usize {
     n.min(1 << 16) as usize
 }
 
-struct Lb {
+pub(crate) struct Lb {
     rr: usize,
     inflight: u32,
     /// `box/{id}/lb`: p2c draws.
-    stream: Xoshiro256PlusPlus,
+    pub(crate) stream: Xoshiro256PlusPlus,
 }
 
-struct Checkout {
-    first_replica: usize,
+pub(crate) struct Checkout {
+    pub(crate) first_replica: usize,
     /// Round-robin over the replicas when this checkout is the front.
     rr: u32,
     app: Xoshiro256PlusPlus,
@@ -299,12 +442,12 @@ struct Checkout {
     gc: Option<Xoshiro256PlusPlus>,
 }
 
-struct Replica {
-    checkout: usize,
-    threads: Servers,
-    pool: Pool,
-    inflight: u32,
-    requests: u64,
+pub(crate) struct Replica {
+    pub(crate) checkout: usize,
+    pub(crate) threads: Servers,
+    pub(crate) pool: Pool,
+    pub(crate) inflight: u32,
+    pub(crate) requests: u64,
 }
 
 pub struct FlashSale {
@@ -317,10 +460,10 @@ pub struct FlashSale {
     pub(crate) orders: Vec<Order>,
     /// `(first_send_ns, buyer)`, sorted: the arrival order and the ranks.
     arrivals: Vec<(u64, u32)>,
-    lbs: Vec<Lb>,
-    checkouts: Vec<Checkout>,
+    pub(crate) lbs: Vec<Lb>,
+    pub(crate) checkouts: Vec<Checkout>,
     /// Every checkout replica, checkouts in topology order.
-    replicas: Vec<Replica>,
+    pub(crate) replicas: Vec<Replica>,
     /// The SQL store's `max_connections`, one gate per store.
     pub(crate) gates: Vec<Gate>,
     /// D10: one per `topo.poolers`.
@@ -329,20 +472,38 @@ pub struct FlashSale {
     pub(crate) read_replicas: Vec<Option<Replicas>>,
     /// D12/D13: per store, the command server of a `cache_kv` (`None` for the others).
     pub(crate) kvs: Vec<Option<Kv>>,
-    /// `box/{id}/pay`, one per payment box (Task 8).
-    pays: Vec<Xoshiro256PlusPlus>,
+    /// D14: one per payment box: the `box/{id}/pay` stream, the provider, the rate limit.
+    pub(crate) pay_boxes: Vec<PayBox>,
+    /// D15: every payment, by id (`Order.payment`).
+    pub(crate) payments: Vec<Payment>,
+    /// D16: one per `topo.queues`.
+    pub(crate) queues: Vec<Queue>,
+    /// D18: one per `topo.workers`.
+    pub(crate) workers: Vec<Worker>,
+    /// D19: one per `topo.relays`.
+    pub(crate) relays: Vec<Relay>,
+    /// D20: optional reservation expiry job.
+    pub(crate) expiry: Option<Expiry>,
+    /// D13/D20: one per `topo.reconcilers`.
+    pub(crate) reconcilers: Vec<Reconciler>,
+    /// D18: live worker jobs.
+    pub(crate) jobs: Slab<Job>,
+    /// D16: cached `fnv1a64` per SKU id for Kafka `key: sku` partitioning.
+    pub(crate) sku_hashes: Vec<u64>,
     pub(crate) db: Db,
     /// Filled by `sql/`, drained at the end of every `handle`.
     pub(crate) effects: VecDeque<Effect>,
     pub(crate) counts: OutcomeCounts,
     /// The payment counters; the `orders_*` fields are filled by `payment_view`.
-    pay: PaymentView,
+    pub(crate) pay: PaymentView,
     /// Event ids and the checks' evidence.
     pub(crate) truth: Truth,
     /// Every client-observed attempt latency; a client timeout records `timeout_ms`.
     latency: Histogram<u64>,
     /// Registered in `init`.
-    h: Option<Handles>,
+    pub(crate) h: Option<Handles>,
+    /// K2–K15: Kubernetes cluster, pods, autoscalers, probes, mesh (`None` without k8s boxes).
+    pub(crate) k8s: Option<Box<K8sState>>,
 }
 
 impl FlashSale {
@@ -378,13 +539,34 @@ impl FlashSale {
             poolers: Vec::with_capacity(topo.poolers.len()),
             read_replicas: Vec::with_capacity(topo.stores.len()),
             kvs: Vec::with_capacity(topo.stores.len()),
-            pays: Vec::with_capacity(topo.payments.len()),
+            pay_boxes: Vec::with_capacity(topo.payments.len()),
+            payments: Vec::with_capacity(if topo.payments.is_empty() {
+                0
+            } else {
+                reserve(count)
+            }),
+            queues: Vec::with_capacity(topo.queues.len()),
+            workers: Vec::with_capacity(topo.workers.len()),
+            relays: Vec::with_capacity(topo.relays.len()),
+            expiry: topo.expiry.as_ref().map(|e| Expiry::new(e.cfg.batch)),
+            reconcilers: Vec::with_capacity(topo.reconcilers.len()),
+            jobs: Slab::with_capacity(if topo.workers.is_empty() {
+                0
+            } else {
+                reserve(count)
+            }),
+            sku_hashes: scenario
+                .skus
+                .iter()
+                .map(|s| fnv1a64(s.id.as_str().as_bytes()))
+                .collect(),
             effects: VecDeque::with_capacity(16),
             counts: OutcomeCounts::default(),
             pay: PaymentView::default(),
             truth: Truth::new(count),
             latency,
             h: None,
+            k8s: None,
             topo,
             scenario,
             seed,
@@ -400,7 +582,7 @@ impl FlashSale {
     }
 
     /// `queue_depth` of checkout `c`: requests waiting for a thread, over its replicas.
-    fn checkout_queue_gauge(&mut self, ctx: &mut Ctx<Event>, c: usize) {
+    pub(crate) fn checkout_queue_gauge(&mut self, ctx: &mut Ctx<Event>, c: usize) {
         let first = self.checkouts[c].first_replica;
         let n = self.topo.checkouts[c].cfg.replicas as usize;
         let depth: usize = self.replicas[first..first + n]
@@ -460,10 +642,18 @@ impl FlashSale {
         self.replicas.iter().map(|r| r.requests).collect()
     }
 
-    /// (checkout index, store index) of the replica serving attempt `a`.
+    /// (checkout index, store index) of the replica serving attempt `a`; the store is the one
+    /// its transactions run on (`sql_store`).
     pub(crate) fn locate(&self, a: u32) -> (usize, usize) {
         let c = self.replicas[self.attempts[a as usize].replica as usize].checkout;
-        (c, self.topo.checkouts[c].store)
+        (c, self.sql_store(c))
+    }
+
+    /// The store checkout `c`'s pool connects to: the stock store, or with kv stock the order
+    /// store (D2).
+    fn sql_store(&self, c: usize) -> usize {
+        let co = &self.topo.checkouts[c];
+        co.db.unwrap_or(co.store)
     }
 
     /// The buyer's first send: `Arrive`, the primary attempt and, for a double-clicker, a
@@ -505,6 +695,7 @@ impl FlashSale {
         }
         at.client_done = true;
         let buyer = at.buyer;
+        self.timeout_http_root(a);
         self.counts.client_timeout += 1;
         let timeout_ns = u64::from(self.scenario.buyers.timeout_ms) * MS;
         self.latency.saturating_record(timeout_ns); // censored
@@ -535,7 +726,7 @@ impl FlashSale {
         }
     }
 
-    fn new_attempt(&mut self, buyer: u32) -> u32 {
+    pub(crate) fn new_attempt(&mut self, buyer: u32) -> u32 {
         let a = self.attempts.len() as u32;
         self.attempts.push(Attempt {
             buyer,
@@ -553,8 +744,74 @@ impl FlashSale {
             next_waiter: NONE,
             phase: TxnKind::Purchase,
             pay_failed: false,
+            kv_claimed: false,
+            system: false,
+            claim_row: 0,
+            server_done: false,
+            hop: None,
+            hop_try: 0,
+            mesh_request: None,
+            mesh_retry: None,
+            health_probe: None,
+            app_base_ns: 0,
+            app_scaled_ns: 0,
+            killed: false,
         });
         a
+    }
+
+    /// D15: a webhook or status-check result for `order` runs on the replica that served
+    /// attempt `like`, as a system attempt. It queues for a thread (and a confirm or restore
+    /// takes a pool connection) like a buyer attempt, but no client waits, no LB counted it and
+    /// it skips the idempotency hook.
+    pub(crate) fn system_attempt(
+        &mut self,
+        ctx: &mut Ctx<Event>,
+        like: u32,
+        order: u32,
+        declined: bool,
+    ) {
+        let g = self.attempts[like as usize].replica;
+        let a = self.new_attempt(NONE);
+        let at = &mut self.attempts[a as usize];
+        at.system = true;
+        at.client_done = true;
+        at.replica = g;
+        at.order = order;
+        at.pay_failed = declined;
+        let r = &mut self.replicas[g as usize];
+        let (granted, c) = (r.threads.acquire(a), r.checkout);
+        self.checkout_queue_gauge(ctx, c);
+        if granted {
+            self.system_granted(ctx, a);
+        }
+    }
+
+    /// The handler runs (D15): a pending order nobody settles yet is confirmed (captured) or
+    /// restored (declined), as `WHERE status = 'pending'` guards it; a capture on a cancelled or
+    /// cancelling order is refunded; anything else changes nothing.
+    fn system_granted(&mut self, ctx: &mut Ctx<Event>, a: u32) {
+        let at = &self.attempts[a as usize];
+        let (order, declined) = (at.order, at.pay_failed);
+        let o = &self.orders[order as usize];
+        if o.status == OrderStatus::Pending && o.settling.is_none() {
+            let phase = if declined {
+                TxnKind::Restore
+            } else {
+                TxnKind::Confirm
+            };
+            self.compensate(ctx, a, phase);
+            return;
+        }
+        if !declined && (o.status == OrderStatus::Cancelled || o.settling == Some(TxnKind::Restore))
+        {
+            self.refund(ctx, order);
+        }
+        // deferred like a replay, so a run of queued no-op handlers does not recurse
+        self.effects.push_back(Effect::Replay {
+            attempt: a,
+            outcome: Outcome::Ok,
+        });
     }
 
     /// D5 step 1: route through the front, then queue for a checkout thread. The client waits
@@ -563,9 +820,97 @@ impl FlashSale {
         self.attempts[a as usize].sent_ns = ctx.now().as_ns();
         let timeout = u64::from(self.scenario.buyers.timeout_ms) * MS;
         ctx.schedule_in(timeout, Event::ClientTimeout { attempt: a });
-        let g = self.route(ctx, a);
-        let granted = self.replicas[g].threads.acquire(a);
+        self.send_to(ctx, a, self.topo.front, false);
+    }
+
+    pub(crate) fn send_to(
+        &mut self,
+        ctx: &mut Ctx<Event>,
+        a: u32,
+        target: Target,
+        pinned_static: bool,
+    ) {
+        let Some(g) = self.route(ctx, a, target, pinned_static) else {
+            self.attempts[a as usize].server_done = true;
+            self.finish_mesh_request(ctx, a, None, false);
+            self.http_result(ctx, a, Outcome::Error);
+            return;
+        };
         let c = self.replicas[g].checkout;
+        if !self.checkout_accepting(c, g) {
+            self.fail_checkout_reset(ctx, a, g, c);
+            return;
+        }
+        match self.link_verdict(LinkHop::Checkout, ctx.now().as_ns()) {
+            LinkVerdict::Pass => self.deliver_to_replica(ctx, a, g, c),
+            LinkVerdict::Delay(ns) => {
+                ctx.schedule_in(ns, Event::K8s(K8sEvent::CheckoutArrived { attempt: a }))
+            }
+            LinkVerdict::Lost => {
+                self.drop_checkout_request(a, g);
+                self.finish_mesh_request(ctx, a, None, false);
+            }
+            LinkVerdict::Reset => self.fail_checkout_reset(ctx, a, g, c),
+        }
+    }
+
+    fn checkout_accepting(&self, c: usize, g: usize) -> bool {
+        self.k8s_pod_slot(c, g)
+            .is_none_or(|slot| self.k8s.as_ref().unwrap().pods[slot].accepting)
+    }
+
+    pub(crate) fn checkout_arrived(&mut self, ctx: &mut Ctx<Event>, a: u32) {
+        let at = &self.attempts[a as usize];
+        if at.killed || at.server_done {
+            return;
+        }
+        let g = at.replica as usize;
+        let c = self.replicas[g].checkout;
+        if self.checkout_accepting(c, g) {
+            self.deliver_to_replica(ctx, a, g, c);
+        } else {
+            self.fail_checkout_reset(ctx, a, g, c);
+        }
+    }
+
+    pub(crate) fn drop_checkout_request(&mut self, a: u32, g: usize) {
+        let at = &mut self.attempts[a as usize];
+        at.server_done = true;
+        self.replicas[g].inflight -= 1;
+        for l in at.lb_path.into_iter().take_while(|&l| l != NO_HOP) {
+            self.lbs[usize::from(l)].inflight -= 1;
+        }
+    }
+
+    fn fail_checkout_reset(&mut self, ctx: &mut Ctx<Event>, a: u32, g: usize, c: usize) {
+        self.drop_checkout_request(a, g);
+        ctx.metrics
+            .inc(self.hd().checkouts[c].errors[metrics::RESET], 1);
+        self.truth.emit(
+            ctx.now().as_ns(),
+            self.topo.checkouts[c].box_ix as u16,
+            self.attempts[a as usize].buyer,
+            a,
+            EvKind::Abort(AbortReason::ConnectionReset),
+        );
+        self.finish_mesh_request(ctx, a, Some(Outcome::Error), false);
+        self.http_result(ctx, a, Outcome::Error);
+    }
+
+    fn deliver_to_replica(&mut self, ctx: &mut Ctx<Event>, a: u32, g: usize, c: usize) {
+        if !self.sidecar_admit(ctx, a, c, g) {
+            self.enter_checkout_threads(ctx, a, g, c);
+        }
+    }
+
+    pub(crate) fn enter_checkout_threads(
+        &mut self,
+        ctx: &mut Ctx<Event>,
+        a: u32,
+        g: usize,
+        c: usize,
+    ) {
+        let granted = self.replicas[g].threads.acquire(a);
         self.checkout_queue_gauge(ctx, c);
         if granted {
             self.thread_granted(ctx, a);
@@ -573,13 +918,19 @@ impl FlashSale {
     }
 
     /// Walks the LB chain from the front to a replica, counting in-flight requests on the way.
-    fn route(&mut self, ctx: &mut Ctx<Event>, a: u32) -> usize {
+    fn route(
+        &mut self,
+        ctx: &mut Ctx<Event>,
+        a: u32,
+        mut target: Target,
+        mut pinned_static: bool,
+    ) -> Option<usize> {
         let mut path = [NO_HOP; 4];
         let mut hops = 0;
-        let mut target = self.topo.front;
         let g = loop {
             match target {
                 Target::Lb(l) => {
+                    pinned_static = false;
                     path[hops] = l as u16; // validation caps chains at 4 LBs
                     hops += 1;
                     self.lbs[l].inflight += 1;
@@ -589,7 +940,7 @@ impl FlashSale {
                 }
                 Target::Replica { checkout, replica } => {
                     let co = &mut self.checkouts[checkout];
-                    let replica = if hops == 0 {
+                    let replica = if !pinned_static && hops == 0 {
                         // a checkout front round-robins its own replicas
                         let r = co.rr;
                         co.rr = (r + 1) % self.topo.checkouts[checkout].cfg.replicas;
@@ -599,6 +950,32 @@ impl FlashSale {
                     };
                     break co.first_replica + replica as usize;
                 }
+                Target::Pods { checkout } => {
+                    self.mesh_open(ctx, a, checkout);
+                    let (alg, lb_ix) = if pinned_static || hops == 0 {
+                        (LbAlgorithm::RoundRobin, None)
+                    } else {
+                        let l = usize::from(path[hops - 1]);
+                        (self.topo.lbs[l].algorithm, Some(l))
+                    };
+                    if let Some(g) = self.pick_endpoint(checkout, alg, lb_ix, ctx.now().as_ns()) {
+                        break g;
+                    }
+                    for l in path.into_iter().take_while(|&l| l != NO_HOP) {
+                        self.lbs[usize::from(l)].inflight -= 1;
+                    }
+                    ctx.metrics.inc(
+                        self.hd().checkouts[checkout].errors[metrics::NO_ENDPOINTS],
+                        1,
+                    );
+                    self.note_checkout(a, checkout, false);
+                    return None;
+                }
+                Target::Gateway(g) => {
+                    self.open_hop(ctx, a, HopKind::Gateway(g));
+                    target = self.gateway_target(g);
+                    pinned_static = true;
+                }
             }
         };
         let r = &mut self.replicas[g];
@@ -607,7 +984,8 @@ impl FlashSale {
         let at = &mut self.attempts[a as usize];
         at.replica = g as u32;
         at.lb_path = path;
-        g
+        self.note_checkout(a, self.replicas[g].checkout, true);
+        Some(g)
     }
 
     /// Target index chosen by LB `l`.
@@ -645,12 +1023,35 @@ impl FlashSale {
             Target::Replica { checkout, replica } => {
                 self.replicas[self.checkouts[checkout].first_replica + replica as usize].inflight
             }
+            Target::Pods { checkout } => {
+                if let Some(d) = self.topo.k8s.managing(checkout)
+                    && let Some(k8s) = &self.k8s
+                {
+                    let first_rep = self.checkouts[checkout].first_replica;
+                    k8s.deps[d]
+                        .endpoints
+                        .iter()
+                        .map(|&s| self.replicas[first_rep + s as usize].inflight)
+                        .sum()
+                } else {
+                    0
+                }
+            }
+            Target::Gateway(g) => self.k8s.as_ref().unwrap().http.gateways[g].inflight,
         }
     }
 
     /// D5 step 2, the idempotency hook (D8), keyed on the buyer: a finished key answers at
     /// once, an in-flight one parks the attempt on its thread, a free one is taken.
-    fn thread_granted(&mut self, ctx: &mut Ctx<Event>, a: u32) {
+    pub(crate) fn thread_granted(&mut self, ctx: &mut Ctx<Event>, a: u32) {
+        if let Some(kind) = self.attempts[a as usize].health_probe {
+            self.probe_thread_granted(ctx, a, kind);
+            return;
+        }
+        if self.attempts[a as usize].system {
+            self.system_granted(ctx, a);
+            return;
+        }
         if self.topo.checkouts[self.locate(a).0].cfg.idempotency {
             let buyer = self.attempts[a as usize].buyer as usize;
             match self.buyers[buyer].idem {
@@ -686,7 +1087,11 @@ impl FlashSale {
                 }
             }
         }
-        if self.topo.checkouts[self.locate(a).0].cfg.stock_check == StockCheck::None {
+        if self.kv_stock() {
+            // ponytail: a kv stock store skips `stock_check` (D11 pre-checks SQL rows); add a kv
+            // GET pre-check if a design ever needs one.
+            self.kv_reserve(ctx, a);
+        } else if self.topo.checkouts[self.locate(a).0].cfg.stock_check == StockCheck::None {
             self.connect(ctx, a);
         } else {
             self.stock_check(ctx, a);
@@ -743,14 +1148,98 @@ impl FlashSale {
         self.respond(ctx, a, Outcome::SoldOut);
     }
 
+    /// D13: the attempt reserves a unit on the kv stock store: the Lua script, or `DECR`.
+    fn kv_reserve(&mut self, ctx: &mut Ctx<Event>, a: u32) {
+        const SKU: u16 = 0; // P2a: every buyer buys SKU 0
+        let kv = self.topo.stock_store;
+        let op = match self.topo.stores[kv].cfg.strategy() {
+            StockStrategy::KvDecr {} => KvOp::Decr { sku: SKU },
+            // the capability matrix admits lua_reservation and kv_decr only
+            _ => KvOp::Reserve { sku: SKU },
+        };
+        self.kv_send(ctx, kv, a, op);
+    }
+
+    /// D13: the kv answered the reservation. A won unit is the attempt's claim (D3, made as the
+    /// command ran) and the order write follows on the order store. Otherwise the attempt is
+    /// sold out, a false sold-out iff truth is > 0 (witness `[reserved on the kv, rejected]`);
+    /// a Valkey/Redis `DECR` below 0 first gives its unit back with `INCR`. Memcached's clamped
+    /// `decr` never goes below 0, so every buyer wins (oversell).
+    pub(crate) fn kv_stock_reply(&mut self, ctx: &mut Ctx<Event>, a: u32, reply: KvReply) {
+        const SKU: usize = 0;
+        let KvReply::Ok(v) = reply else {
+            unreachable!("stock commands are never busy")
+        };
+        let (c, kv) = (self.locate(a).0, self.topo.stock_store);
+        let decr = matches!(
+            self.topo.stores[kv].cfg.strategy(),
+            StockStrategy::KvDecr {}
+        );
+        let won = if decr { v >= 0 } else { v == 1 };
+        let (now, buyer) = (ctx.now().as_ns(), self.attempts[a as usize].buyer);
+        let (kv_box, value) = (self.topo.stores[kv].box_ix as u16, self.stock_value(SKU));
+        let sku = SKU as u16;
+        let reserved = self
+            .truth
+            .emit(now, kv_box, buyer, a, EvKind::Reserved { sku, value });
+        let h = self.hd().stores[kv]
+            .kv
+            .as_ref()
+            .expect("cache_kv stores register kv counters");
+        ctx.metrics
+            .inc(if won { h.reserved } else { h.sold_out }, 1);
+        if won {
+            self.db.stock.truth[SKU].true_remaining -= 1;
+            self.sku_gauges(ctx, SKU);
+            if let Some(q) = self.topo.checkouts[c].queue {
+                self.publish(
+                    ctx,
+                    q,
+                    Producer::Attempt(a),
+                    MsgKind::OrderRequested,
+                    NONE,
+                    0,
+                    SKU as u16,
+                    buyer,
+                    a,
+                );
+            } else {
+                self.attempts[a as usize].kv_claimed = true;
+                self.connect(ctx, a);
+            }
+            return;
+        }
+        if decr {
+            self.kv_send(ctx, kv, NONE, KvOp::Incr { sku });
+        }
+        let truth = self.db.stock.truth[SKU].true_remaining;
+        let co = self.topo.checkouts[c].box_ix as u16;
+        let kind = EvKind::Rejected(RejectReason::SoldOut);
+        let rejected = self.truth.emit(now, co, buyer, a, kind);
+        self.truth.sold_out(truth, reserved, rejected);
+        self.respond(ctx, a, Outcome::SoldOut);
+    }
+
+    /// D3/D13: a kv stock attempt answers without a committed order (its order write failed or
+    /// hit the unique index): its claim goes at once, even if the compensating `INCR` (sent with
+    /// nobody waiting) never lands; that gap is drift.
+    fn kv_give_up(&mut self, ctx: &mut Ctx<Event>, a: u32) {
+        const SKU: usize = 0;
+        self.attempts[a as usize].kv_claimed = false;
+        self.db.stock.release(SKU);
+        self.sku_gauges(ctx, SKU);
+        let kv = self.topo.stock_store;
+        self.kv_send(ctx, kv, NONE, KvOp::Incr { sku: SKU as u16 });
+    }
+
     /// Takes a pool connection, then starts the attempt's current transaction (`phase`). Behind
     /// a pooler (D10) the connection opens through its `max_client_conn` gate.
-    fn connect(&mut self, ctx: &mut Ctx<Event>, a: u32) {
+    pub(crate) fn connect(&mut self, ctx: &mut Ctx<Event>, a: u32) {
         let at = &mut self.attempts[a as usize];
         at.r#gen += 1;
         let (g, buyer, r#gen) = (at.replica as usize, at.buyer, at.r#gen);
         let c = self.replicas[g].checkout;
-        let s = self.topo.checkouts[c].store;
+        let s = self.sql_store(c);
         let pooler = self.topo.checkouts[c].pooler;
         let gate = match pooler {
             Some(p) => &mut self.poolers[p].client_gate,
@@ -787,8 +1276,9 @@ impl FlashSale {
                     EvKind::Abort(AbortReason::TooManyClients),
                 );
                 // the error path runs from the effect queue, not here (see the variant's doc)
-                self.effects
-                    .push_back(Effect::TooManyClients { attempt: a });
+                self.effects.push_back(Effect::TooManyClients {
+                    caller: Caller::Attempt(a),
+                });
             }
         }
     }
@@ -798,7 +1288,11 @@ impl FlashSale {
     fn pool_timeout(&mut self, ctx: &mut Ctx<Event>, a: u32) {
         let g = self.attempts[a as usize].replica as usize;
         if self.replicas[g].pool.remove(a) {
-            self.db_error(ctx, a, AbortReason::Timeout);
+            if self.attempts[a as usize].health_probe.is_some() {
+                self.finish_probe(ctx, a, false);
+            } else {
+                self.db_error(ctx, a, AbortReason::Timeout);
+            }
         } else {
             self.server_timeout(ctx, a);
         }
@@ -832,6 +1326,7 @@ impl FlashSale {
             AbortReason::CasTimeout => metrics::CAS_TIMEOUT,
             // D12: retried exactly like 40001
             AbortReason::Fencing => metrics::FENCING,
+            AbortReason::ConnectionReset => metrics::RESET,
             other => {
                 debug_assert!(
                     false,
@@ -886,165 +1381,181 @@ impl FlashSale {
         backoff_ns(b, n, &mut self.checkouts[c].retry)
     }
 
+    /// D15: checkout `c`'s `payment_retry.backoff` before its `n`-th payment retry, from the
+    /// same retry stream.
+    pub(crate) fn pay_backoff_ns(&mut self, c: usize, n: u32) -> u64 {
+        let b = &self.topo.checkouts[c].cfg.payment_retry.backoff;
+        backoff_ns(b, n, &mut self.checkouts[c].retry)
+    }
+
     fn react(&mut self, ctx: &mut Ctx<Event>, e: Effect) {
+        let dead = match &e {
+            Effect::App {
+                caller: Caller::Attempt(a),
+            }
+            | Effect::Done {
+                caller: Caller::Attempt(a),
+                ..
+            }
+            | Effect::TooManyClients {
+                caller: Caller::Attempt(a),
+            }
+            | Effect::Replay { attempt: a, .. }
+            | Effect::KvReply { attempt: a, .. }
+            | Effect::PayResult {
+                caller: Caller::Attempt(a),
+                ..
+            }
+            | Effect::PublishAck {
+                producer: Producer::Attempt(a),
+                ..
+            } => self.attempts[*a as usize].killed,
+            _ => false,
+        };
+        if dead {
+            return;
+        }
         match e {
-            Effect::App { attempt } => {
-                let (c, _) = self.locate(attempt);
-                let d = self.topo.checkouts[c]
-                    .cfg
-                    .app_time
-                    .sample_ns(&mut self.checkouts[c].app)
-                    + self.gc_pause_ns(c);
-                let r#gen = self.attempts[attempt as usize].r#gen;
-                ctx.schedule_in(d, Event::AppDone { attempt, r#gen });
-            }
-            Effect::Done { attempt, end } => {
-                // D5 step 3: the connection goes back to the pool, FIFO.
-                let at = &self.attempts[attempt as usize];
-                let (g, conn) = (at.replica as usize, at.conn);
-                if let Some(next) = self.replicas[g].pool.release(conn) {
-                    self.attempts[next as usize].conn = conn;
-                    let waited = ctx.now().as_ns() - self.attempts[next as usize].queued_ns;
-                    let c = self.replicas[g].checkout;
-                    ctx.metrics
-                        .observe_ns(self.hd().checkouts[c].pool_wait, waited);
-                    self.begin_txn(ctx, next);
-                }
-                match end {
-                    End::Committed(o) => self.committed(ctx, attempt, o),
-                    End::Aborted(AbortReason::OptimisticConflict) => {
-                        self.optimistic_rerun(ctx, attempt)
+            Effect::App { caller } => match caller {
+                Caller::Attempt(attempt) => {
+                    let (c, _) = self.locate(attempt);
+                    let base_d = self.topo.checkouts[c]
+                        .cfg
+                        .app_time
+                        .sample_ns(&mut self.checkouts[c].app)
+                        + self.gc_pause_ns(c);
+                    let r#gen = self.attempts[attempt as usize].r#gen;
+                    let g = self.attempts[attempt as usize].replica as usize;
+                    if let Some(slot) = self.k8s_pod_slot(c, g) {
+                        let d = self.topo.k8s.managing(c).expect("managed checkout");
+                        let scaled = if let Some(limit) =
+                            self.topo.k8s.deployments[d].cfg.cpu_limit_millis
+                        {
+                            let cores = limit.div_ceil(1000);
+                            (u128::from(base_d) * u128::from(cores) * 1000)
+                                .div_ceil(u128::from(limit)) as u64
+                        } else {
+                            base_d
+                        };
+                        let at = &mut self.attempts[attempt as usize];
+                        at.app_base_ns = base_d;
+                        at.app_scaled_ns = scaled;
+                        let queued = self.k8s.as_mut().unwrap().pods[slot]
+                            .cpu_slots
+                            .as_mut()
+                            .is_some_and(|cpu| !cpu.acquire(attempt));
+                        if !queued {
+                            ctx.schedule_in(scaled, Event::AppDone { attempt, r#gen });
+                        }
+                    } else {
+                        ctx.schedule_in(base_d, Event::AppDone { attempt, r#gen });
                     }
-                    // D7: never retried
-                    End::Aborted(AbortReason::UniqueViolation) => {
-                        self.respond(ctx, attempt, Outcome::LimitExceeded)
-                    }
-                    End::Aborted(reason) => self.db_error(ctx, attempt, reason),
                 }
-            }
-            Effect::TooManyClients { attempt } => {
-                self.db_error(ctx, attempt, AbortReason::TooManyClients)
-            }
+                Caller::Job(j) => self.resume(ctx, Caller::Job(j)),
+                Caller::System(_) => {}
+            },
+            Effect::Done { caller, end } => match caller {
+                Caller::Attempt(attempt) => {
+                    // D5 step 3: the connection goes back to the pool, FIFO.
+                    self.release_attempt_conn(ctx, attempt);
+                    if self.attempts[attempt as usize].health_probe.is_some() {
+                        self.finish_probe(ctx, attempt, matches!(end, End::Committed(_)));
+                        return;
+                    }
+                    match end {
+                        End::Committed(o) => self.committed(ctx, attempt, o),
+                        End::Aborted(AbortReason::OptimisticConflict) => {
+                            self.optimistic_rerun(ctx, attempt)
+                        }
+                        // D7: never retried
+                        End::Aborted(AbortReason::UniqueViolation) => {
+                            self.respond(ctx, attempt, Outcome::LimitExceeded)
+                        }
+                        End::Aborted(reason) => self.db_error(ctx, attempt, reason),
+                    }
+                }
+                Caller::Job(j) => self.job_done(ctx, j, end),
+                Caller::System(box_ix) => {
+                    if self.expiry_by_box(box_ix) {
+                        self.expiry_done(ctx, end);
+                    } else if let Some(rec) = self.reconciler_by_box(box_ix) {
+                        self.reconciler_done(ctx, rec, end);
+                    } else if let Some(r) = self.relay_by_box(box_ix) {
+                        self.relay_poll_done(ctx, r, end);
+                    }
+                }
+            },
+            Effect::TooManyClients { caller } => match caller {
+                Caller::Attempt(attempt) => {
+                    if self.attempts[attempt as usize].health_probe.is_some() {
+                        self.finish_probe(ctx, attempt, false);
+                    } else {
+                        self.db_error(ctx, attempt, AbortReason::TooManyClients);
+                    }
+                }
+                Caller::Job(j) => self.job_db_error(ctx, j, AbortReason::TooManyClients),
+                Caller::System(_) => {}
+            },
             Effect::Replay { attempt, outcome } => self.respond(ctx, attempt, outcome),
             Effect::KvReply { attempt, reply } => self.kv_reply(ctx, attempt, reply),
+            Effect::PayResult {
+                caller,
+                order,
+                result,
+            } => match caller {
+                Caller::Attempt(a) => self.pay_result(ctx, a, result),
+                Caller::Job(j) => self.job_pay_result(ctx, j, order, result),
+                Caller::System(_) => {}
+            },
+            Effect::PublishAck { producer, msg } => match producer {
+                Producer::Attempt(a) => self.respond(ctx, a, Outcome::Ok),
+                Producer::Relay(r) => self.relay_publish_ack(ctx, usize::from(r), msg),
+            },
         }
     }
 
     /// A transaction committed. A purchase that left a pending order goes on to payment
-    /// (D5 step 6); everything else answers the client.
+    /// (D5 step 6); a direct-path win publishes `OrderRequested`; everything else answers the
+    /// client.
     fn committed(&mut self, ctx: &mut Ctx<Event>, a: u32, o: Outcome) {
         let at = &self.attempts[a as usize];
-        if at.phase == TxnKind::Purchase
-            && at.order != NONE
-            && self.orders[at.order as usize].needs_payment
-        {
-            self.start_payment(ctx, a);
-        } else {
-            self.respond(ctx, a, o);
-        }
-    }
-
-    /// The payment call: the draws come from the payment box's stream, failure first (D4).
-    /// A reply later than the deadline is a timeout, and a successful one still captures.
-    fn start_payment(&mut self, ctx: &mut Ctx<Event>, a: u32) {
-        let c = self.locate(a).0;
-        let p = self.topo.checkouts[c]
-            .payment
-            .expect("pending orders need a payment link");
-        let cfg = &self.topo.payments[p].1;
-        let rng = &mut self.pays[p];
-        let failed = unit_f64(rng) < cfg.fail_prob;
-        let latency = cfg.latency.sample_ns(rng);
-        let deadline = u64::from(cfg.timeout_ms.min(self.scenario.payment_window_ms)) * MS;
-        let at = &mut self.attempts[a as usize];
-        at.pay_failed = failed;
-        if latency <= deadline {
-            ctx.schedule_in(latency, Event::PaymentDone { attempt: a });
-        } else {
-            ctx.schedule_in(deadline, Event::PaymentDeadline { attempt: a });
-            if !failed {
-                ctx.schedule_in(latency, Event::LateCapture { order: at.order });
+        let (order, claim_row, buyer) = (at.order, at.claim_row, at.buyer);
+        if at.phase == TxnKind::Purchase {
+            let co = &self.topo.checkouts[self.locate(a).0];
+            if order != NONE && co.payment.is_some() {
+                self.pay(ctx, Caller::Attempt(a), order);
+                return;
+            }
+            if order == NONE
+                && o == Outcome::Ok
+                && let Some(q) = self.topo.checkouts[self.locate(a).0].queue
+            {
+                self.publish(
+                    ctx,
+                    q,
+                    Producer::Attempt(a),
+                    MsgKind::OrderRequested,
+                    NONE,
+                    claim_row,
+                    0,
+                    buyer,
+                    a,
+                );
+                return;
             }
         }
+        self.respond(ctx, a, o);
     }
 
-    /// Index (into `topo.payments`) of the payment box of the checkout serving attempt `a`.
-    fn pay_ix(&self, a: u32) -> usize {
-        let c = self.locate(a).0;
-        self.topo.checkouts[c]
-            .payment
-            .expect("pending orders need a payment link")
-    }
-
-    fn pay_box(&self, a: u32) -> u16 {
-        self.topo.payments[self.pay_ix(a)].0 as u16
-    }
-
-    /// Records a capture on the order (the "capture with no order" evidence when it is late).
-    fn capture(&mut self, ctx: &mut Ctx<Event>, a: u32, order: u32) {
-        let now = ctx.now().as_ns();
-        let buyer = self.attempts[a as usize].buyer;
-        let ev = self
-            .truth
-            .emit(now, self.pay_box(a), buyer, a, EvKind::PaymentCaptured);
-        let o = &mut self.orders[order as usize];
-        o.capture_ev.get_or_insert(ev); // the first capture is the evidence
-        o.captures += 1;
-        self.pay.captured += 1;
-        let p = self.pay_ix(a);
-        ctx.metrics.inc(self.hd().payments[p][metrics::CAPTURED], 1);
-    }
-
-    /// Re-acquires a connection for the compensating transaction `phase`.
-    fn compensate(&mut self, ctx: &mut Ctx<Event>, a: u32, phase: TxnKind) {
+    /// Re-acquires a connection for the compensating transaction `phase`, which takes the
+    /// order: nothing else settles it from now on (D15).
+    pub(crate) fn compensate(&mut self, ctx: &mut Ctx<Event>, a: u32, phase: TxnKind) {
         let at = &mut self.attempts[a as usize];
         at.phase = phase;
         at.db_tries = 0;
         at.opt_tries = 0;
+        self.orders[at.order as usize].settling = Some(phase);
         self.connect(ctx, a);
-    }
-
-    fn payment_done(&mut self, ctx: &mut Ctx<Event>, a: u32) {
-        let now = ctx.now().as_ns();
-        let at = &self.attempts[a as usize];
-        let (order, buyer) = (at.order, at.buyer);
-        if at.pay_failed {
-            self.pay.failed += 1;
-            let p = self.pay_ix(a);
-            ctx.metrics.inc(self.hd().payments[p][metrics::FAILED], 1);
-            self.truth
-                .emit(now, self.pay_box(a), buyer, a, EvKind::PaymentFailed);
-            self.compensate(ctx, a, TxnKind::Restore);
-        } else {
-            self.capture(ctx, a, order);
-            self.compensate(ctx, a, TxnKind::Confirm);
-        }
-    }
-
-    fn payment_deadline(&mut self, ctx: &mut Ctx<Event>, a: u32) {
-        let at = &self.attempts[a as usize];
-        let (c, buyer) = (self.locate(a).0, at.buyer);
-        self.pay.timed_out += 1;
-        let p = self.pay_ix(a);
-        ctx.metrics
-            .inc(self.hd().payments[p][metrics::PAY_TIMEOUT], 1);
-        let (now, co) = (ctx.now().as_ns(), self.topo.checkouts[c].box_ix as u16);
-        self.truth.emit(
-            now,
-            co,
-            buyer,
-            a,
-            EvKind::Abort(AbortReason::PaymentTimeout),
-        );
-        self.compensate(ctx, a, TxnKind::Restore);
-    }
-
-    /// The provider captured after the checkout gave up: the order is cancelled or being
-    /// cancelled, so this money has no order.
-    fn late_capture(&mut self, ctx: &mut Ctx<Event>, order: u32) {
-        self.pay.late_captures += 1;
-        let a = self.orders[order as usize].created_ev.attempt;
-        self.capture(ctx, a, order);
     }
 
     /// 0 rows from `UPDATE … WHERE version = v`: re-run the transaction after the checkout
@@ -1079,9 +1590,41 @@ impl FlashSale {
         );
     }
 
+    pub(crate) fn release_attempt_conn(&mut self, ctx: &mut Ctx<Event>, attempt: u32) {
+        let at = &self.attempts[attempt as usize];
+        let (g, conn) = (at.replica as usize, at.conn);
+        if let Some(next) = self.replicas[g].pool.release(conn) {
+            self.attempts[next as usize].conn = conn;
+            let waited = ctx.now().as_ns() - self.attempts[next as usize].queued_ns;
+            let c = self.replicas[g].checkout;
+            ctx.metrics
+                .observe_ns(self.hd().checkouts[c].pool_wait, waited);
+            self.begin_txn(ctx, next);
+        }
+    }
+
     /// D5 step 4: release the thread (a waiter starts at step 2) and record the outcome. The
-    /// key owner settles its key first (D8), then its waiters get the same answer, FIFO.
-    fn respond(&mut self, ctx: &mut Ctx<Event>, a: u32, o: Outcome) {
+    /// key owner settles its key first (D8), then its waiters get the same answer, FIFO. A
+    /// system attempt (D15) only gives its thread back.
+    pub(crate) fn respond(&mut self, ctx: &mut Ctx<Event>, a: u32, o: Outcome) {
+        if self.attempts[a as usize].killed {
+            return;
+        }
+        if self.attempts[a as usize].system {
+            let g = self.attempts[a as usize].replica as usize;
+            let (next, c) = (
+                self.replicas[g].threads.release(),
+                self.replicas[g].checkout,
+            );
+            self.checkout_queue_gauge(ctx, c);
+            if let Some(next) = next {
+                self.thread_granted(ctx, next);
+            }
+            return;
+        }
+        if self.attempts[a as usize].kv_claimed {
+            self.kv_give_up(ctx, a);
+        }
         let at = &self.attempts[a as usize];
         let (g, path, buyer) = (at.replica as usize, at.lb_path, at.buyer as usize);
         let mut waiter = NONE;
@@ -1097,18 +1640,22 @@ impl FlashSale {
             };
         }
         self.replicas[g].inflight -= 1;
+        self.attempts[a as usize].server_done = true;
         for l in path.into_iter().take_while(|&l| l != NO_HOP) {
             self.lbs[usize::from(l)].inflight -= 1;
         }
         let next = self.replicas[g].threads.release();
         let c = self.replicas[g].checkout;
         self.checkout_queue_gauge(ctx, c);
-        ctx.metrics
-            .inc(self.hd().checkouts[c].requests[metrics::outcome_ix(o)], 1);
+        // ruling P2b-11: checkouts count the first five outcomes; `pending` is a buyer outcome
+        if let Some(&requests) = self.hd().checkouts[c].requests.get(metrics::outcome_ix(o)) {
+            ctx.metrics.inc(requests, 1);
+        }
         if let Some(next) = next {
             self.thread_granted(ctx, next);
         }
-        self.client_result(ctx, a, o);
+        self.finish_mesh_request(ctx, a, Some(o), true);
+        self.http_result(ctx, a, o);
         while waiter != NONE {
             let next = self.attempts[waiter as usize].next_waiter;
             self.respond(ctx, waiter, o); // a waiter owns no key: no deeper recursion
@@ -1116,9 +1663,68 @@ impl FlashSale {
         }
     }
 
+    /// K7/K12/K11: fails an active attempt whose pod died (`ConnectionReset`).
+    pub(crate) fn kill_attempt(&mut self, ctx: &mut Ctx<Event>, a: u32, co: usize, co_box: u16) {
+        let now = ctx.now().as_ns();
+        let (txn, conn, buyer, path, system) = {
+            let at = &mut self.attempts[a as usize];
+            at.killed = true;
+            at.server_done = true;
+            at.r#gen += 1;
+            let res = (at.txn, at.conn, at.buyer as usize, at.lb_path, at.system);
+            at.conn = NONE;
+            at.txn = NONE;
+            res
+        };
+        if conn != NONE
+            && let Some(p) = self.topo.checkouts[co].pooler
+        {
+            if txn != NONE {
+                self.poolers[p].unpin(conn);
+            } else {
+                self.release_pinned(ctx, p, conn);
+            }
+        }
+        if txn != NONE {
+            self.kill_txn(ctx, txn);
+        }
+        for l in path.into_iter().take_while(|&l| l != NO_HOP) {
+            self.lbs[usize::from(l)].inflight -= 1;
+        }
+        ctx.metrics
+            .inc(self.hd().checkouts[co].errors[metrics::RESET], 1);
+        self.truth.emit(
+            now,
+            co_box,
+            buyer as u32,
+            a,
+            EvKind::Abort(AbortReason::ConnectionReset),
+        );
+        if system {
+            return;
+        }
+        let mut waiter = NONE;
+        if let Idem::InFlight { owner, waiters } = self.buyers[buyer].idem
+            && owner == a
+        {
+            waiter = waiters;
+            self.buyers[buyer].idem = Idem::Free;
+        }
+        self.finish_mesh_request(ctx, a, None, false);
+        self.http_result(ctx, a, Outcome::Error);
+        while waiter != NONE {
+            let next = self.attempts[waiter as usize].next_waiter;
+            // The pod cleanup loop handles its own waiters without releasing dead resources.
+            if self.attempts[waiter as usize].replica != self.attempts[a as usize].replica {
+                self.respond(ctx, waiter, Outcome::Error);
+            }
+            waiter = next;
+        }
+    }
+
     /// The answer reaches the client, unless it already gave up: a late response only
     /// updated server-side state.
-    fn client_result(&mut self, ctx: &mut Ctx<Event>, a: u32, o: Outcome) {
+    pub(crate) fn client_result(&mut self, ctx: &mut Ctx<Event>, a: u32, o: Outcome) {
         let at = &mut self.attempts[a as usize];
         if at.client_done {
             return;
@@ -1139,6 +1745,7 @@ impl FlashSale {
             Outcome::PaymentFailed => self.counts.payment_failed += 1,
             Outcome::LimitExceeded => self.counts.limit_exceeded += 1,
             Outcome::Error => self.counts.error += 1,
+            Outcome::Pending => self.counts.pending += 1,
         }
         let h = self.hd();
         let (outcome, latency) = (h.buyers[metrics::outcome_ix(o)], h.buyer_latency);
@@ -1179,8 +1786,11 @@ impl Model for FlashSale {
                 gc: matches!(co.cfg.gc_pause, GcPause::Pauses { .. })
                     .then(|| ctx.stream(&key(co.box_ix, "gc"))),
             });
+            let slots = self.topo.k8s.managing(c).map_or(co.cfg.replicas, |d| {
+                self.topo.k8s.deployments[d].pod_slots()
+            });
             let waiters = reserve(per_replica.min(u64::from(co.cfg.threads_per_replica)));
-            for _ in 0..co.cfg.replicas {
+            for _ in 0..slots {
                 self.replicas.push(Replica {
                     checkout: c,
                     threads: Servers::new(co.cfg.threads_per_replica, reserve(per_replica)),
@@ -1200,19 +1810,35 @@ impl Model for FlashSale {
             // D8: `nodes × cores_per_node` cores, plus TiDB's PD server
             self.db.open_store(&store.cfg, stream, bucket, per_store);
             self.gates.push(Gate::new(max_connections));
+            let replica_streams = |n: u32| -> Vec<Xoshiro256PlusPlus> {
+                (0..n)
+                    .map(|r| ctx.stream(&key(store.box_ix, &format!("replica/{r}"))))
+                    .collect()
+            };
+            // D13: a kv replicates its own values, not the stock rows
+            let kv_cfg = match &store.cfg {
+                StoreCfg::CacheKv(c) => Some(c),
+                _ => None,
+            };
             let replicas = match store.cfg.replication() {
-                Replication::Async { replicas, .. } => Some(Replicas::new(
+                Replication::Async { replicas, .. } if kv_cfg.is_none() => Some(Replicas::new(
                     &self.db.stock,
                     (0..*replicas)
                         .map(|r| ctx.stream(&key(store.box_ix, &format!("replica/{r}"))))
                         .collect(),
                 )),
-                Replication::None {} => None,
+                _ => None,
             };
             self.read_replicas.push(replicas);
-            let kv = matches!(store.cfg, StoreCfg::CacheKv(_)).then(|| {
-                let stock: Vec<i64> = self.scenario.skus.iter().map(|s| s.stock as i64).collect();
-                Kv::new(&stock, ctx.stream(&key(store.box_ix, "kv")), per_store)
+            let kv = kv_cfg.map(|c| {
+                let stock = self.scenario.skus.iter().map(|s| s.stock as i64).collect();
+                let reps = match &c.replication {
+                    Replication::Async { replicas, .. } => replica_streams(*replicas),
+                    Replication::None {} => Vec::new(),
+                };
+                let memcached = c.flavor == KvFlavor::Memcached;
+                let stream = ctx.stream(&key(store.box_ix, "kv"));
+                Kv::new(stock, memcached, stream, reps, per_store)
             });
             self.kvs.push(kv);
         }
@@ -1222,8 +1848,78 @@ impl Model for FlashSale {
             let pooler = Pooler::new(c.max_client_conn, c.pool_size, c.mode, pin, per_store);
             self.poolers.push(pooler);
         }
-        for (ix, _) in &self.topo.payments {
-            self.pays.push(ctx.stream(&key(*ix, "pay")));
+        for (ix, cfg) in &self.topo.payments {
+            let stream = ctx.stream(&key(*ix, "pay"));
+            self.pay_boxes
+                .push(PayBox::new(stream, cfg, reserve(count)));
+        }
+        for q in &self.topo.queues {
+            self.queues.push(Queue::new(
+                &q.cfg.broker,
+                ctx.stream(&key(q.box_ix, "publish")),
+                ctx.stream(&key(q.box_ix, "deliver")),
+                reserve(count),
+            ));
+        }
+        for (w, wt) in self.topo.workers.iter().enumerate() {
+            self.workers.push(Worker::new(
+                &wt.cfg,
+                [
+                    ctx.stream(&key(wt.box_ix, "process")),
+                    ctx.stream(&key(wt.box_ix, "crash")),
+                    ctx.stream(&key(wt.box_ix, "poison")),
+                    ctx.stream(&key(wt.box_ix, "retry")),
+                ],
+                reserve(count),
+            ));
+            for r in 0..wt.cfg.replicas {
+                self.queues[wt.queue].add_consumer(w as u16, r as u16);
+            }
+            if let Broker::RedisStreams {
+                autoclaim_interval_ms,
+                ..
+            } = self.topo.queues[wt.queue].cfg.broker
+            {
+                ctx.schedule_in(
+                    u64::from(autoclaim_interval_ms) * MS,
+                    Event::Autoclaim {
+                        queue: wt.queue as u16,
+                        worker: w as u16,
+                    },
+                );
+            }
+        }
+        for (r, rt) in self.topo.relays.iter().enumerate() {
+            self.relays.push(Relay::new(
+                ctx.stream(&key(rt.box_ix, "crash")),
+                ctx.stream(&key(rt.box_ix, "lag")),
+                reserve(count),
+            ));
+            if let OutboxMode::Polling { interval_ms, .. } = rt.cfg.mode {
+                ctx.schedule_in(
+                    u64::from(interval_ms) * MS,
+                    Event::RelayTick {
+                        relay: r as u16,
+                        r#gen: 0,
+                    },
+                );
+            }
+        }
+        for q in 0..self.queues.len() {
+            self.kafka_assign_initial(q);
+        }
+        if let Some(et) = &self.topo.expiry {
+            ctx.schedule_in(u64::from(et.cfg.interval_ms) * MS, Event::ExpiryTick);
+        }
+        for (r, rt) in self.topo.reconcilers.iter().enumerate() {
+            self.reconcilers
+                .push(Reconciler::new(self.scenario.skus.len()));
+            ctx.schedule_in(
+                u64::from(rt.cfg.interval_ms) * MS,
+                Event::ReconcileTick {
+                    reconciler: r as u16,
+                },
+            );
         }
 
         // D1 + D2 through PD1: the same buyers in every design (common random numbers).
@@ -1247,6 +1943,8 @@ impl Model for FlashSale {
         for sku in 0..sku_ids.len() {
             self.sku_gauges(ctx, sku);
         }
+        faults::schedule(ctx, &self.topo.faults); // D21: none without scenario faults (D1)
+        self.init_k8s(ctx);
         if let Some(&(t, _)) = self.arrivals.first() {
             ctx.schedule_at(SimTime(t), Event::NextArrival { cursor: 0 });
         }
@@ -1256,18 +1954,26 @@ impl Model for FlashSale {
         match event {
             Event::NextArrival { cursor } => self.next_arrival(ctx, cursor),
             Event::Send { attempt } => self.send(ctx, attempt),
-            Event::AppDone { attempt, r#gen } if r#gen == self.attempts[attempt as usize].r#gen => {
+            Event::AppDone { attempt, r#gen }
+                if r#gen == self.attempts[attempt as usize].r#gen
+                    && !self.attempts[attempt as usize].killed =>
+            {
                 if self.attempts[attempt as usize].txn == NONE {
                     self.stock_check_read(ctx, attempt) // D11: the pre-check's hold is over
                 } else {
-                    self.resume(ctx, attempt)
+                    self.k8s_app_done(ctx, attempt);
+                    self.resume(ctx, Caller::Attempt(attempt))
                 }
             }
-            Event::Backoff { attempt, r#gen } if r#gen == self.attempts[attempt as usize].r#gen => {
+            Event::Backoff { attempt, r#gen }
+                if r#gen == self.attempts[attempt as usize].r#gen
+                    && !self.attempts[attempt as usize].killed =>
+            {
                 self.connect(ctx, attempt)
             }
             Event::PoolTimeout { attempt, r#gen }
-                if r#gen == self.attempts[attempt as usize].r#gen =>
+                if r#gen == self.attempts[attempt as usize].r#gen
+                    && !self.attempts[attempt as usize].killed =>
             {
                 self.pool_timeout(ctx, attempt)
             }
@@ -1289,6 +1995,43 @@ impl Model for FlashSale {
             } => self.replica_apply(usize::from(store), usize::from(replica), row, value),
             Event::LockExpire { kv, token } => self.lock_expire(ctx, usize::from(kv), token),
             Event::KvDone { kv, cmd } => self.kv_done(ctx, usize::from(kv), cmd),
+            Event::KvReplicate { kv, replica, seq } => {
+                self.kv_replicate_apply(usize::from(kv), usize::from(replica), seq)
+            }
+            Event::FaultFire { ix } => self.fire_fault(ctx, usize::from(ix)),
+            Event::PayDone { payment, n } => self.pay_done(ctx, payment, n),
+            Event::PayRetry { payment, n } => self.pay_retry(ctx, payment, n),
+            Event::Webhook { payment, copy } => self.webhook(ctx, payment, copy),
+            Event::StatusCheck { payment, n } => self.status_check(ctx, payment, n),
+            Event::Settle { payment } => self.settle(ctx, payment),
+            Event::Capture { payment } => self.capture_call(ctx, payment),
+            Event::AutoVoid { payment } => self.auto_void(payment),
+            Event::Published { queue, msg } => self.queue_published(ctx, usize::from(queue), msg),
+            Event::Deliver { queue, msg, n } => {
+                self.queue_deliver_done(ctx, usize::from(queue), msg, n)
+            }
+            Event::JobStep { job, r#gen } => self.job_step(ctx, job, r#gen),
+            Event::LeaseExpire { queue, msg, n } => {
+                self.lease_expire(ctx, usize::from(queue), msg, n)
+            }
+            Event::WorkerRestart { worker, replica } => {
+                self.worker_restart(ctx, usize::from(worker), usize::from(replica))
+            }
+            Event::RebalanceDone { queue, r#gen } => {
+                self.rebalance_done(ctx, usize::from(queue), r#gen)
+            }
+            Event::Autoclaim { queue, worker } => {
+                self.streams_autoclaim(ctx, usize::from(queue), usize::from(worker))
+            }
+            Event::RelayTick { relay, r#gen } => self.relay_tick(ctx, usize::from(relay), r#gen),
+            Event::RelayRestart { relay, r#gen } => {
+                self.relay_restart(ctx, usize::from(relay), r#gen)
+            }
+            Event::ExpiryTick => self.expiry_tick(ctx),
+            Event::ReconcileTick { reconciler } => {
+                self.reconcile_tick(ctx, usize::from(reconciler))
+            }
+            Event::K8s(e) => self.handle_k8s(ctx, e),
             Event::AppDone { .. } | Event::Backoff { .. } | Event::PoolTimeout { .. } => {} // stale
             Event::ClientTimeout { attempt } => self.client_timeout(ctx, attempt),
             Event::ClientRetry { buyer } => self.client_retry(ctx, buyer),
@@ -1307,6 +2050,9 @@ impl Model for FlashSale {
             stock: (0..self.scenario.skus.len())
                 .map(|i| self.db.stock_view(i))
                 .collect(),
+            cache_values: (0..self.scenario.skus.len())
+                .map(|i| self.cache_value(i))
+                .collect(),
             box_ids: &self.topo.box_ids,
             latency: HistSummary {
                 count: h.len(),
@@ -1316,6 +2062,7 @@ impl Model for FlashSale {
                 max_ns: h.max(),
             },
             truth: &self.truth,
+            k8s: self.k8s_summary(),
         });
         serde_json::to_value(summary).expect("the summary serializes")
     }

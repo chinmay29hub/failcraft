@@ -156,6 +156,7 @@ impl StockTable {
         apply_write(r, value, read_version, commit_seq, read_ev, write_ev)
     }
 
+    #[cfg(test)]
     pub fn unit_status(&self, row: u32) -> UnitStatus {
         self.units[row as usize]
     }

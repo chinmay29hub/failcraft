@@ -55,6 +55,11 @@ impl Servers {
     pub fn queued(&self) -> usize {
         self.queue.len()
     }
+
+    pub fn clear(&mut self) {
+        self.busy = 0;
+        self.queue.clear();
+    }
 }
 
 /// A store's `max_connections` (the global limit across pools), or a pooler's
@@ -80,6 +85,10 @@ impl Gate {
 
     pub fn open(&self) -> u32 {
         self.open
+    }
+
+    pub fn close(&mut self, n: u32) {
+        self.open = self.open.saturating_sub(n);
     }
 }
 
@@ -151,6 +160,17 @@ impl Pool {
 
     pub fn waiting(&self) -> usize {
         self.waiters.len()
+    }
+
+    pub fn drain_waiters(&mut self) {
+        self.waiters.clear();
+    }
+
+    pub fn close_all(&mut self, gate: &mut Gate) {
+        gate.close(self.opened);
+        self.opened = 0;
+        self.idle.clear();
+        self.waiters.clear();
     }
 }
 

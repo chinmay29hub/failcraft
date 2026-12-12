@@ -9,7 +9,9 @@ use failcraft_schema::{AbortReason, PoolMode};
 
 use crate::entities::{EvKind, NONE};
 use crate::model::{Event, FlashSale, MS};
+use crate::payment::Caller;
 use crate::resources::{Gate, Pool, PoolGrant};
+use crate::worker::JobWait;
 
 pub(crate) struct Pooler {
     pub client_gate: Gate,
@@ -50,6 +52,17 @@ impl Pooler {
         }
         self.pinned[i] = server;
     }
+
+    pub(crate) fn unpin(&mut self, conn: u32) -> Option<u32> {
+        let i = conn as usize;
+        let server = self.pinned.get(i).copied().unwrap_or(NONE);
+        if server == NONE {
+            None
+        } else {
+            self.pinned[i] = NONE;
+            Some(server)
+        }
+    }
 }
 
 /// A pooler's connections: server connections open, client connections open, transactions
@@ -71,9 +84,9 @@ impl FlashSale {
         }
     }
 
-    /// The pooler (index into `topo.poolers`) of the checkout serving attempt `a`.
-    pub(crate) fn pooler_of(&self, a: u32) -> Option<usize> {
-        self.topo.checkouts[self.locate(a).0].pooler
+    /// The pooler (index into `topo.poolers`) of `owner`.
+    pub(crate) fn pooler_of_owner(&self, owner: Caller) -> Option<usize> {
+        self.owner_pooler(owner)
     }
 
     /// `server_connections` and `client_connections` of pooler `p`.
@@ -90,11 +103,11 @@ impl FlashSale {
     /// `PoolTimeout` path) and resumes on a release. The store's gate refusing a new server
     /// connection ends the txn with `too_many_clients`.
     pub(crate) fn server_acquire(&mut self, ctx: &mut Ctx<Event>, t: u32) -> bool {
-        let a = self.db.txns.get(t).attempt;
+        let owner = self.db.txns.get(t).owner;
         let p = self
-            .pooler_of(a)
-            .expect("only pooled checkouts take server connections");
-        let conn = self.attempts[a as usize].conn;
+            .pooler_of_owner(owner)
+            .expect("only pooled callers take server connections");
+        let conn = self.owner_conn(owner);
         let pinned = self.poolers[p].pinned_to(conn);
         if pinned != NONE {
             self.server_granted(ctx, t, pinned, 0, false);
@@ -110,23 +123,35 @@ impl FlashSale {
                 true
             }
             PoolGrant::Queued => {
-                let c = self.locate(a).0;
-                let timeout = u64::from(self.topo.checkouts[c].cfg.db_timeout_ms) * MS;
-                let at = &mut self.attempts[a as usize];
-                at.queued_ns = ctx.now().as_ns();
-                // a new wait: a PoolTimeout armed for the client-pool wait goes stale
-                at.r#gen += 1;
-                let r#gen = at.r#gen;
-                ctx.schedule_in(timeout, Event::PoolTimeout { attempt: a, r#gen });
+                let timeout = u64::from(self.owner_db_timeout_ms(owner)) * MS;
+                let now = ctx.now().as_ns();
+                match owner {
+                    Caller::Attempt(a) => {
+                        let at = &mut self.attempts[a as usize];
+                        at.queued_ns = now;
+                        // a new wait: a PoolTimeout armed for the client-pool wait goes stale
+                        at.r#gen += 1;
+                        let r#gen = at.r#gen;
+                        ctx.schedule_in(timeout, Event::PoolTimeout { attempt: a, r#gen });
+                    }
+                    Caller::Job(j) => {
+                        let job = self.jobs.get_mut(j);
+                        job.queued_ns = now;
+                        job.wait = JobWait::ServerTimeout;
+                        let r#gen = job.r#gen;
+                        ctx.schedule_in(timeout, Event::JobStep { job: j, r#gen });
+                    }
+                    Caller::System(_) => {}
+                }
                 false
             }
             PoolGrant::TooManyClients => {
                 let (now, store) = (ctx.now().as_ns(), self.topo.stores[s].box_ix as u16);
-                let buyer = self.attempts[a as usize].buyer;
+                let (buyer, attempt) = self.owner_buyer_attempt(owner);
                 let kind = EvKind::Abort(AbortReason::TooManyClients);
-                self.truth.emit(now, store, buyer, a, kind);
+                self.truth.emit(now, store, buyer, attempt, kind);
                 let end = self.end_of(t, AbortReason::TooManyClients);
-                self.free(ctx, t, a, end);
+                self.free(ctx, t, owner, end);
                 false
             }
         }
@@ -142,10 +167,10 @@ impl FlashSale {
         waited: u64,
         fresh: bool,
     ) {
-        let a = self.db.txns.get(t).attempt;
+        let owner = self.db.txns.get(t).owner;
         let p = self
-            .pooler_of(a)
-            .expect("only pooled checkouts take server connections");
+            .pooler_of_owner(owner)
+            .expect("only pooled callers take server connections");
         self.db.txns.get_mut(t).server = server;
         ctx.metrics
             .observe_ns(self.hd().poolers[p].pool_wait, waited);
@@ -153,13 +178,14 @@ impl FlashSale {
             return;
         }
         let pin_prob = self.topo.poolers[p].cfg.pin_prob;
+        let conn = self.owner_conn(owner);
         let pl = &mut self.poolers[p];
         let pin = match pl.mode {
             PoolMode::Session => true,
             PoolMode::Transaction => pin_prob > 0.0 && unit_f64(&mut pl.pin) < pin_prob,
         };
         if pin {
-            pl.pin_to(self.attempts[a as usize].conn, server);
+            pl.pin_to(conn, server);
         }
     }
 
@@ -167,34 +193,66 @@ impl FlashSale {
     /// waiting txn, which then runs, unless it is pinned to `t`'s client connection.
     pub(crate) fn server_release(&mut self, ctx: &mut Ctx<Event>, t: u32) {
         let txn = self.db.txns.get(t);
-        let (server, a) = (txn.server, txn.attempt);
+        let (server, owner) = (txn.server, txn.owner);
         if server == NONE {
             return;
         }
         let p = self
-            .pooler_of(a)
-            .expect("only pooled checkouts hold server connections");
-        if self.poolers[p].pinned_to(self.attempts[a as usize].conn) == server {
+            .pooler_of_owner(owner)
+            .expect("only pooled callers hold server connections");
+        if self.poolers[p].pinned_to(self.owner_conn(owner)) == server {
             return;
         }
         self.db.txns.get_mut(t).server = NONE;
         let next = self.poolers[p].servers.release(server);
         if let Some(next) = next {
-            let na = self.db.txns.get(next).attempt;
-            let waited = ctx.now().as_ns() - self.attempts[na as usize].queued_ns;
+            let queued_ns = match self.db.txns.get(next).owner {
+                Caller::Attempt(na) => self.attempts[na as usize].queued_ns,
+                Caller::Job(nj) => self.jobs.get(nj).queued_ns,
+                Caller::System(_) => 0,
+            };
+            let waited = ctx.now().as_ns() - queued_ns;
             self.server_granted(ctx, next, server, waited, true);
             self.start_txn(ctx, next);
         }
     }
 
-    /// The pool wait of attempt `a` ran out while its txn waited for a server connection: the
+    /// The pool wait of `owner` ran out while its txn waited for a server connection: the
     /// txn ends with `Timeout` (the client connection goes back on the `Done` effect).
-    pub(crate) fn server_timeout(&mut self, ctx: &mut Ctx<Event>, a: u32) {
-        let t = self.attempts[a as usize].txn;
-        let Some(p) = self.pooler_of(a) else { return };
+    pub(crate) fn server_timeout_caller(&mut self, ctx: &mut Ctx<Event>, owner: Caller) {
+        let t = match owner {
+            Caller::Attempt(a) => self.attempts[a as usize].txn,
+            Caller::Job(j) => self.jobs.get(j).txn,
+            Caller::System(_) => NONE,
+        };
+        let Some(p) = self.pooler_of_owner(owner) else {
+            return;
+        };
         if t != NONE && self.poolers[p].servers.remove(t) {
             let end = self.end_of(t, AbortReason::Timeout);
-            self.free(ctx, t, a, end);
+            self.free(ctx, t, owner, end);
         }
+    }
+
+    pub(crate) fn server_timeout(&mut self, ctx: &mut Ctx<Event>, a: u32) {
+        self.server_timeout_caller(ctx, Caller::Attempt(a));
+    }
+
+    /// Releases a server connection pinned to a dead pod's idle client connection.
+    pub(crate) fn release_pinned(&mut self, ctx: &mut Ctx<Event>, p: usize, conn: u32) {
+        let Some(server) = self.poolers[p].unpin(conn) else {
+            return;
+        };
+        if let Some(next) = self.poolers[p].servers.release(server) {
+            let queued_ns = match self.db.txns.get(next).owner {
+                Caller::Attempt(na) => self.attempts[na as usize].queued_ns,
+                Caller::Job(nj) => self.jobs.get(nj).queued_ns,
+                Caller::System(_) => 0,
+            };
+            let waited = ctx.now().as_ns() - queued_ns;
+            self.server_granted(ctx, next, server, waited, true);
+            self.start_txn(ctx, next);
+        }
+        self.pooler_gauges(ctx, p);
     }
 }

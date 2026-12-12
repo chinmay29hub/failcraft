@@ -12,6 +12,8 @@ use failcraft_schema::{
 };
 
 use crate::capabilities::capability;
+use crate::k8s;
+pub use crate::k8s::topo::{DepTopo, GwTopo, K8sTopo};
 use crate::values::{MAX_JS_INT, check_box, dist, positive, prob, retry};
 
 const MAX_BUYERS: u32 = 5_000_000;
@@ -24,47 +26,8 @@ const MAX_LINKS: usize = 1024;
 const MAX_REPLICAS_TOTAL: u64 = 100_000;
 const MAX_SKUS: usize = 64;
 // ponytail: every attempt keeps its slab slot for the whole run; recycled attempts are P2 perf work.
-const MAX_ATTEMPTS_TOTAL: u64 = 20_000_000;
+pub(crate) const MAX_ATTEMPTS_TOTAL: u64 = 20_000_000;
 const MAX_ROW_PER_UNIT_STOCK: u64 = 1_000_000;
-
-/// Kinds whose models have landed. `parse_and_validate` rejects the others after `validate`
-/// succeeds (ruling P2b-4); each P2b task adds its kinds and Task 22 deletes the gate.
-const MODELLED: &[&str] = &[
-    "buyers",
-    "load_balancer",
-    "checkout",
-    "postgres",
-    "payment",
-    "mysql",
-    "distributed_sql",
-    "nosql",
-    "connection_pooler",
-    "cache_kv",
-];
-/// Strategies whose models have landed, per modelled store kind; a store kind missing here
-/// has none. Tasks 6/7/8/13 widen it alongside `MODELLED`. A `cache_kv` stock store is gated
-/// separately in `parse_and_validate` until Task 14.
-const MODELLED_STRATEGIES: &[(&str, &[&str])] = &[
-    ("postgres", MODELLED_SQL),
-    ("mysql", MODELLED_SQL),
-    ("distributed_sql", MODELLED_SQL),
-    (
-        "nosql",
-        &["naive_rmw", "optimistic", "conditional_update", "bucketed"],
-    ),
-    ("cache_kv", &["lua_reservation", "kv_decr"]),
-];
-const MODELLED_SQL: &[&str] = &[
-    "naive_rmw",
-    "select_for_update",
-    "optimistic",
-    "conditional_update",
-    "row_per_unit",
-    "bucketed",
-    "group_commit",
-    "redis_lock",
-    "advisory_lock",
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -83,6 +46,13 @@ pub(crate) enum Kind {
     OutboxRelay,
     Reconciler,
     ReservationExpiry,
+    Cluster,
+    Deployment,
+    Autoscaler,
+    HealthProbes,
+    Gateway,
+    ServiceMesh,
+    Chaos,
 }
 
 impl Kind {
@@ -103,6 +73,13 @@ impl Kind {
             Kind::OutboxRelay => "outbox_relay",
             Kind::Reconciler => "reconciler",
             Kind::ReservationExpiry => "reservation_expiry",
+            Kind::Cluster => "cluster",
+            Kind::Deployment => "deployment",
+            Kind::Autoscaler => "autoscaler",
+            Kind::HealthProbes => "health_probes",
+            Kind::Gateway => "gateway",
+            Kind::ServiceMesh => "service_mesh",
+            Kind::Chaos => "chaos",
         }
     }
     fn of(c: &BoxConfig) -> Kind {
@@ -122,6 +99,13 @@ impl Kind {
             BoxConfig::OutboxRelay(_) => Kind::OutboxRelay,
             BoxConfig::Reconciler(_) => Kind::Reconciler,
             BoxConfig::ReservationExpiry(_) => Kind::ReservationExpiry,
+            BoxConfig::Cluster(_) => Kind::Cluster,
+            BoxConfig::Deployment(_) => Kind::Deployment,
+            BoxConfig::Autoscaler(_) => Kind::Autoscaler,
+            BoxConfig::HealthProbes(_) => Kind::HealthProbes,
+            BoxConfig::Gateway(_) => Kind::Gateway,
+            BoxConfig::ServiceMesh(_) => Kind::ServiceMesh,
+            BoxConfig::Chaos(_) => Kind::Chaos,
         }
     }
 }
@@ -137,6 +121,10 @@ fn role_name(r: Role) -> &'static str {
         Role::LockBackend => "lock_backend",
         Role::OutboxSource => "outbox_source",
         Role::Upstream => "upstream",
+        Role::Manages => "manages",
+        Role::Scales => "scales",
+        Role::Probes => "probes",
+        Role::Sidecar => "sidecar",
     }
 }
 
@@ -185,13 +173,22 @@ const ROLE_TABLE: &[(Kind, Role, &[Kind])] = &[
     (
         Kind::Buyers,
         Role::Http,
-        &[Kind::LoadBalancer, Kind::Checkout],
+        &[Kind::LoadBalancer, Kind::Checkout, Kind::Gateway],
     ),
     (
         Kind::LoadBalancer,
         Role::Http,
+        &[Kind::LoadBalancer, Kind::Checkout, Kind::Gateway],
+    ),
+    (
+        Kind::Gateway,
+        Role::Http,
         &[Kind::LoadBalancer, Kind::Checkout],
     ),
+    (Kind::Deployment, Role::Manages, &[Kind::Checkout]),
+    (Kind::Autoscaler, Role::Scales, &[Kind::Deployment]),
+    (Kind::HealthProbes, Role::Probes, &[Kind::Deployment]),
+    (Kind::ServiceMesh, Role::Sidecar, &[Kind::Deployment]),
     (Kind::Checkout, Role::StockStore, STOCK),
     (Kind::Checkout, Role::PaymentProvider, &[Kind::Payment]),
     (Kind::Checkout, Role::OrderStore, DB),
@@ -321,6 +318,10 @@ pub enum Target {
         checkout: usize,
         replica: u32,
     },
+    /// K6: managed checkout routed through its endpoint list.
+    Pods { checkout: usize },
+    /// K1: index into `Topology::k8s.gateways`.
+    Gateway(usize),
 }
 
 // Unless noted, `usize` store fields index `Topology::stores`, `pooler` indexes
@@ -432,36 +433,12 @@ pub struct Topology {
     pub reconcilers: Vec<ReconcilerTopo>,
     pub expiry: Option<ExpiryTopo>,
     pub faults: Vec<FaultTopo>,
-    /// Where buyers send requests. A checkout front is `Replica { replica: 0 }`; the model
-    /// round-robins across all of that checkout's replicas.
+    pub k8s: K8sTopo,
+    /// Where buyers send requests. A checkout front is `Replica { replica: 0 }` (or `Pods` for
+    /// a managed checkout); the model round-robins across its replicas/endpoints.
     pub front: Target,
     /// Indexed by box index.
     pub box_ids: Vec<Ident>,
-}
-
-/// The `MODELLED` gate: the first box (design order) whose kind, or store strategy, has no
-/// model yet.
-pub(crate) fn check_modelled(p: &FlashSaleParams) -> Result<(), String> {
-    for b in &p.design.boxes {
-        let kind = Kind::of(&b.config).name();
-        if !MODELLED.contains(&kind) {
-            return Err(format!("{}: {kind} is not modelled yet", b.id.as_str()));
-        }
-        if let Some(store) = StoreCfg::of(&b.config) {
-            let tag = strategy_tag(store.strategy());
-            let allowed = MODELLED_STRATEGIES
-                .iter()
-                .find(|(k, _)| *k == kind)
-                .map_or(&[][..], |(_, s)| *s);
-            if !allowed.contains(&tag) {
-                return Err(format!(
-                    "{}: strategy {tag} is not modelled yet",
-                    b.id.as_str()
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 fn check_scenario(p: &FlashSaleParams, engine: EngineKind) -> Result<(), String> {
@@ -554,7 +531,8 @@ fn lb_depths(kinds: &[Kind], http: &[Vec<usize>]) -> Result<Vec<u32>, usize> {
                 }
             } else {
                 let below = http[v].iter().map(|&w| depth[w]).max().unwrap_or(0);
-                depth[v] = below + u32::from(kinds[v] == Kind::LoadBalancer);
+                depth[v] =
+                    below + u32::from(matches!(kinds[v], Kind::LoadBalancer | Kind::Gateway));
                 state[v] = 2;
                 stack.pop();
             }
@@ -666,7 +644,7 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
     let [front_box] = http[buyers][..] else {
         return Err(format!("{}: needs exactly one http link", id(buyers)));
     };
-    for i in of_kind(Kind::LoadBalancer) {
+    for i in of_kind(Kind::LoadBalancer).chain(of_kind(Kind::Gateway)) {
         if http[i].is_empty() {
             return Err(format!("{}: needs at least one http target", id(i)));
         }
@@ -920,6 +898,10 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
         return Err("design: at most one reservation_expiry box".into());
     }
 
+    // K8s graph and value rules (K1, K12, K19).
+    let has_checkout_db = |co: usize| checkout_db(co).is_some();
+    k8s::topo::check(boxes, kinds, &links, &out, &http, &has_checkout_db)?;
+
     // 11. Capabilities, on every store box.
     for (i, b) in boxes.iter().enumerate() {
         let Some(cfg) = StoreCfg::of(&b.config) else {
@@ -968,8 +950,28 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
     }
     let replicas: u64 = boxes
         .iter()
-        .filter_map(|b| match &b.config {
-            BoxConfig::Checkout(c) => Some(u64::from(c.replicas)),
+        .enumerate()
+        .filter_map(|(i, b)| match &b.config {
+            BoxConfig::Checkout(c) => {
+                let dep = links
+                    .iter()
+                    .find(|&&(_, t, r)| t == i && r == Role::Manages)
+                    .map(|&(f, _, _)| f);
+                if let Some(d) = dep
+                    && let BoxConfig::Deployment(dep_cfg) = &boxes[d].config
+                {
+                    let hpa = links
+                        .iter()
+                        .find(|&&(_, t, r)| t == d && r == Role::Scales)
+                        .and_then(|&(f, _, _)| match &boxes[f].config {
+                            BoxConfig::Autoscaler(a) => Some(a),
+                            _ => None,
+                        });
+                    Some(u64::from(k8s::topo::max_pods(dep_cfg, c.replicas, hpa)))
+                } else {
+                    Some(u64::from(c.replicas))
+                }
+            }
             _ => None,
         })
         .sum();
@@ -1031,14 +1033,21 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
             *c - 1
         })
         .collect();
+    let managed = |co_box: usize| {
+        links
+            .iter()
+            .any(|&(_, t, r)| t == co_box && r == Role::Manages)
+    };
     let target = |i: usize| -> Vec<Target> {
         match &boxes[i].config {
+            BoxConfig::Checkout(_) if managed(i) => vec![Target::Pods { checkout: slot[i] }],
             BoxConfig::Checkout(c) => (0..c.replicas)
                 .map(|replica| Target::Replica {
                     checkout: slot[i],
                     replica,
                 })
                 .collect(),
+            BoxConfig::Gateway(_) => vec![Target::Gateway(slot[i])],
             _ => vec![Target::Lb(slot[i])],
         }
     };
@@ -1072,6 +1081,7 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
         reconcilers: vec![],
         expiry: None,
         faults: vec![],
+        k8s: k8s::topo::build_topo(boxes, kinds, &links, &slot, &http, &target),
         front: target(front_box)[0],
         box_ids: boxes.iter().map(|b| b.id.clone()).collect(),
     };

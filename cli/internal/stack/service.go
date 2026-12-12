@@ -12,7 +12,8 @@ import (
 type Service struct {
 	Name, Box, Kind string // Box "" for infrastructure; Kind = box kind or "toxiproxy" | "otel-lgtm"
 	Image           string
-	DevImage        bool // → pull_policy "never"
+	Platform        string // optional Compose platform, e.g. "linux/amd64"
+	DevImage        bool   // → pull_policy "never"
 	Command         []string
 	Env             map[string]string
 	Ports           []int // container ports, each published as "127.0.0.1::<port>"

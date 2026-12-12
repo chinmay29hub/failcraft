@@ -13,6 +13,7 @@ type Image struct {
 	Ref       string           `json:"ref"`
 	DevRef    string           `json:"dev_ref,omitempty"`
 	License   string           `json:"license"`
+	OptIn     string           `json:"opt_in,omitempty"`
 	Sizes     map[string]int64 `json:"sizes,omitempty"`
 	BuildOnly bool             `json:"build_only,omitempty"`
 }
@@ -48,4 +49,10 @@ func (t Table) Resolve(name string) (ref string, dev bool, err error) {
 func (t Table) DownloadBytes(name, platform string) (int64, bool) {
 	n, ok := t[name].Sizes[platform]
 	return n, ok && n > 0
+}
+
+// HasPlatform reports whether the named image has a build for platform such as "linux/arm64".
+func (t Table) HasPlatform(name, platform string) bool {
+	_, ok := t.DownloadBytes(name, platform)
+	return ok
 }

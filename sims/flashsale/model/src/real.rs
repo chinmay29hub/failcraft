@@ -200,6 +200,7 @@ pub fn real_summary(input: &RealRunInput, engine_version: &str) -> Result<RunSum
             created: created[&o.id],
             captures: caps.map_or(0, |c| c.len() as u32),
             first_capture: caps.and_then(|c| c.first().copied()),
+            refunds: 0,
         });
     }
     let mut ranks = vec![0; params.scenario.buyers.count as usize];
@@ -316,6 +317,7 @@ pub fn real_summary(input: &RealRunInput, engine_version: &str) -> Result<RunSum
             p99_ns: latency.value_at_quantile(0.99),
             max_ns: latency.max(),
         },
+        k8s: None,
     };
 
     let mut h = TraceHasher::new();

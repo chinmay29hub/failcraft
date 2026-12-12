@@ -84,3 +84,37 @@ func TestComposeRefusesReplicas(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestPlatformRendered(t *testing.T) {
+	b, err := RenderCompose("p", []Service{
+		{Name: "emu", Image: "x", Platform: "linux/amd64"},
+		{Name: "nat", Image: "y"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Services map[string]struct {
+			Platform string `json:"platform"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Services["emu"].Platform != "linux/amd64" {
+		t.Errorf("emu platform = %q, want linux/amd64", doc.Services["emu"].Platform)
+	}
+	if strings.Contains(string(b), `"nat": {`+"\n      "+`"image": "y",`+"\n      "+`"platform"`) {
+		t.Errorf("unexpected platform on nat:\n%s", b)
+	}
+	// Verify empty Platform omits the field entirely from the native service JSON.
+	var rawDoc struct {
+		Services map[string]map[string]any `json:"services"`
+	}
+	if err := json.Unmarshal(b, &rawDoc); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := rawDoc.Services["nat"]["platform"]; exists {
+		t.Errorf("platform key present when empty: %+v", rawDoc.Services["nat"])
+	}
+}

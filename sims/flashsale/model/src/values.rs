@@ -8,7 +8,7 @@ use failcraft_schema::{
 
 /// u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
 pub(crate) const MAX_JS_INT: u64 = (1 << 53) - 1;
-const MAX_POOL_TOTAL: u64 = 100_000;
+pub(crate) const MAX_POOL_TOTAL: u64 = 100_000;
 const MAX_BUCKETS: u32 = 1024;
 const MAX_BATCH: u32 = 4096;
 const MAX_PARTITIONS: u32 = 1024;
@@ -334,5 +334,12 @@ pub(crate) fn check_box(id: &str, config: &BoxConfig) -> Result<(), String> {
             positive(id, "interval_ms", c.interval_ms)?;
             positive(id, "batch", c.batch)
         }
+        BoxConfig::Cluster(_)
+        | BoxConfig::Deployment(_)
+        | BoxConfig::Autoscaler(_)
+        | BoxConfig::HealthProbes(_)
+        | BoxConfig::Gateway(_)
+        | BoxConfig::ServiceMesh(_)
+        | BoxConfig::Chaos(_) => Ok(()),
     }
 }

@@ -46,14 +46,16 @@ type Report struct {
 
 // Facts is everything Gather learned; Evaluate is pure over it.
 type Facts struct {
-	Info       docker.Info
-	DockerErr  error
-	Compose    string
-	ComposeErr error
-	Present    map[string]bool // image ref → in the local store
-	MemInUse   int64           // bytes used by containers outside this project
-	UIPortErr  error
-	NoCompose  bool // the Kubernetes target does not use Compose: skip its check
+	Info         docker.Info
+	DockerErr    error
+	Compose      string
+	ComposeErr   error
+	Present      map[string]bool // image ref → in the local store
+	MemInUse     int64           // bytes used by containers outside this project
+	UIPortErr    error
+	NoCompose    bool     // the Kubernetes target does not use Compose: skip its check
+	OptIn        []string // image names the user opted into via --opt-in
+	EmulateAMD64 bool     // run amd64-only images under x86 emulation
 }
 
 // Gather asks Docker. uiPort 0 means the UI port is not checked.
@@ -153,6 +155,21 @@ func Evaluate(f Facts, svcs []stack.Service, imgs images.Table) Report {
 		add(OK, "cpu", fmt.Sprintf("the design caps %.1f CPUs, Docker has %d", r.CPUs, f.Info.NCPU), "")
 	}
 
+	var dsqlBoxes []string
+	seenBox := map[string]bool{}
+	for _, s := range svcs {
+		if s.Kind == "distributed_sql" && s.Box != "" && !seenBox[s.Box] {
+			seenBox[s.Box] = true
+			dsqlBoxes = append(dsqlBoxes, s.Box)
+		}
+	}
+	if len(dsqlBoxes) >= 2 && f.Info.MemTotal <= 16<<30 {
+		slices.Sort(dsqlBoxes)
+		add(Refuse, "distributed sql",
+			fmt.Sprintf("16 GB machines run one distributed SQL database at a time (found: %s)", strings.Join(dsqlBoxes, ", ")),
+			"remove one distributed SQL box or raise Docker's memory limit above 16 GiB")
+	}
+
 	platform := docker.Platform(f.Info)
 	seen := map[string]bool{}
 	for _, s := range svcs {
@@ -160,30 +177,69 @@ func Evaluate(f Facts, svcs []stack.Service, imgs images.Table) Report {
 			continue
 		}
 		seen[s.Image] = true
+		name, im, known := imageByRef(imgs, s.Image)
+		if !s.DevImage && known && im.OptIn != "" && !slices.Contains(f.OptIn, name) {
+			add(Refuse, "opt-in "+name, fmt.Sprintf("%s: %s", name, im.OptIn), "re-run with --opt-in "+name)
+		}
 		switch {
-		case f.Present[s.Image]:
 		case s.DevImage:
-			add(Refuse, "image "+s.Image, "not built", "build it: make services-image")
-		default:
-			if n, ok := imageSize(imgs, s.Image, platform); ok {
-				r.DownloadBytes += n
-			} else {
-				add(Refuse, "image "+s.Image, fmt.Sprintf("image %s has no %s build", s.Image, platform), "")
+			if !f.Present[s.Image] {
+				add(Refuse, "image "+s.Image, "not built", "build it: make services-image")
 			}
+		case known && !imgs.HasPlatform(name, platform):
+			if f.EmulateAMD64 && imgs.HasPlatform(name, "linux/amd64") {
+				add(Warn, "image "+s.Image, fmt.Sprintf("%s runs under x86 emulation: slow, and timings will not match native", name), "")
+				if !f.Present[s.Image] {
+					if n, ok := imgs.DownloadBytes(name, "linux/amd64"); ok {
+						r.DownloadBytes += n
+					}
+				}
+			} else if !f.Present[s.Image] {
+				hint := ""
+				if !f.EmulateAMD64 && imgs.HasPlatform(name, "linux/amd64") {
+					hint = "re-run with --emulate-amd64 (slow x86 emulation)"
+				}
+				add(Refuse, "image "+s.Image, fmt.Sprintf("image %s has no %s build", s.Image, platform), hint)
+			}
+		case f.Present[s.Image]:
+		case known:
+			if n, ok := imgs.DownloadBytes(name, platform); ok {
+				r.DownloadBytes += n
+			}
+		default:
+			add(Refuse, "image "+s.Image, fmt.Sprintf("image %s has no %s build", s.Image, platform), "")
 		}
 	}
 	add(OK, "images", fmt.Sprintf("%d MiB to download", r.DownloadBytes>>20), "")
 	return r
 }
 
-// imageSize finds the pinned entry for a ref and its compressed size on a platform.
-func imageSize(imgs images.Table, ref, platform string) (int64, bool) {
+// imageByRef finds the pinned entry for a ref.
+func imageByRef(imgs images.Table, ref string) (string, images.Image, bool) {
 	for name, im := range imgs {
 		if im.Ref == ref {
-			return imgs.DownloadBytes(name, platform)
+			return name, im, true
 		}
 	}
-	return 0, false
+	return "", images.Image{}, false
+}
+
+// ApplyEmulation sets Platform = "linux/amd64" on services whose pinned image lacks
+// hostPlatform and provides a linux/amd64 build.
+func ApplyEmulation(svcs []stack.Service, imgs images.Table, hostPlatform string) {
+	if hostPlatform == "linux/amd64" {
+		return
+	}
+	for i := range svcs {
+		if svcs[i].DevImage || svcs[i].Image == "" {
+			continue
+		}
+		if name, _, ok := imageByRef(imgs, svcs[i].Image); ok {
+			if !imgs.HasPlatform(name, hostPlatform) && imgs.HasPlatform(name, "linux/amd64") {
+				svcs[i].Platform = "linux/amd64"
+			}
+		}
+	}
 }
 
 // versionAtLeast compares dotted numeric versions ("v" prefix and "-suffix" ignored); unreadable means false.

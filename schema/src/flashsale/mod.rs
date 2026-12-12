@@ -1,6 +1,7 @@
 //! FlashSale simulation schema: design (boxes + links), scenario, and output types.
 
 mod design;
+mod k8s;
 mod output;
 mod real;
 mod scenario;
@@ -19,9 +20,15 @@ pub use design::{
     ReconcilerConfig, Replication, ReservationExpiryConfig, RetryPolicy, Role, StatusCheck,
     StockCheck, StockStrategy, Webhooks, WorkerConfig, no_retry,
 };
+pub use k8s::{
+    AutoscalerConfig, ChaosConfig, ChaosFault, ChaosTarget, ClusterConfig, CpuSource,
+    DeploymentConfig, GatewayConfig, HealthProbesConfig, HopRetry, NodeAutoscaler, OutlierEjection,
+    PodStartup, Probe, ProbeCheck, Rollout, ScaleMetric, ServiceMeshConfig, Sidecar, Termination,
+};
 pub use output::{
-    AbortReason, Check, CheckId, CheckStatus, DomainEvent, DomainEventKind, FlashSaleSummary,
-    PaymentEvent, RejectReason, SkuOutcome, Uncertainty,
+    AbortReason, Check, CheckId, CheckStatus, DeploymentOutcome, DomainEvent, DomainEventKind,
+    FlashSaleSummary, K8sSummary, PaymentEvent, PodEvent, PodEventKind, RejectReason, ScaleEvent,
+    SkuOutcome, Uncertainty,
 };
 pub use real::{
     BuyerPlan, BuyerSchedule, DbSnapshot, LedgerEntry, OrderRow, OrderStatus, Outcome,
@@ -466,6 +473,161 @@ mod tests {
                 .unwrap()
                 .get("cache_value")
                 .is_none()
+        );
+    }
+
+    const K8S_SHAPE: &str = r#"{"design":{"boxes":[
+  {"id":"buyers","kind":"buyers"},
+  {"id":"lb","kind":"load_balancer","algorithm":"round_robin"},
+  {"id":"checkout","kind":"checkout","replicas":2,"threads_per_replica":8,"pool_size":10,
+   "app_time":{"kind":"constant","ns":2000000},"idempotency":true,"per_user_limit_check":"unique_constraint",
+   "db_timeout_ms":5000,"retry":{"max_attempts":3,"backoff":{"kind":"exponential","base_ms":50,"cap_ms":500}}},
+  {"id":"pg","kind":"postgres","isolation":"read_committed","max_connections":100,"cpu_cores":4,
+   "stmt_time":{"kind":"constant","ns":300000},"commit_time":{"kind":"constant","ns":1000000},
+   "strategy":{"kind":"optimistic","max_retries":5}},
+  {"id":"pay","kind":"payment","latency":{"kind":"constant","ns":1000000},"fail_prob":0.02,"timeout_ms":2000},
+  {"id":"k8s","kind":"cluster","nodes":2,"node_cpu_millis":2000,"node_memory_mib":4096,
+   "node_autoscaler":{"kind":"karpenter","max_nodes":8,"provision_time":{"kind":"constant","ns":45000000000}}},
+  {"id":"dep","kind":"deployment","cpu_request_millis":500,"cpu_limit_millis":1000,"memory_request_mib":256,
+   "startup":{"scheduling":{"kind":"constant","ns":100000000},"image_pull":{"kind":"constant","ns":2000000000},"app_init":{"kind":"constant","ns":500000000}},
+   "termination":{"pre_stop_ms":5000,"grace_ms":30000,"endpoint_lag_ms":2000},
+   "rollout":{"kind":"rolling_update","at_ms":10000,"max_surge_pct":25,"max_unavailable_pct":25,"set_replicas":null}},
+  {"id":"hpa","kind":"autoscaler","min_replicas":2,"max_replicas":10,
+   "metric":{"kind":"cpu","target_pct":60,"source":"resource"},"scale_down_window_ms":300000},
+  {"id":"probes","kind":"health_probes",
+   "liveness":{"enabled":true,"check":"process","initial_delay_ms":1000,"period_ms":10000,"timeout_ms":1000,"failure_threshold":3},
+   "readiness":{"enabled":true,"check":"database","initial_delay_ms":0,"period_ms":10000,"timeout_ms":1000,"failure_threshold":3},
+   "startup":{"enabled":false,"check":"process","initial_delay_ms":0,"period_ms":10000,"timeout_ms":1000,"failure_threshold":3}},
+  {"id":"gw","kind":"gateway","timeout_ms":5000,"retry":{"retries":2,"per_try_timeout_ms":1000,"backoff":{"kind":"fixed","ms":50}}},
+  {"id":"mesh","kind":"service_mesh","retry":{"retries":1,"per_try_timeout_ms":500,"backoff":{"kind":"none"}},"retry_budget_pct":20,
+   "outlier":{"enabled":true,"consecutive_5xx":5,"base_ejection_ms":30000,"max_ejection_pct":10},
+   "sidecar":{"max_concurrency":64,"max_pending":64,"cpu_request_millis":100,"cpu_limit_millis":200,"cpu_per_request":{"kind":"constant","ns":500000}}},
+  {"id":"chaos","kind":"chaos","target":"checkout","at_ms":5000,"fault":{"kind":"partition","duration_ms":1000}}],
+ "links":[{"from":"buyers","to":"gw","role":"http"},{"from":"gw","to":"lb","role":"http"},
+  {"from":"lb","to":"checkout","role":"http"},{"from":"checkout","to":"pg","role":"stock_store"},
+  {"from":"checkout","to":"pay","role":"payment_provider"},
+  {"from":"dep","to":"checkout","role":"manages"},{"from":"hpa","to":"dep","role":"scales"},
+  {"from":"probes","to":"dep","role":"probes"},{"from":"mesh","to":"dep","role":"sidecar"}]},
+ "scenario":{"skus":[{"id":"sku-0","stock":500,"per_user_limit":1}],
+  "buyers":{"count":2000,"arrival":{"kind":"spike","window_ms":2000},"double_click_prob":0.05,
+   "double_click_delay":{"kind":"uniform","min_ns":50000000,"max_ns":300000000},
+   "think_time":{"kind":"constant","ns":0},
+   "retry":{"max_attempts":3,"backoff":{"kind":"full_jitter","base_ms":200,"cap_ms":2000}},"timeout_ms":10000},
+  "payment_window_ms":900000}}"#;
+
+    #[test]
+    fn k8s_params_round_trip_exactly() {
+        let p: FlashSaleParams = serde_json::from_str(K8S_SHAPE).unwrap();
+        let v: serde_json::Value = serde_json::from_str(K8S_SHAPE).unwrap();
+        assert_eq!(serde_json::to_value(&p).unwrap(), v);
+        assert!(p.design.boxes.iter().any(|b| matches!(
+            b.config,
+            BoxConfig::Chaos(ChaosConfig {
+                fault: ChaosFault::Partition { duration_ms: 1000 },
+                ..
+            })
+        )));
+    }
+
+    #[test]
+    fn k8s_unknown_fields_rejected_everywhere() {
+        let base: serde_json::Value = serde_json::from_str(K8S_SHAPE).unwrap();
+        for ptr in [
+            "/design/boxes/5",
+            "/design/boxes/5/node_autoscaler",
+            "/design/boxes/6",
+            "/design/boxes/6/startup",
+            "/design/boxes/6/termination",
+            "/design/boxes/6/rollout",
+            "/design/boxes/7",
+            "/design/boxes/7/metric",
+            "/design/boxes/8",
+            "/design/boxes/8/liveness",
+            "/design/boxes/9",
+            "/design/boxes/9/retry",
+            "/design/boxes/10",
+            "/design/boxes/10/retry",
+            "/design/boxes/10/outlier",
+            "/design/boxes/10/sidecar",
+            "/design/boxes/11",
+            "/design/boxes/11/fault",
+        ] {
+            let mut v = base.clone();
+            v.pointer_mut(ptr)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert("bogus".into(), 1.into());
+            let e = serde_json::from_value::<FlashSaleParams>(v)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("bogus"), "{ptr}: {e}");
+        }
+        // Variant swaps
+        let mut sw = base.clone();
+        sw.pointer_mut("/design/boxes/5/node_autoscaler").unwrap()
+            .clone_from(&serde_json::json!({"kind":"cluster_autoscaler","max_nodes":4,"provision_time":{"kind":"constant","ns":1000},"bogus":1}));
+        assert!(
+            serde_json::from_value::<FlashSaleParams>(sw)
+                .unwrap_err()
+                .to_string()
+                .contains("bogus")
+        );
+
+        let mut sw = base.clone();
+        *sw.pointer_mut("/design/boxes/7/metric").unwrap() = serde_json::json!({"kind":"queue_lag","lag_threshold":10,"activation_lag_threshold":0,"allow_idle_consumers":false,"polling_interval_ms":30000,"cooldown_ms":300000,"bogus":1});
+        assert!(
+            serde_json::from_value::<FlashSaleParams>(sw)
+                .unwrap_err()
+                .to_string()
+                .contains("bogus")
+        );
+
+        for fault in [
+            serde_json::json!({"kind":"pod_kill","count":1,"bogus":1}),
+            serde_json::json!({"kind":"latency","duration_ms":10,"add":{"kind":"constant","ns":1},"bogus":1}),
+            serde_json::json!({"kind":"loss","duration_ms":10,"prob":0.5,"bogus":1}),
+            serde_json::json!({"kind":"reset","duration_ms":10,"prob":0.5,"bogus":1}),
+        ] {
+            let mut sw = base.clone();
+            *sw.pointer_mut("/design/boxes/11/fault").unwrap() = fault;
+            assert!(
+                serde_json::from_value::<FlashSaleParams>(sw)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("bogus")
+            );
+        }
+    }
+
+    #[test]
+    fn summary_without_k8s_serializes_unchanged() {
+        let s: FlashSaleSummary = serde_json::from_value(serde_json::json!({
+            "checks": [],
+            "witness_events": [],
+            "skus": [],
+            "latency": {"count":0,"p50_ns":0,"p95_ns":0,"p99_ns":0,"max_ns":0}
+        }))
+        .unwrap();
+        assert!(s.k8s.is_none());
+        assert!(serde_json::to_value(&s).unwrap().get("k8s").is_none());
+    }
+
+    #[test]
+    fn pod_event_shape() {
+        let e = PodEvent {
+            t_ns: 5,
+            box_id: Ident::try_from("dep").unwrap(),
+            pod: 2,
+            kind: PodEventKind::NotReady,
+        };
+        assert_eq!(
+            serde_json::to_value(&e).unwrap(),
+            serde_json::json!({"t_ns":5,"box":"dep","pod":2,"kind":"not_ready"})
+        );
+        assert_eq!(
+            serde_json::to_value(AbortReason::ConnectionReset).unwrap(),
+            serde_json::json!("connection_reset")
         );
     }
 }

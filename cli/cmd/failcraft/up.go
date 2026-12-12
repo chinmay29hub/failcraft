@@ -100,7 +100,8 @@ func (a *app) validateDesign(ctx context.Context, sim string, design json.RawMes
 
 func newUpCmd(a *app) *cobra.Command {
 	var design, target, ownDSN, profile string
-	var yes, noUI, observability bool
+	var yes, noUI, observability, emulateAMD64 bool
+	var optIn []string
 	var uf uiFlags
 	cmd := &cobra.Command{
 		Use:   "up <sim>",
@@ -116,6 +117,9 @@ func newUpCmd(a *app) *cobra.Command {
 				}
 				if observability { // fc-lgtm runs as root; the k8s target's pods run as non-root, and that is unverified
 					return exitError{code: 2, err: errors.New("--observability is not available with --target k8s yet: the Grafana LGTM image needs root, and the k8s target runs every pod as non-root")}
+				}
+				if emulateAMD64 {
+					return exitError{code: 2, err: errors.New("--emulate-amd64 works only with --target docker")}
 				}
 				// Helm marks an interrupted install failed (not pending) only when its context is cancelled.
 				ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
@@ -175,10 +179,8 @@ func newUpCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			report := preflight.Evaluate(preflight.Gather(cmd.Context(), a.docker, svcs, project, 0), svcs, imgs)
-			report.Print(a.out)
-			if report.Refused() {
-				return exitError{code: 2, err: errors.New("pre-flight found problems that block this run")}
+			if err := a.runPreflight(cmd.Context(), project, svcs, imgs, optIn, emulateAMD64); err != nil {
+				return err
 			}
 			prompt := fmt.Sprintf("Start %d containers for %s design %s? [y/N] ", len(svcs), sim, id)
 			if own != nil {
@@ -241,7 +243,25 @@ func newUpCmd(a *app) *cobra.Command {
 	cmd.Flags().StringVar(&target, "target", "docker", "where to run: docker, or k8s (failcraft's own local kind cluster)")
 	cmd.Flags().StringVar(&profile, "profile", "lean", "k8s cluster size: lean (1 node) or full (3 nodes)")
 	cmd.Flags().StringVar(&ownDSN, "postgres", "", "use your own local Postgres (loopback or private address) instead of a container; Failcraft works only in schema failcraft_flashsale")
+	cmd.Flags().StringSliceVar(&optIn, "opt-in", nil, "opt in to non-OSI or resource-heavy images (comma-separated)")
+	cmd.Flags().BoolVar(&emulateAMD64, "emulate-amd64", false, "run amd64-only images under x86 emulation on arm64 (slow)")
 	return cmd
+}
+
+// runPreflight gathers Docker facts, evaluates preflight rules, prints the report, and applies emulation if requested.
+func (a *app) runPreflight(ctx context.Context, project string, svcs []stack.Service, imgs images.Table, optIn []string, emulateAMD64 bool) error {
+	f := preflight.Gather(ctx, a.docker, svcs, project, 0)
+	f.OptIn = optIn
+	f.EmulateAMD64 = emulateAMD64
+	report := preflight.Evaluate(f, svcs, imgs)
+	report.Print(a.out)
+	if report.Refused() {
+		return exitError{code: 2, err: errors.New("pre-flight found problems that block this run")}
+	}
+	if emulateAMD64 {
+		preflight.ApplyEmulation(svcs, imgs, docker.Platform(f.Info))
+	}
+	return nil
 }
 
 // finishUp prints where the running stack's ports are, then serves the web UI unless noUI.

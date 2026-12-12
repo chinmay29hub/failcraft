@@ -15,9 +15,12 @@ import (
 const gib = int64(1) << 30
 
 var imgs = images.Table{
-	"pg":  {Tag: "pg:18", Ref: "pg:18@sha256:aa", Sizes: map[string]int64{"linux/arm64": 100 << 20, "linux/amd64": 110 << 20}},
-	"web": {Tag: "web:1", Ref: "web:1@sha256:bb", Sizes: map[string]int64{"linux/amd64": 5 << 20}},
-	"dev": {DevRef: "svc:dev"},
+	"pg":     {Tag: "pg:18", Ref: "pg:18@sha256:aa", Sizes: map[string]int64{"linux/arm64": 100 << 20, "linux/amd64": 110 << 20}},
+	"web":    {Tag: "web:1", Ref: "web:1@sha256:bb", Sizes: map[string]int64{"linux/amd64": 5 << 20}},
+	"arm":    {Tag: "arm:1", Ref: "arm:1@sha256:cc", Sizes: map[string]int64{"linux/arm64": 8 << 20}},
+	"crdb":   {Tag: "crdb:1", Ref: "crdb:1@sha256:dd", OptIn: "license: CockroachDB Software License (source-available)", Sizes: map[string]int64{"linux/arm64": 50 << 20, "linux/amd64": 50 << 20}},
+	"vitess": {Tag: "vitess:1", Ref: "vitess:1@sha256:ee", OptIn: "amd64 only; needs more than 4 GB", Sizes: map[string]int64{"linux/amd64": 80 << 20}},
+	"dev":    {DevRef: "svc:dev"},
 }
 
 func svc(name, image string, dev bool, memMiB int, cpus float64) stack.Service {
@@ -170,6 +173,164 @@ func TestMissingPlatformBuildRefuses(t *testing.T) {
 	it, _ := find(r, "image web:1@sha256:bb")
 	if !r.Refused() || !strings.Contains(it.Detail, "has no linux/arm64 build") {
 		t.Fatalf("got %+v", r.Items)
+	}
+	if it.Hint != "re-run with --emulate-amd64 (slow x86 emulation)" {
+		t.Fatalf("got hint %q, want --emulate-amd64 hint", it.Hint)
+	}
+
+	// An image without even linux/amd64 gets no --emulate-amd64 hint.
+	armOnly := []stack.Service{svc("arm", "arm:1@sha256:cc", false, 10, 0)}
+	f2 := okFacts(armOnly)
+	f2.Present["arm:1@sha256:cc"] = false
+	f2.Info.Architecture = "amd64"
+	r2 := Evaluate(f2, armOnly, imgs)
+	it2, _ := find(r2, "image arm:1@sha256:cc")
+	if !r2.Refused() || it2.Hint != "" {
+		t.Fatalf("got %+v, want empty hint when amd64 absent", it2)
+	}
+}
+
+func TestEmulateAMD64WarnsAndCountsDownload(t *testing.T) {
+	svcs := []stack.Service{
+		svc("pg", "pg:18@sha256:aa", false, 10, 0),
+		svc("web", "web:1@sha256:bb", false, 10, 0),
+	}
+	f := okFacts(svcs)
+	f.Present["pg:18@sha256:aa"] = true
+	f.Present["web:1@sha256:bb"] = false
+	f.Info.Architecture = "aarch64"
+	f.EmulateAMD64 = true
+
+	r := Evaluate(f, svcs, imgs)
+	if r.Refused() {
+		t.Fatalf("unexpected refusal: %+v", r.Items)
+	}
+	it, ok := find(r, "image web:1@sha256:bb")
+	if !ok || it.Level != Warn || it.Detail != "web runs under x86 emulation: slow, and timings will not match native" {
+		t.Fatalf("got warn item %+v", it)
+	}
+	if r.DownloadBytes != 5<<20 {
+		t.Fatalf("DownloadBytes = %d, want %d", r.DownloadBytes, 5<<20)
+	}
+
+	// Present locally still warns under emulation, with 0 download bytes.
+	f.Present["web:1@sha256:bb"] = true
+	r = Evaluate(f, svcs, imgs)
+	if it, ok := find(r, "image web:1@sha256:bb"); !ok || it.Level != Warn || r.DownloadBytes != 0 {
+		t.Fatalf("present emulated: item=%+v download=%d", it, r.DownloadBytes)
+	}
+
+	// Native amd64 host with EmulateAMD64 does not warn.
+	f.Info.Architecture = "x86_64"
+	r = Evaluate(f, svcs, imgs)
+	if _, ok := find(r, "image web:1@sha256:bb"); ok {
+		t.Fatalf("unexpected warning on native amd64 host: %+v", r.Items)
+	}
+
+	// Image lacking even linux/amd64 still refuses.
+	armOnly := []stack.Service{svc("arm", "arm:1@sha256:cc", false, 10, 0)}
+	fArm := okFacts(armOnly)
+	fArm.Present["arm:1@sha256:cc"] = false
+	fArm.Info.Architecture = "x86_64"
+	fArm.EmulateAMD64 = true
+	if r := Evaluate(fArm, armOnly, imgs); !r.Refused() {
+		t.Fatalf("expected refusal when linux/amd64 missing: %+v", r.Items)
+	}
+}
+
+func TestApplyEmulation(t *testing.T) {
+	svcs := []stack.Service{
+		svc("pg", "pg:18@sha256:aa", false, 10, 0),
+		svc("web", "web:1@sha256:bb", false, 10, 0),
+		svc("co", "svc:dev", true, 10, 0),
+		{Name: "pseudo"},
+	}
+	ApplyEmulation(svcs, imgs, "linux/arm64")
+	if svcs[0].Platform != "" {
+		t.Errorf("pg platform = %q, want empty", svcs[0].Platform)
+	}
+	if svcs[1].Platform != "linux/amd64" {
+		t.Errorf("web platform = %q, want linux/amd64", svcs[1].Platform)
+	}
+	if svcs[2].Platform != "" || svcs[3].Platform != "" {
+		t.Errorf("dev/pseudo platforms = %q, %q", svcs[2].Platform, svcs[3].Platform)
+	}
+
+	// No-op on linux/amd64 host.
+	svcs[1].Platform = ""
+	ApplyEmulation(svcs, imgs, "linux/amd64")
+	if svcs[1].Platform != "" {
+		t.Errorf("amd64 host platform = %q, want empty", svcs[1].Platform)
+	}
+}
+
+func TestOptInRequired(t *testing.T) {
+	svcs := []stack.Service{svc("db", "crdb:1@sha256:dd", false, 10, 0)}
+	f := okFacts(svcs)
+	// Even when already present locally, opt-in is required.
+	r := Evaluate(f, svcs, imgs)
+	if !r.Refused() {
+		t.Fatalf("expected opt-in refusal: %+v", r.Items)
+	}
+	it, ok := find(r, "opt-in crdb")
+	if !ok || it.Level != Refuse ||
+		it.Detail != "crdb: license: CockroachDB Software License (source-available)" ||
+		it.Hint != "re-run with --opt-in crdb" {
+		t.Fatalf("got opt-in item %+v", it)
+	}
+
+	// With opt-in granted, it passes.
+	f.OptIn = []string{"crdb"}
+	r = Evaluate(f, svcs, imgs)
+	if r.Refused() {
+		t.Fatalf("unexpected refusal with opt-in: %+v", r.Items)
+	}
+	if _, ok := find(r, "opt-in crdb"); ok {
+		t.Fatalf("unexpected opt-in item when granted: %+v", r.Items)
+	}
+
+	// Combined: vitess on arm64 without opt-in and without emulate emits both refusals.
+	vsvcs := []stack.Service{svc("vt", "vitess:1@sha256:ee", false, 10, 0)}
+	fv := okFacts(vsvcs)
+	fv.Present["vitess:1@sha256:ee"] = false
+	rv := Evaluate(fv, vsvcs, imgs)
+	if _, ok := find(rv, "opt-in vitess"); !ok {
+		t.Fatalf("missing opt-in vitess item: %+v", rv.Items)
+	}
+	if it, ok := find(rv, "image vitess:1@sha256:ee"); !ok || it.Level != Refuse {
+		t.Fatalf("missing platform refusal: %+v", rv.Items)
+	}
+}
+
+func TestOneDistributedSQLRule(t *testing.T) {
+	twoBoxes := []stack.Service{
+		{Name: "tidb-1", Box: "tidb-box", Kind: "distributed_sql", Image: "pg:18@sha256:aa", MemEstimateMiB: 100},
+		{Name: "yb-1", Box: "aurora-box", Kind: "distributed_sql", Image: "pg:18@sha256:aa", MemEstimateMiB: 100},
+	}
+	f := okFacts(twoBoxes) // 16 GiB
+	r := Evaluate(f, twoBoxes, imgs)
+	if !r.Refused() {
+		t.Fatalf("expected refusal for 2 DSQL boxes on 16 GiB: %+v", r.Items)
+	}
+	it, ok := find(r, "distributed sql")
+	if !ok || it.Level != Refuse || it.Detail != "16 GB machines run one distributed SQL database at a time (found: aurora-box, tidb-box)" {
+		t.Fatalf("got item %+v", it)
+	}
+
+	// One box with multiple nodes is allowed on 16 GiB.
+	multiNode := []stack.Service{
+		{Name: "yb-1", Box: "yb", Kind: "distributed_sql", Image: "pg:18@sha256:aa", MemEstimateMiB: 100},
+		{Name: "yb-2", Box: "yb", Kind: "distributed_sql", Image: "pg:18@sha256:aa", MemEstimateMiB: 100},
+	}
+	if r := Evaluate(okFacts(multiNode), multiNode, imgs); r.Refused() {
+		t.Fatalf("single multi-node DSQL box refused: %+v", r.Items)
+	}
+
+	// > 16 GiB allows 2 distinct DSQL boxes.
+	f32 := okFacts(twoBoxes)
+	f32.Info.MemTotal = 32 * gib
+	if r := Evaluate(f32, twoBoxes, imgs); r.Refused() {
+		t.Fatalf("32 GiB refused 2 DSQL boxes: %+v", r.Items)
 	}
 }
 

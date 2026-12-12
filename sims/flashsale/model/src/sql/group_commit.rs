@@ -15,6 +15,7 @@ use super::{End, settle_purchase};
 use crate::entities::{EvKind, NONE, Outcome, Wait};
 use crate::locks::LockMode;
 use crate::model::{Event, FlashSale};
+use crate::payment::Caller;
 
 pub(crate) struct Coalescer {
     /// Parked purchase txns, FIFO.
@@ -237,7 +238,9 @@ impl FlashSale {
         // big batches with unique_constraint ever matter.
         let mut granted = 0i64;
         for (i, &m) in members.iter().enumerate() {
-            let a = self.db.txns.get(m).attempt;
+            let Caller::Attempt(a) = self.db.txns.get(m).owner else {
+                unreachable!("only checkout attempts run group commit");
+            };
             let buyer = self.attempts[a as usize].buyer;
             let unique = self.topo.checkouts[self.locate(a).0]
                 .cfg
@@ -262,7 +265,9 @@ impl FlashSale {
         // the writer holds the row lock: never a lost update
         let first = members[0];
         let (store_box, first_buyer, first_attempt) = {
-            let a = self.db.txns.get(first).attempt;
+            let Caller::Attempt(a) = self.db.txns.get(first).owner else {
+                unreachable!("only checkout attempts run group commit");
+            };
             let pg = self.topo.stores[s].box_ix as u16;
             (pg, self.attempts[a as usize].buyer, a)
         };
@@ -283,16 +288,24 @@ impl FlashSale {
         self.replicate_row(ctx, s, row); // D11
         let mut confirmed = 0;
         for (&m, &fate) in members.iter().zip(&fates) {
-            let a = self.db.txns.get(m).attempt;
+            let owner = self.db.txns.get(m).owner;
+            let Caller::Attempt(a) = owner else {
+                unreachable!("only checkout attempts run group commit");
+            };
             match fate {
                 Fate::Unique => self.unique_violation(ctx, m),
                 Fate::Order => {
-                    let id = self.insert_order(now, a, row);
-                    self.attempts[a as usize].order = id;
-                    let o = &mut self.orders[id as usize];
-                    confirmed += u64::from(settle_purchase(o, &mut self.db.stock, seq, false));
+                    if self.topo.checkouts[self.locate(a).0].queue.is_some() {
+                        self.db.stock.truth[sku].true_remaining -= 1;
+                        self.attempts[a as usize].claim_row = row;
+                    } else {
+                        let id = self.insert_order(now, owner, row);
+                        self.attempts[a as usize].order = id;
+                        let o = &mut self.orders[id as usize];
+                        confirmed += u64::from(settle_purchase(o, &mut self.db.stock, seq, false));
+                    }
                     self.release_gaps(ctx, m);
-                    self.free(ctx, m, a, End::Committed(Outcome::Ok));
+                    self.free(ctx, m, owner, End::Committed(Outcome::Ok));
                 }
                 Fate::SoldOut => {
                     let c = self.locate(a).0;
@@ -306,7 +319,7 @@ impl FlashSale {
                     let truth = self.db.stock.truth[sku].true_remaining;
                     self.truth.sold_out(truth, read, rejected);
                     self.release_gaps(ctx, m);
-                    self.free(ctx, m, a, End::Committed(Outcome::SoldOut));
+                    self.free(ctx, m, owner, End::Committed(Outcome::SoldOut));
                 }
             }
         }

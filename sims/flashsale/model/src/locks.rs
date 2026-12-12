@@ -38,12 +38,14 @@ impl RowLock {
         }
     }
 
-    /// An exclusive request.
+    /// An exclusive request (unit test helper).
+    #[cfg(test)]
     pub fn request(&mut self, txn: u32) -> bool {
         self.request_mode(txn, LockMode::Exclusive)
     }
 
     /// True: granted now. False: queued (see `enqueue`).
+    #[cfg(test)]
     pub fn request_mode(&mut self, txn: u32, mode: LockMode) -> bool {
         self.try_grant(txn, mode) || {
             self.enqueue(txn, mode);

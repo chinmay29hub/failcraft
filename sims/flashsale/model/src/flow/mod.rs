@@ -89,6 +89,13 @@ fn kind_flow_arm(id: &Ident, c: &BoxConfig) -> Result<(), String> {
         BoxConfig::OutboxRelay(_) => none("outbox_relay"),
         BoxConfig::Reconciler(_) => none("reconciler"),
         BoxConfig::ReservationExpiry(_) => none("reservation_expiry"),
+        BoxConfig::Cluster(_) => none("cluster"),
+        BoxConfig::Deployment(_) => none("deployment"),
+        BoxConfig::Autoscaler(_) => none("autoscaler"),
+        BoxConfig::HealthProbes(_) => none("health_probes"),
+        BoxConfig::Gateway(_) => none("gateway"),
+        BoxConfig::ServiceMesh(_) => none("service_mesh"),
+        BoxConfig::Chaos(_) => none("chaos"),
     }
 }
 

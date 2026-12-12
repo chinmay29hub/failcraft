@@ -1,6 +1,7 @@
 package images
 
 import (
+	"encoding/json"
 	"os"
 	"regexp"
 	"slices"
@@ -102,6 +103,54 @@ func TestDownloadBytes(t *testing.T) {
 	}
 	if _, ok := tbl.DownloadBytes("nope", "linux/arm64"); ok {
 		t.Fatal("unknown image reported ok")
+	}
+}
+
+func TestHasPlatform(t *testing.T) {
+	tbl := Table{
+		"both":  {Sizes: map[string]int64{"linux/amd64": 10, "linux/arm64": 20}},
+		"amd64": {Sizes: map[string]int64{"linux/amd64": 10, "linux/arm64": 0}},
+	}
+	if !tbl.HasPlatform("both", "linux/arm64") || !tbl.HasPlatform("amd64", "linux/amd64") {
+		t.Fatal("expected platform to be reported available")
+	}
+	if tbl.HasPlatform("amd64", "linux/arm64") {
+		t.Fatal("zero-size platform reported available")
+	}
+	if tbl.HasPlatform("amd64", "plan9/arm") || tbl.HasPlatform("nope", "linux/amd64") {
+		t.Fatal("missing image/platform reported available")
+	}
+}
+
+func TestOptInRoundTrip(t *testing.T) {
+	in := Table{
+		"cockroachdb": {
+			Tag:     "cockroachdb/cockroach:v25.1",
+			Ref:     "cockroachdb/cockroach:v25.1@sha256:aa",
+			License: "BSL",
+			OptIn:   "license: CockroachDB Software License (source-available)",
+			Sizes:   map[string]int64{"linux/amd64": 100},
+		},
+		"postgres": {
+			Tag:     "postgres:18",
+			Ref:     "postgres:18@sha256:bb",
+			License: "PostgreSQL",
+			Sizes:   map[string]int64{"linux/arm64": 50},
+		},
+	}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"postgres":{"tag":"postgres:18","ref":"postgres:18@sha256:bb","license":"PostgreSQL","opt_in"`) {
+		t.Fatalf("unexpected opt_in on postgres: %s", raw)
+	}
+	var out Table
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["cockroachdb"].OptIn != in["cockroachdb"].OptIn || out["postgres"].OptIn != "" {
+		t.Fatalf("round-trip mismatch: %+v", out)
 	}
 }
 

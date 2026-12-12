@@ -1,8 +1,8 @@
 mod common;
 
 use common::{
-    base_design, base_scenario, flow_request, preset, request, scenario_file, set, testdata,
-    try_build,
+    base_design, base_scenario, buyers, checkout_box, design, flow_request, pg_box, preset,
+    request, scenario_file, set, testdata, try_build,
 };
 use failcraft_schema::{EngineKind, FlashSaleParams, Isolation};
 use failcraft_sim_flashsale::{CAPABILITIES, Target, parse_and_validate, validate};
@@ -797,31 +797,47 @@ fn capability_rows_match_the_matrix() {
 }
 
 #[test]
-fn unmodelled_kinds_are_gated_by_name() {
-    let e = try_build(&request(
-        preset("08-redis-queue"),
-        base_scenario(),
-        "000000000000002a",
-        1000,
-    ))
-    .err()
-    .unwrap();
-    assert!(e.ends_with("is not modelled yet"), "{e}");
+fn every_p2b_preset_builds() {
+    for p in [
+        "05-group-commit",
+        "06-row-per-unit",
+        "07-bucketed",
+        "08-redis-queue",
+    ] {
+        let e = try_build(&request(
+            preset(p),
+            base_scenario(),
+            "000000000000002a",
+            1000,
+        ));
+        assert!(e.is_ok(), "{p}: {:?}", e.err());
+    }
 }
 
+/// Task 14 lifts the Task 13 gate: a `cache_kv` stock store builds.
 #[test]
-fn unmodelled_strategies_are_gated() {
-    let mut d = preset("04-conditional-update");
-    set(
-        &mut d,
-        "/boxes/3/strategy",
-        json!({"kind": "advisory_lock", "scope": "transaction"}),
+fn kv_stock_store_builds() {
+    let kv = json!({"id": "kv", "kind": "cache_kv", "flavor": "valkey",
+        "cmd_time": {"kind": "constant", "ns": 20000},
+        "script_time": {"kind": "constant", "ns": 50000},
+        "strategy": {"kind": "lua_reservation"}});
+    let d = design(
+        vec![
+            buyers(),
+            checkout_box("checkout"),
+            kv,
+            pg_box(
+                "db",
+                json!({"kind": "conditional_update"}),
+                "read_committed",
+            ),
+        ],
+        &[
+            ("buyers", "checkout", "http"),
+            ("checkout", "kv", "stock_store"),
+            ("checkout", "db", "order_store"),
+        ],
     );
-    let e = try_build(&request(d, base_scenario(), "000000000000002a", 1000))
-        .err()
-        .unwrap();
-    assert!(
-        e.ends_with("pg: strategy advisory_lock is not modelled yet"),
-        "{e}"
-    );
+    try_build(&request(d, base_scenario(), "000000000000002a", 1000))
+        .unwrap_or_else(|e| panic!("{e}"));
 }

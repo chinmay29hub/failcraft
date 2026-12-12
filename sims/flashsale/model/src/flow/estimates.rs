@@ -88,6 +88,7 @@ pub(crate) fn summary(
             p99_ns: latency.value_at_quantile(0.99),
             max_ns: latency.max(),
         },
+        k8s: None,
     }
 }
 

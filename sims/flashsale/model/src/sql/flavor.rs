@@ -7,8 +7,6 @@ use crate::validate::StoreCfg;
 pub(crate) struct Rules {
     /// Plain reads see the txn's first-statement snapshot instead of a fresh one.
     pub snapshot_reads: bool,
-    /// Locking reads see the latest committed row.
-    pub locking_reads_current: bool,
     /// A row lock granted on a row changed since the snapshot fails with 40001.
     pub rr_conflict_aborts: bool,
     /// `per_user_limit_check: locking_read` takes gap locks (D4).
@@ -21,20 +19,18 @@ pub(crate) struct Rules {
 }
 
 pub(crate) fn rules(cfg: &StoreCfg) -> Rules {
-    let rule =
-        |snapshot_reads, locking_reads_current, rr_conflict_aborts, gap_locks, shared| Rules {
-            snapshot_reads,
-            locking_reads_current,
-            rr_conflict_aborts,
-            gap_locks,
-            shared_plain_reads: shared,
-            autocommit: false,
-        };
+    let rule = |snapshot_reads, rr_conflict_aborts, gap_locks, shared| Rules {
+        snapshot_reads,
+        rr_conflict_aborts,
+        gap_locks,
+        shared_plain_reads: shared,
+        autocommit: false,
+    };
     if let StoreCfg::Nosql(_) = cfg {
         // D9: every read and conditional check sees the latest applied item
         return Rules {
             autocommit: true,
-            ..rule(false, true, false, false, false)
+            ..rule(false, false, false, false)
         };
     }
     // D8: Yugabyte takes the Postgres rows (`isolation()` maps its RC to RR unless
@@ -46,12 +42,12 @@ pub(crate) fn rules(cfg: &StoreCfg) -> Rules {
         _ => unreachable!("check_modelled admits SQL stores only"),
     };
     match (mysql, cfg.isolation()) {
-        (false, Isolation::ReadCommitted) => rule(false, true, false, false, false),
-        (false, _) => rule(true, false, true, false, false),
+        (false, Isolation::ReadCommitted) => rule(false, false, false, false),
+        (false, _) => rule(true, true, false, false),
         // D4: InnoDB never fails with 40001; RR's locking statements read the latest row
-        (true, Isolation::ReadCommitted) => rule(false, true, false, false, false),
-        (true, Isolation::RepeatableRead) => rule(true, true, false, true, false),
-        (true, Isolation::Serializable) => rule(false, true, false, true, true),
+        (true, Isolation::ReadCommitted) => rule(false, false, false, false),
+        (true, Isolation::RepeatableRead) => rule(true, false, true, false),
+        (true, Isolation::Serializable) => rule(false, false, true, true),
     }
 }
 
