@@ -162,6 +162,10 @@ impl Pool {
         self.waiters.len()
     }
 
+    pub(crate) fn idle_connections(&self) -> &[u32] {
+        &self.idle
+    }
+
     pub fn drain_waiters(&mut self) {
         self.waiters.clear();
     }

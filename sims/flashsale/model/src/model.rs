@@ -1862,8 +1862,14 @@ impl Model for FlashSale {
             ));
         }
         for (w, wt) in self.topo.workers.iter().enumerate() {
+            let dep = self.topo.k8s.managing_worker(w);
+            let slots = dep.map_or(wt.cfg.replicas, |d| {
+                self.topo.k8s.deployments[d].pod_slots()
+            });
             self.workers.push(Worker::new(
                 &wt.cfg,
+                slots as usize,
+                dep.is_none(),
                 [
                     ctx.stream(&key(wt.box_ix, "process")),
                     ctx.stream(&key(wt.box_ix, "crash")),
@@ -1872,7 +1878,7 @@ impl Model for FlashSale {
                 ],
                 reserve(count),
             ));
-            for r in 0..wt.cfg.replicas {
+            for r in 0..slots {
                 self.queues[wt.queue].add_consumer(w as u16, r as u16);
             }
             if let Broker::RedisStreams {
@@ -1904,9 +1910,6 @@ impl Model for FlashSale {
                     },
                 );
             }
-        }
-        for q in 0..self.queues.len() {
-            self.kafka_assign_initial(q);
         }
         if let Some(et) = &self.topo.expiry {
             ctx.schedule_in(u64::from(et.cfg.interval_ms) * MS, Event::ExpiryTick);
@@ -1945,6 +1948,9 @@ impl Model for FlashSale {
         }
         faults::schedule(ctx, &self.topo.faults); // D21: none without scenario faults (D1)
         self.init_k8s(ctx);
+        for q in 0..self.queues.len() {
+            self.kafka_assign_initial(q);
+        }
         if let Some(&(t, _)) = self.arrivals.first() {
             ctx.schedule_at(SimTime(t), Event::NextArrival { cursor: 0 });
         }

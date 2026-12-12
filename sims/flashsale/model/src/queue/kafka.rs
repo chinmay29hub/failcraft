@@ -59,12 +59,19 @@ pub(crate) fn partition_of(key: PartitionKey, sku_hash: u64, order: u32, partiti
 
 impl FlashSale {
     pub(crate) fn kafka_assign_initial(&mut self, q: usize) {
-        let n_cons = self.queues[q].consumers.len();
-        let Some(parts) = &mut self.queues[q].kafka else {
+        let queue = &mut self.queues[q];
+        let live = queue
+            .consumers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &(w, r))| {
+                self.workers[usize::from(w)].up[usize::from(r)].then_some(i)
+            });
+        let Some(parts) = &mut queue.kafka else {
             return;
         };
         let n_parts = parts.logs.len();
-        assign_range(&mut parts.owner, n_parts, 0..n_cons);
+        assign_range(&mut parts.owner, n_parts, live);
     }
 
     pub(crate) fn kafka_publish(&mut self, ctx: &mut Ctx<Event>, q: usize, msg_id: u32) {

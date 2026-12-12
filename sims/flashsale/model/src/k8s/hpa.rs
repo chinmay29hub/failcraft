@@ -72,7 +72,6 @@ pub(crate) fn recommend(current: u32, target_pct: u32, pods: &[PodSample]) -> u3
     r
 }
 
-#[allow(dead_code)] // Used by the queue-lag controller in Task 11.
 pub(crate) fn recommend_average(current: u32, total: u64, target_avg: u64) -> u32 {
     if current == 0 || target_avg == 0 {
         return current;

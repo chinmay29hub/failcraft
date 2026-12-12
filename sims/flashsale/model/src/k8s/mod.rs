@@ -4,6 +4,7 @@ pub(crate) mod autoscale;
 pub(crate) mod chaos;
 pub(crate) mod cluster;
 pub(crate) mod hpa;
+pub(crate) mod keda;
 pub(crate) mod mesh;
 pub(crate) mod pods;
 pub(crate) mod probes;
@@ -18,6 +19,7 @@ use crate::k8s::chaos::ChaosEntry;
 use crate::k8s::cluster::Nodes;
 use crate::k8s::mesh::{HttpHandles, HttpState, SidecarState};
 use crate::k8s::probes::{ProbeKind, ProbeState};
+use crate::k8s::topo::Workload;
 use crate::model::{Event, FlashSale};
 use crate::resources::Servers;
 use crate::validate::Topology;
@@ -91,6 +93,16 @@ pub enum K8sEvent {
     GatewayTimeout {
         hop: u32,
     },
+    WorkerRestartDone {
+        pod: u32,
+        r#gen: u32,
+    },
+    KedaPoll {
+        autoscaler: u32,
+    },
+    KedaSync {
+        autoscaler: u32,
+    },
     Scrape,
     HpaSync {
         autoscaler: u32,
@@ -121,6 +133,9 @@ impl K8sEvent {
             K8sEvent::HopTimeout { hop, try_no } => (118, hop, try_no),
             K8sEvent::HopRetry { hop } => (119, hop, 0),
             K8sEvent::GatewayTimeout { hop } => (120, hop, 0),
+            K8sEvent::WorkerRestartDone { pod, r#gen } => (123, pod, r#gen),
+            K8sEvent::KedaPoll { autoscaler } => (121, autoscaler, 0),
+            K8sEvent::KedaSync { autoscaler } => (122, autoscaler, 0),
             K8sEvent::Scrape => (115, 0, 0),
             K8sEvent::HpaSync { autoscaler } => (116, autoscaler, 0),
         }
@@ -238,7 +253,7 @@ pub(crate) struct K8sHandles {
     pub deps: Vec<DepHandles>,
     pub nodes: Option<[GaugeId; 2]>,
     pub chaos_active: Vec<GaugeId>,
-    pub hpa: Vec<Option<HpaHandles>>,
+    pub hpa: Vec<HpaHandles>,
     pub http: HttpHandles,
 }
 
@@ -322,13 +337,23 @@ impl FlashSale {
         let mut deps = Vec::with_capacity(self.topo.k8s.deployments.len());
         let mut total_pods = 0usize;
         for dep in &self.topo.k8s.deployments {
-            let co_replicas = self.topo.checkouts[dep.checkout].cfg.replicas;
+            let replicas = match dep.workload {
+                Workload::Checkout(c) => self.topo.checkouts[c].cfg.replicas,
+                Workload::Worker(w) => self.topo.workers[w].cfg.replicas,
+            };
             let desired = match dep.autoscaler {
                 Some(a) => {
                     let ac = &self.topo.k8s.autoscalers[a].1;
-                    co_replicas.clamp(ac.min_replicas, ac.max_replicas)
+                    match ac.metric {
+                        failcraft_schema::ScaleMetric::Cpu { .. } => {
+                            replicas.clamp(ac.min_replicas, ac.max_replicas)
+                        }
+                        failcraft_schema::ScaleMetric::QueueLag { .. } => {
+                            ac.min_replicas.min(self.keda_max(a))
+                        }
+                    }
                 }
-                None => co_replicas,
+                None => replicas,
             };
             deps.push(DepState {
                 first_pod: total_pods,
@@ -421,6 +446,15 @@ impl FlashSale {
             K8sEvent::HopTimeout { hop, try_no } => self.hop_timeout(ctx, hop as usize, try_no),
             K8sEvent::HopRetry { hop } => self.spawn_hop_retry(ctx, hop as usize),
             K8sEvent::GatewayTimeout { hop } => self.gateway_timeout(ctx, hop as usize),
+            K8sEvent::WorkerRestartDone { pod, r#gen } => {
+                let slot = pod as usize;
+                let p = &self.k8s.as_ref().unwrap().pods[slot];
+                if p.r#gen == r#gen && p.phase == PodPhase::NotReady {
+                    self.pod_ready(ctx, slot);
+                }
+            }
+            K8sEvent::KedaPoll { autoscaler } => self.keda_poll(ctx, autoscaler as usize),
+            K8sEvent::KedaSync { autoscaler } => self.keda_sync(ctx, autoscaler as usize),
             K8sEvent::Scrape => self.scrape(ctx),
             K8sEvent::HpaSync { autoscaler } => self.hpa_sync(ctx, autoscaler as usize),
         }

@@ -37,6 +37,7 @@ pub(crate) struct Job {
     pub db_tries: u32,
     pub queued_ns: u64,
     pub started_ns: u64,
+    process_cpu_ns: u64,
     pub system: bool,
     pub declined: bool,
     /// D18: 0 = no crash; 1..=4 = crash just before step `k`.
@@ -56,11 +57,12 @@ pub(crate) struct Worker {
 impl Worker {
     pub(crate) fn new(
         cfg: &WorkerConfig,
+        n: usize,
+        initially_up: bool,
         streams: [Xoshiro256PlusPlus; 4],
         reserve: usize,
     ) -> Worker {
         let [process, crash, poison, retry] = streams;
-        let n = cfg.replicas as usize;
         let per_replica = reserve.div_ceil(n.max(1));
         Worker {
             replica_slots: (0..n)
@@ -69,7 +71,7 @@ impl Worker {
             pools: (0..n)
                 .map(|_| Pool::new(cfg.pool_size, per_replica))
                 .collect(),
-            up: vec![true; n],
+            up: vec![initially_up; n],
             process,
             crash,
             poison,
@@ -114,6 +116,7 @@ impl FlashSale {
             db_tries: 0,
             queued_ns: 0,
             started_ns: ctx.now().as_ns(),
+            process_cpu_ns: 0,
             system: false,
             declined: false,
             crash_step,
@@ -131,14 +134,22 @@ impl FlashSale {
         order: u32,
         declined: bool,
     ) {
-        if !self.workers[w].up[0] {
-            return;
-        }
+        let r = if self.topo.k8s.managing_worker(w).is_some() {
+            let Some(r) = self.workers[w].up.iter().position(|&up| up) else {
+                return;
+            };
+            r
+        } else {
+            if !self.workers[w].up[0] {
+                return;
+            }
+            0
+        };
         let j = self.jobs.insert(Job {
             msg: NONE,
             lease_gen: 0,
             worker: w as u16,
-            replica: 0,
+            replica: r as u16,
             step: 3,
             r#gen: 0,
             wait: JobWait::None,
@@ -153,11 +164,12 @@ impl FlashSale {
             db_tries: 0,
             queued_ns: 0,
             started_ns: ctx.now().as_ns(),
+            process_cpu_ns: 0,
             system: true,
             declined,
             crash_step: 0,
         });
-        if self.workers[w].replica_slots[0].acquire(j) {
+        if self.workers[w].replica_slots[r].acquire(j) {
             self.job_start_slot(ctx, j);
         }
     }
@@ -187,8 +199,54 @@ impl FlashSale {
         let job = self.jobs.get_mut(j);
         job.r#gen += 1;
         job.wait = JobWait::Process;
-        let r#gen = job.r#gen;
-        ctx.schedule_in(d, Event::JobStep { job: j, r#gen });
+        job.process_cpu_ns = d;
+        if let Some(slot) = self.worker_pod_slot(w, r) {
+            let pod = &mut self.k8s.as_mut().unwrap().pods[slot];
+            if pod.cpu_slots.as_mut().is_some_and(|cpu| !cpu.acquire(j)) {
+                return;
+            }
+        }
+        self.schedule_job_process(ctx, j);
+    }
+
+    fn worker_pod_slot(&self, w: usize, r: usize) -> Option<usize> {
+        let d = self.topo.k8s.managing_worker(w)?;
+        Some(self.k8s.as_ref()?.deps[d].first_pod + r)
+    }
+
+    fn schedule_job_process(&self, ctx: &mut Ctx<Event>, j: u32) {
+        let job = self.jobs.get(j);
+        let base = job.process_cpu_ns;
+        let limit = self
+            .topo
+            .k8s
+            .managing_worker(usize::from(job.worker))
+            .and_then(|d| self.topo.k8s.deployments[d].cfg.cpu_limit_millis);
+        let duration = limit.map_or(base, |limit| {
+            let scaled = (u128::from(base) * u128::from(limit.div_ceil(1000)) * 1000)
+                .div_ceil(u128::from(limit));
+            scaled.min(u128::from(u64::MAX)) as u64
+        });
+        ctx.schedule_in(
+            duration,
+            Event::JobStep {
+                job: j,
+                r#gen: job.r#gen,
+            },
+        );
+    }
+
+    fn finish_worker_cpu(&mut self, ctx: &mut Ctx<Event>, j: u32, w: usize, r: usize) {
+        let Some(slot) = self.worker_pod_slot(w, r) else {
+            return;
+        };
+        let pod = &mut self.k8s.as_mut().unwrap().pods[slot];
+        pod.app_cpu_ns = pod
+            .app_cpu_ns
+            .saturating_add(self.jobs.get(j).process_cpu_ns);
+        if let Some(next) = pod.cpu_slots.as_mut().and_then(Servers::release) {
+            self.schedule_job_process(ctx, next);
+        }
     }
 
     fn job_system_granted(&mut self, ctx: &mut Ctx<Event>, j: u32) {
@@ -230,6 +288,7 @@ impl FlashSale {
                         job.crash_step,
                     )
                 };
+                self.finish_worker_cpu(ctx, j, w, r);
                 let q = self.topo.workers[w].queue;
                 let (kind, order, poison) = {
                     let m = &self.queues[q].msgs[msg_id as usize];
@@ -588,8 +647,43 @@ impl FlashSale {
         if !self.workers[w].up[r] {
             return;
         }
-        self.workers[w].up[r] = false;
         ctx.metrics.inc(self.hd().workers[w].crashes, 1);
+        self.worker_offline(ctx, w, r);
+        let delay = u64::from(self.topo.workers[w].cfg.restart_ms) * MS;
+        if let Some(slot) = self.worker_pod_slot(w, r) {
+            let pod = &self.k8s.as_ref().unwrap().pods[slot];
+            let r#gen = pod.r#gen;
+            self.pod_not_ready(ctx, slot);
+            ctx.schedule_in(
+                delay,
+                Event::K8s(crate::k8s::K8sEvent::WorkerRestartDone {
+                    pod: slot as u32,
+                    r#gen,
+                }),
+            );
+        } else {
+            ctx.schedule_in(
+                delay,
+                Event::WorkerRestart {
+                    worker: w as u16,
+                    replica: r as u16,
+                },
+            );
+        }
+    }
+
+    pub(crate) fn worker_offline(&mut self, ctx: &mut Ctx<Event>, w: usize, r: usize) {
+        if !self.workers[w].up[r] {
+            return;
+        }
+        self.workers[w].up[r] = false;
+        let managed = self.topo.k8s.managing_worker(w).is_some();
+        let pooler = self.topo.workers[w].pooler;
+        if let Some(slot) = self.worker_pod_slot(w, r)
+            && let Some(cpu) = self.k8s.as_mut().unwrap().pods[slot].cpu_slots.as_mut()
+        {
+            cpu.clear();
+        }
         self.workers[w].replica_slots[r].clear();
         self.workers[w].pools[r].drain_waiters();
         let cap = self.jobs.capacity_len();
@@ -610,26 +704,46 @@ impl FlashSale {
                 continue;
             }
             if txn != NONE {
+                if managed
+                    && conn != NONE
+                    && let Some(p) = pooler
+                {
+                    self.poolers[p].unpin(conn);
+                }
                 self.cancel_txn(ctx, txn);
             }
             if conn != NONE {
                 let _ = self.workers[w].pools[r].release(conn);
             }
-            self.jobs.remove(j);
+            if managed {
+                self.jobs.retire(j);
+            } else {
+                self.jobs.remove(j);
+            }
+        }
+        if managed {
+            let store = self.topo.workers[w].db;
+            if let Some(p) = pooler {
+                let idle = self.workers[w].pools[r].idle_connections().to_vec();
+                for conn in idle {
+                    self.release_pinned(ctx, p, conn);
+                }
+                self.workers[w].pools[r].close_all(&mut self.poolers[p].client_gate);
+                self.pooler_gauges(ctx, p);
+            } else {
+                self.workers[w].pools[r].close_all(&mut self.gates[store]);
+            }
+            self.store_gauges(ctx, store);
         }
         let q = self.topo.workers[w].queue;
         self.queue_consumer_down(ctx, q, w, r);
-        let d = u64::from(self.topo.workers[w].cfg.restart_ms) * MS;
-        ctx.schedule_in(
-            d,
-            Event::WorkerRestart {
-                worker: w as u16,
-                replica: r as u16,
-            },
-        );
     }
 
     pub(crate) fn worker_restart(&mut self, ctx: &mut Ctx<Event>, w: usize, r: usize) {
+        self.worker_online(ctx, w, r);
+    }
+
+    pub(crate) fn worker_online(&mut self, ctx: &mut Ctx<Event>, w: usize, r: usize) {
         self.workers[w].up[r] = true;
         let q = self.topo.workers[w].queue;
         self.queue_consumer_up(ctx, q);

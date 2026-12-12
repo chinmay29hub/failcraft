@@ -29,7 +29,7 @@ mod values;
 mod worker;
 
 use failcraft_engine_core::{Engine, EngineOptions};
-use failcraft_schema::{BoxConfig, BoxSpec, EngineKind, FlashSaleParams, Link, RunRequest};
+use failcraft_schema::{BoxSpec, EngineKind, FlashSaleParams, Link, RunRequest};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -93,21 +93,6 @@ pub fn build(
         .sum();
     if probe_bound.saturating_add(child_bound) > validate::MAX_ATTEMPTS_TOTAL {
         return Err("design: probes and retries exceed the attempt budget".into());
-    }
-    for b in &params.design.boxes {
-        if let Some(kind) = match &b.config {
-            BoxConfig::Autoscaler(c)
-                if matches!(c.metric, failcraft_schema::ScaleMetric::QueueLag { .. }) =>
-            {
-                Some("autoscaler")
-            }
-            _ => None,
-        } {
-            return Err(format!(
-                "{}: kind {kind} is not supported yet",
-                b.id.as_str()
-            ));
-        }
     }
     let model = FlashSale::new(topo, params, req.seed);
     Ok(Engine::new(model, req.seed, SIM_ID, engine_version, opts))

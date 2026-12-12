@@ -3,6 +3,7 @@
 use failcraft_engine_core::{Ctx, SampleNs, Xoshiro256PlusPlus, rand_core::Rng, unit_f64};
 use failcraft_schema::{ChaosFault, ChaosTarget};
 
+use crate::k8s::topo::Workload;
 use crate::k8s::{K8sEvent, KillReason, PodPhase};
 use crate::model::{Event, FlashSale, MS};
 
@@ -82,7 +83,13 @@ impl FlashSale {
             k8s.pods
                 .iter()
                 .enumerate()
-                .filter(|(_, p)| p.phase == PodPhase::Ready)
+                .filter(|(_, p)| {
+                    p.phase == PodPhase::Ready
+                        && matches!(
+                            self.topo.k8s.deployments[usize::from(p.dep)].workload,
+                            Workload::Checkout(_)
+                        )
+                })
                 .map(|(slot, _)| slot)
                 .collect()
         };

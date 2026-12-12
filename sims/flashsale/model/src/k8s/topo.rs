@@ -18,8 +18,7 @@ const MAX_SCALE_DOWN_WINDOW_MS: u32 = 3_600_000;
 pub struct DepTopo {
     pub box_ix: usize,
     pub cfg: DeploymentConfig,
-    /// Index into `Topology::checkouts`.
-    pub checkout: usize,
+    pub workload: Workload,
     /// Index into `K8sTopo::autoscalers`.
     pub autoscaler: Option<usize>,
     /// Index into `K8sTopo::probes`.
@@ -27,6 +26,12 @@ pub struct DepTopo {
     /// Index into `K8sTopo::meshes`.
     pub mesh: Option<usize>,
     pub max_pods: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Workload {
+    Checkout(usize),
+    Worker(usize),
 }
 
 impl DepTopo {
@@ -66,7 +71,14 @@ impl K8sTopo {
     }
 
     pub fn managing(&self, checkout: usize) -> Option<usize> {
-        self.deployments.iter().position(|d| d.checkout == checkout)
+        self.deployments
+            .iter()
+            .position(|d| d.workload == Workload::Checkout(checkout))
+    }
+    pub fn managing_worker(&self, worker: usize) -> Option<usize> {
+        self.deployments
+            .iter()
+            .position(|d| d.workload == Workload::Worker(worker))
     }
 }
 
@@ -126,7 +138,7 @@ pub(crate) fn check(
             return Err(format!("{}: needs exactly one manages link", id(i)));
         }
     }
-    for i in of_kind(Kind::Checkout) {
+    for i in of_kind(Kind::Checkout).chain(of_kind(Kind::Worker)) {
         if callers(i, Role::Manages).len() > 1 {
             return Err(format!("{}: managed by more than one deployment", id(i)));
         }
@@ -185,7 +197,7 @@ pub(crate) fn check(
             return Err(format!("{}: no box plays {role_name}", id(i)));
         }
         if matches!(c.fault, ChaosFault::PodKill { .. })
-            && of_kind(Kind::Deployment).next().is_none()
+            && !of_kind(Kind::Deployment).any(|d| kinds[out(d, Role::Manages)[0]] == Kind::Checkout)
         {
             return Err(format!(
                 "{}: pod_kill needs a checkout managed by a deployment",
@@ -224,8 +236,10 @@ pub(crate) fn check(
             continue;
         };
         let co_ix = out(i, Role::Manages)[0];
-        let BoxConfig::Checkout(co) = &boxes[co_ix].config else {
-            unreachable!("manages links to checkout");
+        let (replicas, pool_size, concurrency) = match &boxes[co_ix].config {
+            BoxConfig::Checkout(co) => (co.replicas, co.pool_size, None),
+            BoxConfig::Worker(w) => (w.replicas, w.pool_size, Some(w.concurrency)),
+            _ => unreachable!("validated workload"),
         };
         let hpa = callers(i, Role::Scales)
             .first()
@@ -233,14 +247,36 @@ pub(crate) fn check(
                 BoxConfig::Autoscaler(a) => Some(a),
                 _ => None,
             });
-        let mp = max_pods(dep, co.replicas, hpa);
+        if hpa.is_some_and(|h| matches!(h.metric, ScaleMetric::QueueLag { .. }))
+            && concurrency.is_none()
+        {
+            return Err(format!(
+                "{}: queue_lag needs a deployment that manages a worker",
+                id(callers(i, Role::Scales)[0])
+            ));
+        }
+        if concurrency.is_some()
+            && (!callers(i, Role::Probes).is_empty() || !callers(i, Role::Sidecar).is_empty())
+        {
+            return Err(format!(
+                "{}: worker deployments do not support HTTP probes or sidecars",
+                id(i)
+            ));
+        }
+        let mp = max_pods(dep, replicas, hpa);
         if mp > MAX_PODS {
             return Err(format!("{}: at most {MAX_PODS} pods (max_pods)", id(i)));
         }
-        if u64::from(mp) * u64::from(co.pool_size) > MAX_POOL_TOTAL {
+        if u64::from(mp) * u64::from(pool_size) > MAX_POOL_TOTAL {
             return Err(format!(
                 "{}: max_pods × pool_size must be ≤ {MAX_POOL_TOTAL}",
                 id(co_ix)
+            ));
+        }
+        if concurrency.is_some_and(|n| u64::from(mp) * u64::from(n) > 100_000) {
+            return Err(format!(
+                "{}: max_pods × concurrency must be ≤ 100000",
+                id(i)
             ));
         }
     }
@@ -510,17 +546,18 @@ pub(crate) fn build_topo(
             continue;
         };
         let co_box = out_first(i, Role::Manages).expect("manages link");
-        let co_replicas = match &boxes[co_box].config {
-            BoxConfig::Checkout(co) => co.replicas,
-            _ => unreachable!("manages targets checkout"),
+        let (workload, replicas) = match &boxes[co_box].config {
+            BoxConfig::Checkout(co) => (Workload::Checkout(slot[co_box]), co.replicas),
+            BoxConfig::Worker(w) => (Workload::Worker(slot[co_box]), w.replicas),
+            _ => unreachable!("validated workload"),
         };
         let autoscaler = callers(i, Role::Scales).first().and_then(|&h| hpa_slot[h]);
         let hpa_cfg = autoscaler.map(|ix| &k8s.autoscalers[ix].1);
-        let mp = max_pods(c, co_replicas, hpa_cfg);
+        let mp = max_pods(c, replicas, hpa_cfg);
         k8s.deployments.push(DepTopo {
             box_ix: i,
             cfg: c.clone(),
-            checkout: slot[co_box],
+            workload,
             autoscaler,
             probes: callers(i, Role::Probes)
                 .first()

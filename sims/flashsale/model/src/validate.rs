@@ -185,7 +185,11 @@ const ROLE_TABLE: &[(Kind, Role, &[Kind])] = &[
         Role::Http,
         &[Kind::LoadBalancer, Kind::Checkout],
     ),
-    (Kind::Deployment, Role::Manages, &[Kind::Checkout]),
+    (
+        Kind::Deployment,
+        Role::Manages,
+        &[Kind::Checkout, Kind::Worker],
+    ),
     (Kind::Autoscaler, Role::Scales, &[Kind::Deployment]),
     (Kind::HealthProbes, Role::Probes, &[Kind::Deployment]),
     (Kind::ServiceMesh, Role::Sidecar, &[Kind::Deployment]),

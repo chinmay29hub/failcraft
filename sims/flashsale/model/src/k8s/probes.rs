@@ -5,6 +5,7 @@ use failcraft_schema::{HealthProbesConfig, PodEventKind, Probe, ProbeCheck};
 
 use crate::entities::{NONE, Outcome};
 use crate::k8s::cluster::{BACKOFF_RESET_NS, backoff_delay_ns};
+use crate::k8s::topo::Workload;
 use crate::k8s::{K8sEvent, KillReason, PodPhase, StartStep};
 use crate::model::{Event, FlashSale, MS};
 
@@ -131,7 +132,9 @@ impl FlashSale {
             return;
         }
         let d = usize::from(pod.dep);
-        let c = self.topo.k8s.deployments[d].checkout;
+        let Workload::Checkout(c) = self.topo.k8s.deployments[d].workload else {
+            unreachable!("validated probes target checkout")
+        };
         let g =
             self.checkouts[c].first_replica + slot - self.k8s.as_ref().unwrap().deps[d].first_pod;
         let attempt = self.new_attempt(NONE);

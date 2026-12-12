@@ -5,6 +5,7 @@ use failcraft_schema::{LbAlgorithm, NodeAutoscaler, PodEvent, PodEventKind};
 
 use crate::k8s::cluster::nodes_needed;
 use crate::k8s::rollout::{RsCounts, reconcile};
+use crate::k8s::topo::Workload;
 use crate::k8s::{DepState, K8sEvent, KillReason, POD_EVENTS_CAP, Pod, PodPhase, StartStep};
 use crate::model::{Event, FlashSale, MS};
 use crate::resources::Servers;
@@ -91,12 +92,12 @@ impl FlashSale {
     }
 
     pub(crate) fn init_deployment_pods(&mut self, ctx: &mut Ctx<Event>, d: usize) {
-        let (co_ix, cfg, desired, first_pod, slot_count) = {
+        let (workload, cfg, desired, first_pod, slot_count) = {
             let dep = &self.topo.k8s.deployments[d];
             let k8s = self.k8s.as_ref().expect("k8s");
             let ds = &k8s.deps[d];
             (
-                dep.checkout,
+                dep.workload,
                 dep.cfg.clone(),
                 ds.desired,
                 ds.first_pod,
@@ -105,7 +106,10 @@ impl FlashSale {
         };
         let cpu_req = cfg.cpu_request_millis.unwrap_or(0);
         let mem_req = cfg.memory_request_mib;
-        let threads_per = self.topo.checkouts[co_ix].cfg.threads_per_replica;
+        let threads_per = match workload {
+            Workload::Checkout(c) => self.topo.checkouts[c].cfg.threads_per_replica,
+            Workload::Worker(w) => self.topo.workers[w].cfg.concurrency,
+        };
         for _ in 0..desired {
             let local_slot = (0..slot_count as usize)
                 .find(|&i| self.k8s.as_ref().unwrap().pods[first_pod + i].phase == PodPhase::None)
@@ -160,6 +164,9 @@ impl FlashSale {
             }
             self.emit_pod_event(0, d, local_slot as u32, PodEventKind::Created);
             if node.is_some() {
+                if let Workload::Worker(w) = workload {
+                    self.workers[w].up[local_slot] = true;
+                }
                 if self.needs_initial_probe(global_pod) {
                     self.k8s.as_mut().unwrap().pods[global_pod].phase = PodPhase::NotReady;
                     self.endpoint_remove(d, local_slot as u32);
@@ -193,16 +200,19 @@ impl FlashSale {
 
     pub(crate) fn create_pod(&mut self, ctx: &mut Ctx<Event>, d: usize) -> u32 {
         let now = ctx.now().as_ns();
-        let (co_ix, cfg, first_pod, slot_count) = {
+        let (workload, cfg, first_pod, slot_count) = {
             let dep = &self.topo.k8s.deployments[d];
             let ds = &self.k8s.as_ref().unwrap().deps[d];
-            (dep.checkout, dep.cfg.clone(), ds.first_pod, ds.slot_count)
+            (dep.workload, dep.cfg.clone(), ds.first_pod, ds.slot_count)
         };
         let local_slot = (0..slot_count as usize)
             .find(|&i| self.k8s.as_ref().unwrap().pods[first_pod + i].phase == PodPhase::None)
             .expect("create_pod has free slot");
         let global_pod = first_pod + local_slot;
-        let threads_per = self.topo.checkouts[co_ix].cfg.threads_per_replica;
+        let threads_per = match workload {
+            Workload::Checkout(c) => self.topo.checkouts[c].cfg.threads_per_replica,
+            Workload::Worker(w) => self.topo.workers[w].cfg.concurrency,
+        };
         let cpu_slots = cfg
             .cpu_limit_millis
             .map(|lim| Servers::new(lim.div_ceil(1000), threads_per as usize));
@@ -404,6 +414,9 @@ impl FlashSale {
         };
         self.endpoint_add(d, local_slot);
         self.emit_pod_event(now, d, local_slot, PodEventKind::Ready);
+        if let Workload::Worker(w) = self.topo.k8s.deployments[d].workload {
+            self.worker_online(ctx, w, local_slot as usize);
+        }
         self.pod_gauges(ctx, d);
         self.maybe_reconcile_rollout(ctx, d);
     }
@@ -570,13 +583,20 @@ impl FlashSale {
             Rollout::RollingUpdate { set_replicas, .. } => set_replicas,
             Rollout::None {} => return,
         };
+        let partition_cap = self.topo.k8s.deployments[d].autoscaler.and_then(|a| {
+            matches!(
+                self.topo.k8s.autoscalers[a].1.metric,
+                failcraft_schema::ScaleMetric::QueueLag { .. }
+            )
+            .then(|| self.keda_max(a))
+        });
         {
             let k8s = self.k8s.as_mut().unwrap();
             let ds = &mut k8s.deps[d];
             ds.rev += 1;
             ds.rollout_active = true;
             if let Some(n) = set_replicas {
-                ds.desired = n.clamp(1, ds.max_pods);
+                ds.desired = n.clamp(1, partition_cap.unwrap_or(ds.max_pods));
             }
             Self::record_ready_bounds(ds, &k8s.pods);
         }
@@ -709,6 +729,9 @@ impl FlashSale {
             return;
         }
         self.emit_pod_event(now, d, local_slot, PodEventKind::Terminating);
+        if let Workload::Worker(w) = self.topo.k8s.deployments[d].workload {
+            self.worker_offline(ctx, w, local_slot as usize);
+        }
         if term.endpoint_lag_ms == 0 {
             self.endpoint_remove(d, local_slot);
         } else {
@@ -782,18 +805,19 @@ impl FlashSale {
             p.ejected_until = 0;
             p.ejection_count = 0;
             let cfg = &self.topo.k8s.deployments[d].cfg;
-            let co_ix = self.topo.k8s.deployments[d].checkout;
-            let global_replica = self.checkouts[co_ix].first_replica + local_slot as usize;
-            let threads_per = self.topo.checkouts[co_ix].cfg.threads_per_replica;
+            let workload = self.topo.k8s.deployments[d].workload;
+            let threads_per = match workload {
+                Workload::Checkout(c) => self.topo.checkouts[c].cfg.threads_per_replica,
+                Workload::Worker(w) => self.topo.workers[w].cfg.concurrency,
+            };
             p.cpu_slots = cfg
                 .cpu_limit_millis
                 .map(|lim| Servers::new(lim.div_ceil(1000), threads_per as usize));
             Self::record_ready_bounds(&mut k8s.deps[d], &k8s.pods);
             Some((
                 d,
-                co_ix,
+                workload,
                 local_slot,
-                global_replica,
                 node,
                 cfg.cpu_request_millis.unwrap_or(0),
                 cfg.memory_request_mib,
@@ -801,34 +825,39 @@ impl FlashSale {
         }) else {
             return;
         };
-        let (d, co_ix, local_slot, global_replica, node, cpu_req, mem_req) = info;
+        let (d, workload, local_slot, node, cpu_req, mem_req) = info;
         self.endpoint_remove(d, local_slot);
 
         let mut killed_work = 0u32;
-        let co_box = self.topo.checkouts[co_ix].box_ix as u16;
-        for a in 0..self.attempts.len() {
-            let at = &self.attempts[a];
-            if at.replica == global_replica as u32 && !at.server_done && !at.killed {
-                killed_work += 1;
-                self.kill_attempt(ctx, a as u32, co_ix, co_box);
+        if let Workload::Checkout(co_ix) = workload {
+            let global_replica = self.checkouts[co_ix].first_replica + local_slot as usize;
+            let co_box = self.topo.checkouts[co_ix].box_ix as u16;
+            for a in 0..self.attempts.len() {
+                let at = &self.attempts[a];
+                if at.replica == global_replica as u32 && !at.server_done && !at.killed {
+                    killed_work += 1;
+                    self.kill_attempt(ctx, a as u32, co_ix, co_box);
+                }
             }
-        }
 
-        self.replicas[global_replica].threads.clear();
-        self.replicas[global_replica].inflight = 0;
-        if let Some(p) = self.topo.checkouts[co_ix].pooler {
-            self.replicas[global_replica]
-                .pool
-                .close_all(&mut self.poolers[p].client_gate);
-            self.pooler_gauges(ctx, p);
-        } else {
-            let s = self.topo.checkouts[co_ix].store;
-            if s < self.gates.len() {
+            self.replicas[global_replica].threads.clear();
+            self.replicas[global_replica].inflight = 0;
+            if let Some(p) = self.topo.checkouts[co_ix].pooler {
                 self.replicas[global_replica]
                     .pool
-                    .close_all(&mut self.gates[s]);
-                self.store_gauges(ctx, s);
+                    .close_all(&mut self.poolers[p].client_gate);
+                self.pooler_gauges(ctx, p);
+            } else {
+                let s = self.topo.checkouts[co_ix].store;
+                if s < self.gates.len() {
+                    self.replicas[global_replica]
+                        .pool
+                        .close_all(&mut self.gates[s]);
+                    self.store_gauges(ctx, s);
+                }
             }
+        } else if let Workload::Worker(w) = workload {
+            self.worker_offline(ctx, w, local_slot as usize);
         }
 
         if node != u32::MAX && reason != KillReason::Liveness {

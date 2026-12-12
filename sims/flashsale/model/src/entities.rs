@@ -56,6 +56,11 @@ impl<T> Slab<T> {
         self.live[id as usize] = false;
     }
 
+    /// A cancelled job can still have payment callbacks addressed to its old ID.
+    pub(crate) fn retire(&mut self, id: u32) {
+        self.live[id as usize] = false;
+    }
+
     /// Every live item, in id order.
     pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.items
