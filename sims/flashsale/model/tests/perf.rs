@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{preset, request, run, scenario_file};
+use common::{k8s_preset_request, preset, request, run, scenario_file};
 
 #[test]
 #[ignore]
@@ -21,4 +21,33 @@ fn default_scenario_under_one_second() {
         r.summary.events_processed
     );
     assert!(el < std::time::Duration::from_secs(1), "{el:?}");
+}
+
+#[test]
+#[ignore]
+fn preset_08_under_one_second() {
+    let req = request(
+        preset("08-redis-queue"),
+        scenario_file("alibaba-2012-mini"),
+        "000000000000002a",
+        60_000,
+    );
+    let t = std::time::Instant::now();
+    let r = run(&req);
+    let el = t.elapsed();
+    println!("preset 08: {} events in {el:?}", r.summary.events_processed);
+    assert!(el < std::time::Duration::from_secs(1), "{el:?}");
+}
+
+#[test]
+#[ignore]
+fn heaviest_k8s_preset_under_three_seconds() {
+    for stem in ["11-k8s-hpa-spike", "16-k8s-liveness-db"] {
+        let req = k8s_preset_request(stem);
+        let t = std::time::Instant::now();
+        let r = run(&req);
+        let el = t.elapsed();
+        println!("{stem}: {} events in {el:?}", r.summary.events_processed);
+        assert!(el < std::time::Duration::from_secs(3), "{stem} {el:?}");
+    }
 }

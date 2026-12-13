@@ -31,7 +31,7 @@ pub use run::{
     BucketSnapshot, EngineInfo, EngineKind, HistSummary, RunOptions, RunRequest, RunSummary,
     RunUpdate,
 };
-pub use run_file::{AppliedFault, Environment, LedgerSummary, RunFile, RunMode};
+pub use run_file::{AppliedFault, Environment, KubeEnvironment, LedgerSummary, RunFile, RunMode};
 pub use seed::Seed;
 pub use toy::ToyParams;
 

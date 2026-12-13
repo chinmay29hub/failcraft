@@ -26,7 +26,9 @@ The scenario `faults` field and this box are planned.
 
 ## Settings
 
-Planned: fault type, target role, start time, duration, and fault parameters (latency amount, loss share).
+- `target`: link role targeted by the fault (`stock_store`, `order_store`, `payment_provider`, `manages`, or HTTP ingress; default `stock_store`)
+- `at_ms`: virtual start time of the fault event (default `20000`, u32, ms)
+- `fault`: fault variant (`pod_kill` with `count`; `latency` default `40000` ms adding `2s`; `loss` with `duration_ms` and `prob`; `reset` with `duration_ms` and `prob`; or `partition` with `duration_ms`)
 
 ## Failure modes
 

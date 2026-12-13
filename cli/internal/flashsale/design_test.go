@@ -195,3 +195,20 @@ func TestResolveScenario(t *testing.T) {
 		t.Errorf("unknown scenario → %v, want the available names", err)
 	}
 }
+
+func TestUnsupportedCheckoutSimulationKnobs(t *testing.T) {
+	raw := setBox(t, presetRaw(t, 1), "checkout", func(b map[string]any) {
+		b["gc_pause"] = map[string]any{"kind": "pauses"}
+		b["stock_check"] = "replica"
+	})
+	design, err := ParseDesign(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(design.Unsupported(), "\n")
+	for _, want := range []string{"gc_pause runs in simulation only", "stock_check replica runs in simulation only"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Unsupported() = %q, missing %q", got, want)
+		}
+	}
+}

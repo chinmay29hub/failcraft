@@ -157,7 +157,13 @@ mod tests {
 
     #[test]
     fn flashsale_runs_on_both_engines() {
-        let mut req = golden_request("flashsale");
+        let presets = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/goldens/flashsale-presets.json"
+        );
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(presets).unwrap()).unwrap();
+        let mut req = file["cases"][0]["request"].clone();
         req["engine"] = "flow".into();
         req["duration_ms"] = 1000.into();
         let mut r = create_runner(&req.to_string()).unwrap();

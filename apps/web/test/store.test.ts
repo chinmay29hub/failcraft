@@ -382,3 +382,22 @@ test("a flow run has no token track", () => {
   s.getState().runStarted(toRunRequest(s.getState().doc), "r2");
   expect(s.getState().run.tokens).toBeDefined();
 });
+
+test("connect accepts an explicit role and setLinkRole switches or rejects with notice", () => {
+  const s = fresh();
+  const co = s.getState().addBox("checkout", { x: 0, y: 0 });
+  const pg = boxId(s.getState().doc, "postgres");
+  expect(s.getState().connect(co, pg, "order_store")).toEqual({ ok: true, role: "order_store" });
+  expect(s.getState().setLinkRole(`${co}->${pg}`, "stock_store")).toEqual({
+    ok: true,
+    role: "stock_store",
+  });
+  expect(params(s.getState().doc).design.links).toContainEqual({
+    from: co,
+    to: pg,
+    role: "stock_store",
+  });
+  const bad = s.getState().setLinkRole(`${co}->${pg}`, "payment_provider");
+  expect(bad.ok).toBe(false);
+  expect(s.getState().notice?.tone).toBe("error");
+});

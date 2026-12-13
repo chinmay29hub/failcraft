@@ -28,7 +28,10 @@ sources:
 
 ## Settings
 
-Planned: hold TTL, sweep interval, and the policy for payments arriving after expiry. The scenario compares payment latency and failure against TTL (spec 7.4).
+- `interval_ms`: period between expiry sweeps on the order store (u32, ms)
+- `batch`: maximum expired pending orders claimed (`FOR UPDATE SKIP LOCKED`), cancelled, and restored per sweep (u32, orders)
+
+Connects via `order_store` to the SQL order store and `stock_store` to the stock store; holds expire after the scenario's `payment_window_ms`.
 
 ## Failure modes
 

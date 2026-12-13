@@ -4,8 +4,8 @@ title: "GitHub, August 17 2026: a sidecar concurrency limit nobody scaled"
 company: GitHub
 year: 2026
 summary: "A service-mesh sidecar hit its concurrency limit and did not scale, load balancers ran out of flow capacity, and a latent client retry bug amplified traffic."
-presets: []
-scenario: null
+presets: [13-k8s-sidecar-limit]
+scenario: k8s-steady
 tags: [service-mesh, autoscaling, kubernetes, retries, load-balancer, concurrency]
 sources:
   - title: "GitHub availability report: August 2026"
@@ -34,11 +34,7 @@ The research records the causes and the scale of the impact but not GitHub's rem
 
 ## Reproduce it in Failcraft
 
-No flash-sale preset covers this, and there is no scenario for it yet: a dedicated scenario is coming in a later release. You can approximate the mechanism now:
-
-- Place a Service mesh box (optional, full profile) in front of a checkout service and set a sidecar concurrency limit below peak demand.
-- Add an Autoscaler box that scales on CPU, and notice it does not react while the sidecar queue grows.
-- On the Buyers box, set a client retry policy with no backoff, then compare with exponential backoff and full jitter. Watch the retry share of total traffic and time to recover once demand falls.
+Run `13-k8s-sidecar-limit` against `k8s-steady`: the service mesh sidecar's concurrency ceiling saturates (`mesh_overflow_total`), CPU usage stays low so HPA never scales out, and client retries amplify pressure. Raise `mesh.sidecar.max_concurrency` to 16 and compare: overflows drop to zero.
 
 ## Sources
 

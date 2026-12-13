@@ -7,6 +7,7 @@ import {
   canConnect,
   fmtCount,
   hotBoxes,
+  resolveConnectTarget,
 } from "@failcraft/sim-flashsale-ui";
 import {
   Background,
@@ -188,12 +189,18 @@ function CanvasInner() {
   );
   const currentDesign = useCallback(() => params(store.getState().doc).design, [store]);
   const isValidConnection = useCallback(
-    (c: Connection | Edge) => canConnect(currentDesign(), c.source, c.target).ok,
+    (c: Connection | Edge) => {
+      const d = currentDesign();
+      return canConnect(d, c.source, resolveConnectTarget(d, c.source, c.target)).ok;
+    },
     [currentDesign],
   );
   const onConnect = useCallback(
-    (c: Connection) => store.getState().connect(c.source, c.target),
-    [store],
+    (c: Connection) => {
+      const d = currentDesign();
+      store.getState().connect(c.source, resolveConnectTarget(d, c.source, c.target));
+    },
+    [store, currentDesign],
   );
   const onConnectEnd = useCallback(
     (_: unknown, st: FinalConnectionState) => {

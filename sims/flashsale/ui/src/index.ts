@@ -2,6 +2,7 @@ export * from "./capabilities";
 export * from "./catalogue";
 export * from "./compare";
 export * from "./format";
+export * from "./groups";
 export * from "./hints";
 export * from "./layout";
 export * from "./metrics";

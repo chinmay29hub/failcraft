@@ -27,7 +27,9 @@ sources:
 
 ## Settings
 
-Planned: per-probe enable, what each probe checks (process, DB), period, timeout, and failure threshold.
+- `liveness`: liveness probe (`enabled` default `true`, `check` `database` or `process` default `database`, `initial_delay_ms` `0`, `period_ms` `10000`, `timeout_ms` `1000`, `failure_threshold` `3`)
+- `readiness`: readiness probe (`enabled` default `true`, `check` default `process`, `initial_delay_ms` `0`, `period_ms` `10000`, `timeout_ms` `1000`, `failure_threshold` `3`)
+- `startup`: startup probe gating readiness and liveness until the first check passes (`enabled` default `false`, `check` default `process`, `initial_delay_ms` `0`, `period_ms` `10000`, `timeout_ms` `1000`, `failure_threshold` `3`)
 
 ## Failure modes
 

@@ -13,8 +13,11 @@ year: <number | null> # null when no source gives a year (e.g. amazon-lightning-
 summary: "<one sentence>"
 presets: [<ids>] # from: 01-naive-rmw, 02-select-for-update, 03-optimistic-retry,
   # 04-conditional-update, 05-group-commit, 06-row-per-unit,
-  # 07-bucketed, 08-redis-queue, 09-waiting-room, 10-lottery
-  # [] when no preset fits (k8s, retry and probe stories)
+  # 07-bucketed, 08-redis-queue, 09-waiting-room, 10-lottery,
+  # 11-k8s-hpa-spike, 12-k8s-rolling-headroom, 13-k8s-sidecar-limit,
+  # 14-k8s-replica-connections, 15-k8s-deploy-smaller, 16-k8s-liveness-db,
+  # 17-k8s-retry-amplification
+  # [] when no preset fits (edge/lottery stories)
 scenario: <scenario id | null> # e.g. alibaba-2012-mini; null otherwise
 tags: [<lowercase tags>]
 sources: # [] allowed only when no URL exists; say so in the body

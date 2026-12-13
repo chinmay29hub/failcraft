@@ -574,3 +574,32 @@ func TestRenderTargets(t *testing.T) {
 		t.Error(`target "docker" differs from ""`)
 	}
 }
+
+func TestRenderAsyncPayment(t *testing.T) {
+	raw := setBox(t, presetRaw(t, 1), "pay", func(b map[string]any) {
+		b["error_prob"] = 0.1
+		b["unknown_outcome_prob"] = 0.2
+		b["rate_limit_per_s"] = 50
+		b["capture"] = map[string]any{"kind": "delayed", "after_ms": 1000, "auto_void_ms": 600000}
+		b["pending"] = map[string]any{"kind": "on", "status_check": map[string]any{
+			"first_after_ms": 60000, "interval_ms": 30000, "max_checks": 3,
+		}}
+		b["webhooks"] = map[string]any{"kind": "on"}
+	})
+	svcs := servicesOf(t, raw)
+	pay := byName(t, svcs, "pay")
+	p := jsonOf(t, []byte(pay.Env["FAILCRAFT_CONFIG"])).(map[string]any)
+	if p["webhook_url"] != "http://lb:8080/webhooks/payments" || p["rate_limit_per_s"] != float64(50) ||
+		p["error_prob"] != 0.1 || p["unknown_outcome_prob"] != 0.2 {
+		t.Fatalf("fakepay options: %v", p)
+	}
+	if _, depends := pay.DependsOn["lb"]; depends {
+		t.Fatal("fakepay must not depend on its webhook target")
+	}
+	c := jsonOf(t, []byte(byName(t, svcs, "checkout-1").Env["FAILCRAFT_CONFIG"])).(map[string]any)
+	link := c["payment"].(map[string]any)
+	if link["capture"] != "delayed" || link["capture_after_ms"] != float64(1000) ||
+		!reflect.DeepEqual(link["status_check"], p["pending"].(map[string]any)["status_check"]) {
+		t.Fatalf("checkout payment link: %v", link)
+	}
+}

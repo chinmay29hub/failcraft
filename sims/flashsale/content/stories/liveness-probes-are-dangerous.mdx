@@ -4,8 +4,8 @@ title: "Zalando: liveness probes are dangerous"
 company: Zalando
 year: null
 summary: "A Zalando engineer's argument that a liveness probe checking a shared dependency can turn one database hiccup into a fleet-wide restart storm."
-presets: []
-scenario: null
+presets: [16-k8s-liveness-db]
+scenario: k8s-steady
 tags: [probes, kubernetes, cascading-failure, connections, restarts]
 sources:
   - title: "Kubernetes liveness probes are dangerous (Henning Jacobs)"
@@ -30,11 +30,7 @@ The research records the failure mode, not a full list of remedies. The direct f
 
 ## Reproduce it in Failcraft
 
-No flash-sale preset covers this and there is no scenario yet; one is coming in a later release. The Health probes toggles exist on Failcraft services:
-
-- Turn on a liveness check that queries the database, with a 1 s timeout and no startup probe.
-- Add latency to the database with the chaos box and watch pods restart together, the CrashLoopBackOff delay grow, and the surviving pods saturate.
-- Switch the probe to a local-only check and repeat; compare error rate and recovery time.
+Run `16-k8s-liveness-db` against `k8s-steady`: chaos injects database latency at `20 s`, tripping the database-backed liveness probes and restarting every pod in lockstep. Switch `probes.liveness.check` to `process` and repeat: pod restarts drop to zero.
 
 ## Sources
 

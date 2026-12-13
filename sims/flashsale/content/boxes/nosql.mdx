@@ -26,7 +26,15 @@ sources:
 
 ## Settings
 
-Planned: store flavour (DynamoDB, Cassandra, Aerospike behaviour), bucket count for counters, per-item write limit, and conditional-write retry policy.
+- `flavor`: NoSQL engine behaviour:
+  - `dynamodb`: per-item token bucket of `item_wcu` (u32, writes/s; DynamoDB per-partition limit is 1,000 WCU), returning retryable `throttled` errors when empty
+  - `cassandra_lwt`: serialized Paxos compare-and-set costing `rounds` (u32, round trips) times `rtt` (`Dist`, ns) plus one extra `rtt` per queued proposal; proposals not started within `cas_timeout_ms` (u32, ms) return `cas_timeout` (unknown outcome) while staying queued
+- `op_time`: read or write operation latency for DynamoDB (`Dist`, ns)
+- `strategy`: stock strategy (constrained by the NoSQL capability matrix):
+  - `naive_rmw`: read item, app round trip, then put item
+  - `optimistic`: version-checked conditional write with `max_retries` (u32, retries)
+  - `conditional_update`: conditional write checking `stock >= 1`
+  - `bucketed`: sharded across `buckets` (u32, 1 to 1024 buckets) with up to `probes` (u32, 1 to `buckets` probes) per attempt
 
 ## Failure modes
 

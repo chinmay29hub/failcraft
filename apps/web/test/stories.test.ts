@@ -43,7 +43,7 @@ describe("library helpers", () => {
 
   it("storiesByPreset has every preset key and groups stories under each", () => {
     const m = storiesByPreset(mut as never);
-    expect(m.size).toBe(10);
+    expect(m.size).toBe(17);
     expect(m.get("01-naive-rmw")).toEqual([mut[0], mut[2]]);
     expect(m.get("05-group-commit")).toEqual([mut[0]]);
     expect(m.get("10-lottery")).toEqual([]);

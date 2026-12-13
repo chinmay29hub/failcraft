@@ -97,7 +97,7 @@ export function SchemaField(props: SchemaFieldProps) {
                 key={name}
                 {...props}
                 schema={sub}
-                value={(value as Record<string, unknown>)[name]}
+                value={(value as Record<string, unknown> | undefined)?.[name]}
                 path={[...path, name]}
                 hintKey={`${hintKey}.${name}`}
               />
@@ -149,7 +149,7 @@ export function SchemaField(props: SchemaFieldProps) {
               key={name}
               {...props}
               schema={sub}
-              value={(value as Record<string, unknown>)[name]}
+              value={(value as Record<string, unknown> | undefined)?.[name]}
               path={[...path, name]}
               hintKey={`${hintKey}.${name}`}
             />

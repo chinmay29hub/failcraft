@@ -141,10 +141,18 @@ func (s *Store) reserve(ctx context.Context, tx pgx.Tx, a Attempt) (Result, erro
 
 // Confirm moves a pending order to confirmed in one transaction; a no-op when not pending.
 func (s *Store) Confirm(ctx context.Context, order uint64, paymentID string) error {
-	return s.inTx(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, sqlConfirm, order, paymentID)
+	_, err := s.confirmPending(ctx, order, paymentID)
+	return err
+}
+
+func (s *Store) confirmPending(ctx context.Context, order uint64, paymentID string) (bool, error) {
+	var changed bool
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		result, err := tx.Exec(ctx, sqlConfirm, order, paymentID)
+		changed = result.RowsAffected() > 0
 		return err
 	})
+	return changed, err
 }
 
 // Cancel marks a pending order cancelled and restores its qty with the strategy's own write, in

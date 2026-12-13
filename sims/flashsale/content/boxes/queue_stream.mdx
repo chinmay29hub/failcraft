@@ -32,7 +32,14 @@ sources:
 
 ## Settings
 
-Planned: broker flavour, partition count, replication and acknowledgement mode, consumer group protocol, prefetch or ack limits, and dead-letter policy.
+- `broker`: broker flavour and delivery settings:
+  - `kafka`: `partitions` (u32, 1 to 1024 partitions), `key` (`sku` hashes by SKU id onto one partition, or `order` spreads by order id), `rebalance` (`classic` stop-the-world or `consumer` KIP-848 incremental), `rebalance_ms` (u32, ms pause during rebalance), `commit` (`after_process` or `before_process` offset commit), and `consumer` (`group` blocks a partition on poison messages, or `share` locks each message for 30 s and sends to DLQ after 5 deliveries)
+  - `rabbitmq`: `prefetch` (u32, max unacked messages per consumer), `delivery_limit` (u32, deliveries before dead-lettering or dropping), `dead_letter` (bool, dead-letter at `delivery_limit` when true, else drop), and `memory_alarm_msgs` (u32, ready messages that block publishers until drained)
+  - `nats`: `ack_wait_ms` (u32, ms before redelivering an unacked message), `max_deliver` (u32, max deliveries before stopping; no DLQ), and `max_ack_pending` (u32, max unacked messages across the consumer)
+  - `redis_streams`: `autoclaim_idle_ms` (u32, ms a pending entry stays idle before `XAUTOCLAIM`) and `autoclaim_interval_ms` (u32, ms between `XAUTOCLAIM` sweeps)
+  - `sqs`: `visibility_timeout_ms` (u32, ms before an unacknowledged message becomes visible again), `max_receive_count` (u32, receives before dead-lettering), and `dead_letter` (bool, send to DLQ after `max_receive_count` when true, else keep redelivering)
+- `publish_time`: time to publish a message and receive the broker ack (`Dist`, ns)
+- `deliver_time`: broker-to-consumer delivery latency (`Dist`, ns)
 
 ## Failure modes
 

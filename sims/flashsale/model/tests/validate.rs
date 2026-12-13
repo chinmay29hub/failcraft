@@ -652,7 +652,7 @@ fn topology_resolves_preset_08() {
 fn box_defaults_cover_every_kind_and_swaps_validate() {
     let d = testdata("flashsale/box-defaults.json");
     let kinds: Vec<&str> = d.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(kinds.len(), 15);
+    assert_eq!(kinds.len(), 22);
     for kind in ["mysql", "distributed_sql", "nosql"] {
         let mut design = preset("04-conditional-update");
         let mut b = d[kind].clone();

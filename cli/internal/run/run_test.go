@@ -158,3 +158,38 @@ func TestSnapshotNotFoundMeansOlderImages(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestSettleKeepsScheduledWorkInTheLedger(t *testing.T) {
+	checkout := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/admin/snapshot":
+			_, _ = fmt.Fprint(w, `{"inflight":0}`)
+		case "/admin/background":
+			_, _ = fmt.Fprint(w, `{"outstanding":1}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(checkout.Close)
+	pay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/admin/snapshot" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"inflight":0,"scheduled":2}`)
+	}))
+	t.Cleanup(pay.Close)
+	d := Deps{HTTP: http.DefaultClient, Endpoints: Endpoints{Checkouts: []string{checkout.URL}, Fakepay: pay.URL}}
+	n, err := d.settle(t.Context(), 30*time.Millisecond)
+	if n != 3 || err != nil {
+		t.Fatalf("settled with %d remaining and %v, want 3 and no error", n, err)
+	}
+}
+
+func TestSettleRejectsRequestsStillInFlight(t *testing.T) {
+	checkout := inflightServer(t, &callLog{}, "checkout", 2)
+	d := Deps{HTTP: http.DefaultClient, Endpoints: Endpoints{Checkouts: []string{checkout.URL}}}
+	if _, err := d.settle(t.Context(), 30*time.Millisecond); err == nil || !strings.Contains(err.Error(), "2 requests in flight") {
+		t.Fatalf("err = %v", err)
+	}
+}

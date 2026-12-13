@@ -26,7 +26,13 @@ sources:
 
 ## Settings
 
-Planned: pool mode (session or transaction), pool size, client limit, and whether pinning features are in use.
+- `flavor`: pooler implementation (`pgbouncer` for `postgres` or `yugabyte`, `proxysql` for `mysql` or `tidb`, or `rds_proxy` for `postgres` or `mysql`)
+- `mode`: pooling mode: `session` (keeps one server connection per client for the run) or `transaction` (takes a server connection at the first statement and returns it at commit or abort; breaks session advisory locks)
+- `pool_size`: server connections opened lazily against the upstream database's `max_connections` (u32, connections)
+- `max_client_conn`: client connection gate above which callers receive `too_many_clients` (u32, connections)
+- `pin_prob`: per-transaction probability that `proxysql` or `rds_proxy` pins a client connection to its server connection for the rest of the run; must be `0` for `pgbouncer` (f64, 0 to 1)
+
+Links via `upstream` to one SQL store (`postgres`, `mysql`, or `distributed_sql`).
 
 ## Failure modes
 

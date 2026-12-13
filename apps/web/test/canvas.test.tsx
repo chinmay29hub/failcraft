@@ -68,8 +68,7 @@ test("buyers is disabled in the menu when the design has one", async () => {
   expect(buyers).toHaveAttribute("aria-disabled", "true");
   expect(buyers).toHaveTextContent("Only one buyers box per design");
   const postgres = screen.getByRole("option", { name: /Postgres/ });
-  expect(postgres).toHaveAttribute("aria-disabled", "true");
-  expect(postgres).toHaveTextContent("Only one postgres box per design");
+  expect(postgres).not.toHaveAttribute("aria-disabled", "true");
   expect(screen.getByRole("option", { name: /Checkout/ })).not.toHaveAttribute(
     "aria-disabled",
     "true",
@@ -186,4 +185,38 @@ test("a flow run mounts no token layer and shows no legend", async () => {
 test("no run, no token legend", () => {
   render(ui());
   expect(screen.queryByText(/requests$/)).toBeNull();
+});
+
+test("AddBoxMenu lists Kubernetes boxes and SmartBoxNode renders deployment pod rows", async () => {
+  const user = userEvent.setup();
+  const k8s = presetDoc("16-k8s-liveness-db");
+  const store = createWorkspaceStore(k8s);
+  store.getState().runStarted(store.getState().doc.request, "r1");
+  store.getState().runBuckets(
+    [
+      {
+        start_ns: 0,
+        end_ns: 1e8,
+        counters: {},
+        histograms: {},
+        gauges: {
+          'pod_phase{box="dep",pod="0"}': 4,
+          'pod_cpu_pct{box="dep",pod="0"}': 64,
+          'pod_phase{box="dep",pod="1"}': 6,
+        },
+      },
+    ],
+    "r1",
+  );
+  render(ui(store));
+  const pod0 = await screen.findByTestId("pod-dep-0");
+  expect(pod0).toHaveAttribute("data-phase", "ready");
+  expect(pod0).toHaveTextContent("64%");
+  const pod1 = screen.getByTestId("pod-dep-1");
+  expect(pod1).toHaveAttribute("data-phase", "backoff");
+  expect(pod1).toHaveTextContent("backoff");
+
+  await user.keyboard("{Control>}k{/Control}");
+  expect(await screen.findByRole("option", { name: /Deployment/ })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: /Chaos/ })).toBeInTheDocument();
 });

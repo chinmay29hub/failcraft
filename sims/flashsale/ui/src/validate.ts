@@ -1,5 +1,5 @@
-import type { Design, Role } from "@failcraft/schema-ts";
-import { supportedIsolations, supportedStrategies } from "./capabilities";
+import type { BoxSpec, Design, Role } from "@failcraft/schema-ts";
+import { supportedIsolationsFor, supportedStrategiesFor } from "./capabilities";
 import type { BoxKind } from "./catalogue";
 import { ROLE_TABLE } from "./roles";
 
@@ -11,26 +11,50 @@ export interface Issue {
 const MAX_LB_CHAIN = 4;
 const IDENT = /^[a-z][a-z0-9-]{0,31}$/;
 
+const STORE_KINDS = new Set<BoxKind>(["postgres", "mysql", "distributed_sql", "nosql", "cache_kv"]);
+
+function capName(b: BoxSpec): string {
+  if (b.kind === "postgres" || b.kind === "mysql") return b.kind;
+  if ("flavor" in b) return typeof b.flavor === "string" ? b.flavor : b.flavor.kind;
+  return b.kind;
+}
+
+function poolerName(flavor: string): string {
+  if (flavor === "pgbouncer") return "pgbouncer";
+  if (flavor === "proxysql") return "proxysql";
+  return "rds_proxy";
+}
+
+function fronts(flavor: string, targetKind: BoxKind): boolean {
+  if (flavor === "pgbouncer") return targetKind === "postgres";
+  if (flavor === "proxysql") return targetKind === "mysql";
+  return targetKind === "postgres" || targetKind === "mysql";
+}
+
+function hasAsyncReplication(b: BoxSpec): boolean {
+  return "replication" in b && b.replication !== undefined && b.replication.kind === "async";
+}
+
 /**
- * Mirrors the graph rules of `validate.rs`: engine wording verbatim, issues in the engine's check
- * order (so `issues[0]` is the engine's first error), every issue reported. Value rules (counts,
- * probabilities, pool cap, unique_constraint limits) stay engine-only: the engine reports them at
- * Run with the box id (P3a-8).
+ * Mirrors the graph & capability rules of `validate.rs` and `k8s/topo.rs`: engine wording verbatim.
  */
 export function validateDesign(d: Design): Issue[] {
   const issues: Issue[] = [];
   const boxIssue = (box: string, rest: string) => issues.push({ box, message: `${box}: ${rest}` });
+  const byId = new Map<string, BoxSpec>();
   const kinds = new Map<string, BoxKind>();
 
   for (const b of d.boxes) {
     if (kinds.has(b.id)) boxIssue(b.id, "duplicate box id");
-    else kinds.set(b.id, b.kind);
+    else {
+      kinds.set(b.id, b.kind);
+      byId.set(b.id, b);
+    }
     if (!IDENT.test(b.id)) {
       boxIssue(b.id, "box ids use lowercase letters, digits and dashes (max 32).");
     }
   }
 
-  // Unknown endpoints and duplicates first, then the role table over the survivors (as the engine).
   const seen = new Set<string>();
   const known: typeof d.links = [];
   for (const l of d.links) {
@@ -47,8 +71,9 @@ export function validateDesign(d: Design): Issue[] {
     seen.add(key);
     known.push(l);
   }
-  // Links with an allowed role feed the graph rules.
+
   const out = new Map<string, Map<Role, string[]>>();
+  const validLinks: typeof d.links = [];
   for (const l of known) {
     const f = kinds.get(l.from);
     const t = kinds.get(l.to);
@@ -58,22 +83,26 @@ export function validateDesign(d: Design): Issue[] {
       const roles = out.get(l.from) ?? new Map<Role, string[]>();
       roles.set(l.role, [...(roles.get(l.role) ?? []), l.to]);
       out.set(l.from, roles);
+      validLinks.push(l);
     }
   }
 
   const buyers = d.boxes.filter((b) => b.kind === "buyers");
-  if (buyers.length !== 1)
+  if (buyers.length !== 1) {
     issues.push({ message: `design: expected exactly one buyers box, found ${buyers.length}` });
-  if (d.boxes.filter((b) => b.kind === "postgres").length > 1)
-    issues.push({ message: "design: at most one postgres box in P2a" });
+  }
 
   const to = (id: string, role: Role) => out.get(id)?.get(role) ?? [];
+  const has = (id: string, role: Role) => to(id, role).length > 0;
+  const into = (id: string, role: Role) => validLinks.some((l) => l.to === id && l.role === role);
+  const callers = (id: string, role: Role) =>
+    validLinks.filter((l) => l.to === id && l.role === role).map((l) => l.from);
 
   for (const b of buyers) {
     if (to(b.id, "http").length !== 1) boxIssue(b.id, "needs exactly one http link");
   }
   for (const b of d.boxes) {
-    if (b.kind === "load_balancer" && to(b.id, "http").length === 0) {
+    if ((b.kind === "load_balancer" || b.kind === "gateway") && to(b.id, "http").length === 0) {
       boxIssue(b.id, "needs at least one http target");
     }
   }
@@ -99,19 +128,223 @@ export function validateDesign(d: Design): Issue[] {
       if (!reached.has(b.id)) boxIssue(b.id, "not reachable from buyers");
       if (to(b.id, "stock_store").length !== 1)
         boxIssue(b.id, "needs exactly one stock_store link");
-      if (to(b.id, "payment_provider").length > 1)
+      if (to(b.id, "payment_provider").length > 1) {
         boxIssue(b.id, "at most one payment_provider link");
+      }
+    }
+  }
+
+  // P2b rule 1: poolers.
+  for (const b of d.boxes) {
+    if (b.kind === "connection_pooler") {
+      const ups = to(b.id, "upstream");
+      if (ups.length !== 1) boxIssue(b.id, "needs exactly one upstream link");
+      else {
+        const uk = kinds.get(ups[0]);
+        if (uk && !fronts(b.flavor, uk)) {
+          boxIssue(b.id, `${poolerName(b.flavor)} cannot front ${ups[0]} (${uk})`);
+        }
+      }
+    }
+  }
+  const resolve = (id: string) =>
+    kinds.get(id) === "connection_pooler" ? (to(id, "upstream")[0] ?? id) : id;
+
+  // P2b rule 2: single stock store & order store.
+  const sameStore = (role: Role): string | undefined => {
+    let found: string | undefined;
+    for (const l of validLinks) {
+      if (l.role !== role) continue;
+      const target = resolve(l.to);
+      if (found === undefined) found = target;
+      else if (found !== target) {
+        issues.push({
+          message: `design: every ${role} link must reach the same store (found ${found} and ${target})`,
+        });
+        return found;
+      }
+    }
+    return found;
+  };
+  const stock = sameStore("stock_store");
+  if (!stock) issues.push({ message: "design: needs a stock_store link" });
+  const orderTarget = sameStore("order_store");
+  const stockBox = stock ? byId.get(stock) : undefined;
+  const kvStock = stockBox?.kind === "cache_kv";
+
+  // P2b rule 3: where orders live.
+  if (kvStock) {
+    for (const b of d.boxes) {
+      if (b.kind === "checkout" && !has(b.id, "order_store") && !has(b.id, "queue_producer")) {
+        boxIssue(b.id, "a cache_kv stock store needs an order_store or queue_producer link");
+      }
+    }
+  } else if (stock) {
+    for (const b of d.boxes) {
+      const os = to(b.id, "order_store")[0];
+      if (os !== undefined && resolve(os) !== stock) {
+        boxIssue(b.id, `order_store must reach the stock store ${stock}`);
+      }
+    }
+  }
+  const order = kvStock ? (orderTarget ?? stock) : stock;
+  const checkoutDb = (id: string) =>
+    !kvStock ? stock : has(id, "order_store") ? order : undefined;
+
+  // P2b rule 4: direct publish vs outbox.
+  for (const b of d.boxes) {
+    if (b.kind !== "checkout") continue;
+    const qp = to(b.id, "queue_producer");
+    if (qp.length > 1) boxIssue(b.id, "at most one queue_producer link");
+    if (qp.length === 0 || !checkoutDb(b.id)) continue;
+    const relay = d.boxes.find(
+      (r) =>
+        r.kind === "outbox_relay" && to(r.id, "outbox_source").some((s) => resolve(s) === order),
+    );
+    if (relay) {
+      boxIssue(b.id, `publishes directly and through outbox relay ${relay.id}; pick one`);
+    }
+  }
+
+  // P2b rule 5: workers and queues.
+  for (const b of d.boxes) {
+    if (b.kind !== "worker") continue;
+    if (to(b.id, "queue_consumer").length !== 1) {
+      boxIssue(b.id, "needs exactly one queue_consumer link");
+    }
+    if (to(b.id, "order_store").length !== 1) boxIssue(b.id, "needs exactly one order_store link");
+    if (has(b.id, "payment_provider") && !has(b.id, "stock_store")) {
+      boxIssue(b.id, "a payment_provider link needs a stock_store link to restore stock");
     }
   }
   for (const b of d.boxes) {
-    if (b.kind === "postgres") {
-      const strategy = b.strategy.kind;
-      if (!supportedStrategies(b.kind).includes(strategy)) {
-        boxIssue(b.id, `strategy ${strategy} not supported by postgres`);
-      }
-      if (!supportedIsolations(b.kind).includes(b.isolation)) {
-        boxIssue(b.id, `isolation ${b.isolation} not supported by postgres`);
-      }
+    if (
+      b.kind === "queue_stream" &&
+      (!into(b.id, "queue_producer") || !into(b.id, "queue_consumer"))
+    ) {
+      boxIssue(b.id, "needs a queue_producer and a queue_consumer");
+    }
+  }
+
+  // P2b rule 6: outbox relays.
+  for (const b of d.boxes) {
+    if (b.kind !== "outbox_relay") continue;
+    const src = to(b.id, "outbox_source");
+    const qp = to(b.id, "queue_producer");
+    if (src.length !== 1 || qp.length !== 1) {
+      boxIssue(b.id, "needs exactly one outbox_source and one queue_producer link");
+    } else if (order && resolve(src[0]) !== order) {
+      boxIssue(b.id, `outbox_source must reach the order store ${order}`);
+    }
+  }
+
+  // P2b rules 7–8: redis_lock & replica stock checks.
+  const redisLock = stockBox && "strategy" in stockBox && stockBox.strategy.kind === "redis_lock";
+  for (const b of d.boxes) {
+    if (b.kind !== "checkout") continue;
+    const lock = has(b.id, "lock_backend");
+    if (redisLock && !lock) boxIssue(b.id, "strategy redis_lock needs a lock_backend link");
+    if (lock && !redisLock && stock)
+      boxIssue(b.id, `lock_backend link needs strategy redis_lock on ${stock}`);
+    if (b.stock_check === "replica" && stockBox && !hasAsyncReplication(stockBox)) {
+      boxIssue(b.id, `stock_check replica needs replication on ${stockBox.id}`);
+    }
+  }
+
+  // P2b rules 9–10: reconcilers & reservation expiry.
+  for (const b of d.boxes) {
+    if (b.kind !== "reconciler") continue;
+    if (b.repair_stock && !(has(b.id, "stock_store") && has(b.id, "order_store"))) {
+      boxIssue(b.id, "repair_stock needs a cache_kv stock_store link and an order_store link");
+    }
+    if (b.repair_payments && !(has(b.id, "order_store") && has(b.id, "payment_provider"))) {
+      boxIssue(b.id, "repair_payments needs order_store and payment_provider links");
+    }
+  }
+  const expiries = d.boxes.filter((b) => b.kind === "reservation_expiry");
+  for (const b of expiries) {
+    if (!has(b.id, "order_store") || !has(b.id, "stock_store")) {
+      boxIssue(b.id, "needs order_store and stock_store links");
+    }
+  }
+  if (expiries.length > 1) {
+    issues.push({ message: "design: at most one reservation_expiry box" });
+  }
+
+  // P2d K8s graph rules 1..12 (matches k8s/topo.rs).
+  if (d.boxes.filter((b) => b.kind === "cluster").length > 1) {
+    issues.push({ message: "design: at most one cluster box" });
+  }
+  for (const b of d.boxes) {
+    if (b.kind === "deployment" && to(b.id, "manages").length !== 1) {
+      boxIssue(b.id, "needs exactly one manages link");
+    }
+  }
+  for (const b of d.boxes) {
+    if ((b.kind === "checkout" || b.kind === "worker") && callers(b.id, "manages").length > 1) {
+      boxIssue(b.id, "managed by more than one deployment");
+    }
+  }
+  for (const b of d.boxes) {
+    if (b.kind === "autoscaler" && to(b.id, "scales").length !== 1) {
+      boxIssue(b.id, "needs exactly one scales link");
+    }
+  }
+  for (const b of d.boxes) {
+    if (b.kind === "deployment" && callers(b.id, "scales").length > 1) {
+      boxIssue(b.id, "scaled by more than one autoscaler");
+    }
+  }
+  for (const b of d.boxes) {
+    if (b.kind === "health_probes" && to(b.id, "probes").length !== 1) {
+      boxIssue(b.id, "needs exactly one probes link");
+    }
+  }
+  for (const b of d.boxes) {
+    if (b.kind === "deployment" && callers(b.id, "probes").length > 1) {
+      boxIssue(b.id, "more than one health_probes box");
+    }
+  }
+  for (const b of d.boxes) {
+    if (b.kind === "service_mesh" && to(b.id, "sidecar").length !== 1) {
+      boxIssue(b.id, "needs exactly one sidecar link");
+    }
+  }
+  for (const b of d.boxes) {
+    if (b.kind === "deployment" && callers(b.id, "sidecar").length > 1) {
+      boxIssue(b.id, "more than one service_mesh box");
+    }
+  }
+  for (const b of d.boxes) {
+    if (b.kind !== "chaos") continue;
+    const roleOk =
+      b.target === "checkout"
+        ? d.boxes.some((x) => x.kind === "checkout")
+        : b.target === "stock_store"
+          ? validLinks.some((l) => l.role === "stock_store")
+          : validLinks.some((l) => l.role === "payment_provider");
+    if (!roleOk) boxIssue(b.id, `no box plays ${b.target}`);
+    if (
+      b.fault.kind === "pod_kill" &&
+      !d.boxes.some(
+        (dep) =>
+          dep.kind === "deployment" &&
+          to(dep.id, "manages").some((t) => kinds.get(t) === "checkout"),
+      )
+    ) {
+      boxIssue(b.id, "pod_kill needs a checkout managed by a deployment");
+    }
+  }
+
+  // P2b rule 11: store capabilities.
+  for (const b of d.boxes) {
+    if (!STORE_KINDS.has(b.kind) || !("strategy" in b)) continue;
+    const strategy = b.strategy.kind;
+    if (!supportedStrategiesFor(b).includes(strategy)) {
+      boxIssue(b.id, `strategy ${strategy} not supported by ${capName(b)}`);
+    }
+    if ("isolation" in b && !supportedIsolationsFor(b).includes(b.isolation)) {
+      boxIssue(b.id, `isolation ${b.isolation} not supported by ${capName(b)}`);
     }
   }
   return issues;
@@ -119,7 +352,7 @@ export function validateDesign(d: Design): Issue[] {
 
 /** The box the engine's DFS names when it first meets an http cycle (roots and edges in order). */
 function findCycle(ids: string[], next: (id: string) => string[]): string | undefined {
-  const state = new Map<string, 1 | 2>(); // 1 on the stack, 2 done
+  const state = new Map<string, 1 | 2>();
   let hit: string | undefined;
   const visit = (v: string): boolean => {
     if (state.get(v) === 1) {
@@ -136,13 +369,14 @@ function findCycle(ids: string[], next: (id: string) => string[]): string | unde
   return hit;
 }
 
-/** Load balancers on the longest http path starting at `id`. Call only on an acyclic graph. */
+/** Load balancers / gateways on the longest http path starting at `id`. Call only on an acyclic graph. */
 function lbDepth(id: string, kinds: Map<string, BoxKind>, next: (id: string) => string[]): number {
   const memo = new Map<string, number>();
   const go = (v: string): number => {
     const hit = memo.get(v);
     if (hit !== undefined) return hit;
-    const d = Math.max(0, ...next(v).map(go)) + (kinds.get(v) === "load_balancer" ? 1 : 0);
+    const isHop = kinds.get(v) === "load_balancer" || kinds.get(v) === "gateway";
+    const d = Math.max(0, ...next(v).map(go)) + (isHop ? 1 : 0);
     memo.set(v, d);
     return d;
   };

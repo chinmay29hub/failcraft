@@ -32,7 +32,13 @@ sources:
 
 ## Settings
 
-Planned: mode (polling or CDC), poll interval and batch size, and relay crash or outage schedule.
+- `mode`: relay mechanism:
+  - `polling`: queries the order store every `interval_ms` (u32, ms) for up to `batch` (u32, rows) unsent outbox rows (`FOR UPDATE SKIP LOCKED`), publishes them, and marks them sent
+  - `cdc`: publishes each committed outbox row after `lag` (`Dist`, ns) without polling queries; tracks retained WAL rows until acknowledged
+- `crash_prob`: probability per polling batch or CDC row of crashing after publishing and before marking sent/acked, replaying duplicates on restart (f64, 0 to 1)
+- `restart_ms`: downtime before a crashed relay restarts (u32, ms)
+
+Connects via `outbox_source` to the SQL order store (or a pooler fronting it) and `queue_producer` to a `queue_stream`.
 
 ## Failure modes
 

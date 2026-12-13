@@ -88,6 +88,7 @@ pub enum Outcome {
     PaymentFailed,
     Error,
     Timeout,
+    Pending,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -158,4 +159,8 @@ pub enum PaymentStatus {
     Captured,
     Declined,
     Failed,
+    Pending,
+    Authorized,
+    Voided,
+    Refunded,
 }

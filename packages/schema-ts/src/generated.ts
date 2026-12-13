@@ -8,7 +8,12 @@ export type AbortReason =
   | "too_many_clients"
   | "unique_violation"
   | "optimistic_conflict"
-  | "payment_timeout";
+  | "payment_timeout"
+  | "deadlock"
+  | "throttled"
+  | "cas_timeout"
+  | "fencing"
+  | "connection_reset";
 export type Arrival =
   | {
       kind: "spike";
@@ -57,12 +62,15 @@ export type BoxSpec1 =
   | {
       app_time: Dist;
       db_timeout_ms: number;
+      gc_pause?: GcPause;
       idempotency: boolean;
       kind: "checkout";
+      payment_retry?: RetryPolicy;
       per_user_limit_check: PerUserLimitCheck;
       pool_size: number;
       replicas: number;
       retry: RetryPolicy;
+      stock_check?: StockCheck;
       threads_per_replica: number;
     }
   | {
@@ -71,14 +79,153 @@ export type BoxSpec1 =
       isolation: Isolation;
       kind: "postgres";
       max_connections: number;
+      replication?: Replication;
       stmt_time: Dist;
       strategy: StockStrategy;
     }
   | {
+      capture?: Capture;
+      error_prob?: number;
       fail_prob: number;
       kind: "payment";
       latency: Dist;
+      pending?: PendingMode;
+      rate_limit_per_s?: number;
       timeout_ms: number;
+      unknown_outcome_prob?: number;
+      webhooks?: Webhooks;
+    }
+  | {
+      commit_time: Dist;
+      cpu_cores: number;
+      deadlock_check_ns: number;
+      deadlock_detect: boolean;
+      isolation: Isolation;
+      kind: "mysql";
+      lock_wait_timeout_ms: number;
+      max_connections: number;
+      replication?: Replication;
+      stmt_time: Dist;
+      strategy: StockStrategy;
+    }
+  | {
+      commit_time: Dist;
+      cores_per_node: number;
+      flavor: DsqlFlavor;
+      isolation: Isolation;
+      kind: "distributed_sql";
+      max_connections: number;
+      nodes: number;
+      raft_rtt: Dist;
+      stmt_time: Dist;
+      strategy: StockStrategy;
+    }
+  | {
+      flavor: NosqlFlavor;
+      kind: "nosql";
+      op_time: Dist;
+      strategy: StockStrategy;
+    }
+  | {
+      flavor: PoolerFlavor;
+      kind: "connection_pooler";
+      max_client_conn: number;
+      mode: PoolMode;
+      pin_prob: number;
+      pool_size: number;
+    }
+  | {
+      cmd_time: Dist;
+      flavor: KvFlavor;
+      kind: "cache_kv";
+      replication?: Replication;
+      script_time: Dist;
+      strategy: StockStrategy;
+    }
+  | {
+      broker: Broker;
+      deliver_time: Dist;
+      kind: "queue_stream";
+      publish_time: Dist;
+    }
+  | {
+      concurrency: number;
+      crash_prob: number;
+      db_timeout_ms: number;
+      idempotent: boolean;
+      kind: "worker";
+      payment_retry?: RetryPolicy;
+      poison_prob: number;
+      pool_size: number;
+      process_time: Dist;
+      replicas: number;
+      restart_ms: number;
+      retry: RetryPolicy;
+    }
+  | {
+      crash_prob: number;
+      kind: "outbox_relay";
+      mode: OutboxMode;
+      restart_ms: number;
+    }
+  | {
+      interval_ms: number;
+      kind: "reconciler";
+      repair_payments: boolean;
+      repair_stock: boolean;
+      settle_after_ms: number;
+    }
+  | {
+      batch: number;
+      interval_ms: number;
+      kind: "reservation_expiry";
+    }
+  | {
+      kind: "cluster";
+      node_autoscaler: NodeAutoscaler;
+      node_cpu_millis: number;
+      node_memory_mib: number;
+      nodes: number;
+    }
+  | {
+      cpu_limit_millis?: number | null;
+      cpu_request_millis?: number | null;
+      kind: "deployment";
+      memory_request_mib: number;
+      rollout: Rollout;
+      startup: PodStartup;
+      termination: Termination;
+    }
+  | {
+      kind: "autoscaler";
+      max_replicas: number;
+      metric: ScaleMetric;
+      min_replicas: number;
+      scale_down_window_ms: number;
+    }
+  | {
+      kind: "health_probes";
+      liveness: Probe;
+      readiness: Probe;
+      startup: Probe;
+    }
+  | {
+      kind: "gateway";
+      retry: HopRetry;
+      timeout_ms: number;
+    }
+  | {
+      kind: "service_mesh";
+      outlier: OutlierEjection;
+      retry: HopRetry;
+      retry_budget_pct: number;
+      sidecar: Sidecar;
+    }
+  | {
+      at_ms: number;
+      fault: ChaosFault;
+      kind: "chaos";
+      target: ChaosTarget;
     };
 export type LbAlgorithm = "round_robin" | "least_conn" | "p2c";
 /**
@@ -103,8 +250,27 @@ export type Dist =
       median_ns: number;
       sigma: number;
     };
-export type PerUserLimitCheck = "none" | "naive" | "unique_constraint";
+export type GcPause =
+  | {
+      kind: "none";
+    }
+  | {
+      duration: Dist;
+      kind: "pauses";
+      prob: number;
+    };
+export type PerUserLimitCheck = "none" | "naive" | "unique_constraint" | "locking_read";
+export type StockCheck = "none" | "primary" | "replica";
 export type Isolation = "read_committed" | "repeatable_read" | "serializable";
+export type Replication =
+  | {
+      kind: "none";
+    }
+  | {
+      kind: "async";
+      lag: Dist;
+      replicas: number;
+    };
 export type StockStrategy =
   | {
       kind: "naive_rmw";
@@ -118,7 +284,206 @@ export type StockStrategy =
     }
   | {
       kind: "conditional_update";
+    }
+  | {
+      kind: "group_commit";
+      max_batch: number;
+      max_wait_us: number;
+    }
+  | {
+      kind: "row_per_unit";
+      on_empty: OnEmpty;
+    }
+  | {
+      buckets: number;
+      kind: "bucketed";
+      probes: number;
+    }
+  | {
+      kind: "lua_reservation";
+    }
+  | {
+      kind: "kv_decr";
+    }
+  | {
+      fencing: boolean;
+      kind: "redis_lock";
+      ttl_ms: number;
+    }
+  | {
+      kind: "advisory_lock";
+      scope: LockScope;
     };
+export type OnEmpty = "sold_out" | "wait_locked";
+export type LockScope = "session" | "transaction";
+export type Capture =
+  | {
+      kind: "immediate";
+    }
+  | {
+      after_ms: number;
+      auto_void_ms: number;
+      kind: "delayed";
+    };
+export type PendingMode =
+  | {
+      kind: "off";
+    }
+  | {
+      kind: "on";
+      prob: number;
+      settle: Dist;
+      settle_fail_prob: number;
+      status_check: StatusCheck;
+    };
+export type Webhooks =
+  | {
+      kind: "off";
+    }
+  | {
+      delay: Dist;
+      duplicate_prob: number;
+      kind: "on";
+      late_auth_delay: Dist;
+      late_auth_prob: number;
+    };
+export type DsqlFlavor =
+  | {
+      kind: "yugabyte";
+      read_committed_enabled: boolean;
+    }
+  | {
+      kind: "tidb";
+      tso_time: Dist;
+    };
+export type NosqlFlavor =
+  | {
+      item_wcu: number;
+      kind: "dynamodb";
+    }
+  | {
+      cas_timeout_ms: number;
+      kind: "cassandra_lwt";
+      rounds: number;
+      rtt: Dist;
+    };
+export type PoolerFlavor = "pgbouncer" | "proxysql" | "rds_proxy";
+export type PoolMode = "session" | "transaction";
+export type KvFlavor = "valkey" | "redis" | "memcached";
+export type Broker =
+  | {
+      commit: OffsetCommit;
+      consumer: KafkaConsumer;
+      key: PartitionKey;
+      kind: "kafka";
+      partitions: number;
+      rebalance: Rebalance;
+      rebalance_ms: number;
+    }
+  | {
+      dead_letter: boolean;
+      delivery_limit: number;
+      kind: "rabbitmq";
+      memory_alarm_msgs: number;
+      prefetch: number;
+    }
+  | {
+      ack_wait_ms: number;
+      kind: "nats";
+      max_ack_pending: number;
+      max_deliver: number;
+    }
+  | {
+      autoclaim_idle_ms: number;
+      autoclaim_interval_ms: number;
+      kind: "redis_streams";
+    }
+  | {
+      dead_letter: boolean;
+      kind: "sqs";
+      max_receive_count: number;
+      visibility_timeout_ms: number;
+    };
+export type OffsetCommit = "after_process" | "before_process";
+export type KafkaConsumer = "group" | "share";
+export type PartitionKey = "sku" | "order";
+export type Rebalance = "classic" | "consumer";
+export type OutboxMode =
+  | {
+      batch: number;
+      interval_ms: number;
+      kind: "polling";
+    }
+  | {
+      kind: "cdc";
+      lag: Dist;
+    };
+export type NodeAutoscaler =
+  | {
+      kind: "none";
+    }
+  | {
+      kind: "karpenter";
+      max_nodes: number;
+      provision_time: Dist;
+    }
+  | {
+      kind: "cluster_autoscaler";
+      max_nodes: number;
+      provision_time: Dist;
+    };
+export type Rollout =
+  | {
+      kind: "none";
+    }
+  | {
+      at_ms: number;
+      kind: "rolling_update";
+      max_surge_pct: number;
+      max_unavailable_pct: number;
+      set_replicas?: number | null;
+    };
+export type ScaleMetric =
+  | {
+      kind: "cpu";
+      source: CpuSource;
+      target_pct: number;
+    }
+  | {
+      activation_lag_threshold: number;
+      allow_idle_consumers: boolean;
+      cooldown_ms: number;
+      kind: "queue_lag";
+      lag_threshold: number;
+      polling_interval_ms: number;
+    };
+export type CpuSource = "resource" | "container_resource";
+export type ProbeCheck = "process" | "database";
+export type ChaosFault =
+  | {
+      count: number;
+      kind: "pod_kill";
+    }
+  | {
+      add: Dist;
+      duration_ms: number;
+      kind: "latency";
+    }
+  | {
+      duration_ms: number;
+      kind: "loss";
+      prob: number;
+    }
+  | {
+      duration_ms: number;
+      kind: "reset";
+      prob: number;
+    }
+  | {
+      duration_ms: number;
+      kind: "partition";
+    };
+export type ChaosTarget = "checkout" | "stock_store" | "payment_provider";
 export type CheckId =
   | "oversold"
   | "undersold"
@@ -127,7 +492,22 @@ export type CheckId =
   | "payment_order_match"
   | "fairness";
 export type CheckStatus = "pass" | "fail" | "warn";
-export type Role = "http" | "stock_store" | "payment_provider";
+export type Role =
+  | "http"
+  | "stock_store"
+  | "payment_provider"
+  | "order_store"
+  | "queue_producer"
+  | "queue_consumer"
+  | "lock_backend"
+  | "outbox_source"
+  | "upstream"
+  | "manages"
+  | "scales"
+  | "probes"
+  | "sidecar";
+export type EngineKind = "exact" | "flow";
+export type Seed = string;
 export type DomainEventKind =
   | {
       type: "arrive";
@@ -175,11 +555,72 @@ export type DomainEventKind =
       sku: Ident;
       type: "restored";
       value: number;
+    }
+  | {
+      sku: Ident;
+      type: "reserved";
+      value: number;
+    }
+  | {
+      message: number;
+      type: "published";
+    }
+  | {
+      message: number;
+      type: "delivered";
+    }
+  | {
+      message: number;
+      type: "acked";
+    }
+  | {
+      message: number;
+      type: "dead_lettered";
+    }
+  | {
+      type: "worker_crashed";
+    }
+  | {
+      type: "payment_pending";
+    }
+  | {
+      type: "payment_refunded";
+    }
+  | {
+      status: PaymentEvent;
+      type: "webhook";
+    }
+  | {
+      order: number;
+      type: "expired";
+    }
+  | {
+      sku: Ident;
+      type: "reconciled";
+      value: number;
+    }
+  | {
+      lost: number;
+      type: "failover";
+    }
+  | {
+      sku: Ident;
+      type: "lock_expired";
     };
 export type RejectReason = "sold_out" | "limit_exceeded" | "error" | "client_timeout";
-export type EngineKind = "exact" | "flow";
+export type PaymentEvent = "captured" | "declined" | "refunded";
+export type FaultKind = {
+  kind: "failover";
+};
+export type PodEventKind =
+  | "created"
+  | "ready"
+  | "not_ready"
+  | "restarted"
+  | "killed"
+  | "terminating"
+  | "deleted";
 export type RunMode = "exact" | "flow" | "real";
-export type Seed = string;
 /**
  * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
  */
@@ -211,6 +652,47 @@ export interface AppliedFault {
 export interface RetryPolicy {
   backoff: Backoff;
   max_attempts: number;
+}
+export interface StatusCheck {
+  first_after_ms: number;
+  interval_ms: number;
+  max_checks: number;
+}
+export interface PodStartup {
+  app_init: Dist;
+  image_pull: Dist;
+  scheduling: Dist;
+}
+export interface Termination {
+  endpoint_lag_ms: number;
+  grace_ms: number;
+  pre_stop_ms: number;
+}
+export interface Probe {
+  check: ProbeCheck;
+  enabled: boolean;
+  failure_threshold: number;
+  initial_delay_ms: number;
+  period_ms: number;
+  timeout_ms: number;
+}
+export interface HopRetry {
+  backoff: Backoff;
+  per_try_timeout_ms: number;
+  retries: number;
+}
+export interface OutlierEjection {
+  base_ejection_ms: number;
+  consecutive_5xx: number;
+  enabled: boolean;
+  max_ejection_pct: number;
+}
+export interface Sidecar {
+  cpu_limit_millis: number;
+  cpu_per_request: Dist;
+  cpu_request_millis: number;
+  max_concurrency: number;
+  max_pending: number;
 }
 /**
  * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
@@ -249,13 +731,34 @@ export interface BuyersSpec {
 }
 export interface Check {
   /**
-   * Set on real-mode estimates (such as undersold); model output never carries it.
+   * Set on real-mode and flow-engine estimates; exact model output never carries it.
    */
   estimate?: boolean;
   id: CheckId;
   status: CheckStatus;
+  /**
+   * Set on flow-engine estimates only.
+   */
+  uncertainty?: Uncertainty | null;
   value: number;
   witnesses: number[][];
+}
+/**
+ * 90% interval of an estimated check value (flow engine).
+ */
+export interface Uncertainty {
+  hi: number;
+  lo: number;
+}
+export interface DeploymentOutcome {
+  final_ready: number;
+  id: Ident;
+  max_ready: number;
+  min_ready: number;
+  min_ready_during_rollout?: number | null;
+  pods_created: number;
+  restarts: number;
+  rollout_done_ns?: number | null;
 }
 export interface Design {
   boxes: BoxSpec[];
@@ -265,6 +768,45 @@ export interface Link {
   from: Ident;
   role: Role;
   to: Ident;
+}
+/**
+ * A design on disk (spec §8.5): the whole workspace document, so it is also the share link's
+ * "export file" fallback. A CLI design file (a bare `Design`) is accepted on import too.
+ */
+export interface DesignFile {
+  layout: {
+    [k: string]: LayoutPoint;
+  };
+  name: string;
+  preset?: string | null;
+  request: RunRequest;
+  schema_version: number;
+}
+/**
+ * A box position on the canvas.
+ */
+export interface LayoutPoint {
+  x: number;
+  y: number;
+}
+/**
+ * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
+ */
+export interface RunRequest {
+  duration_ms: number;
+  engine: EngineKind;
+  options?: RunOptions;
+  params: unknown;
+  schema_version: number;
+  seed: Seed;
+  sim: string;
+}
+/**
+ * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
+ */
+export interface RunOptions {
+  bucket_ms?: number;
+  max_events?: number;
 }
 export interface DomainEvent {
   attempt: number;
@@ -299,7 +841,24 @@ export interface Environment {
   images: {
     [k: string]: string;
   };
+  kubernetes?: KubeEnvironment | null;
+  own_postgres?: string | null;
   target: string;
+}
+export interface KubeEnvironment {
+  addons: {
+    [k: string]: string;
+  };
+  kind_version: string;
+  node_image: string;
+  nodes: number;
+  profile: string;
+  server_version: string;
+}
+export interface Fault {
+  at_ms: number;
+  kind: FaultKind;
+  target: Role;
 }
 /**
  * Request params for the FlashSale sim.
@@ -313,6 +872,7 @@ export interface FlashSaleParams {
  */
 export interface Scenario {
   buyers: BuyersSpec;
+  faults?: Fault[];
   payment_window_ms: number;
   skus: Sku[];
 }
@@ -327,11 +887,30 @@ export interface Sku {
  */
 export interface FlashSaleSummary {
   checks: Check[];
+  k8s?: K8SSummary | null;
   latency: HistSummary;
   skus: SkuOutcome[];
   witness_events: DomainEvent[];
 }
+export interface K8SSummary {
+  deployments: DeploymentOutcome[];
+  pod_events: PodEvent[];
+  scale_events: ScaleEvent[];
+}
+export interface PodEvent {
+  box: Ident;
+  kind: PodEventKind;
+  pod: number;
+  t_ns: number;
+}
+export interface ScaleEvent {
+  box: Ident;
+  from: number;
+  t_ns: number;
+  to: number;
+}
 export interface SkuOutcome {
+  cache_value?: number | null;
   confirmed: number;
   id: Ident;
   initial: number;
@@ -354,6 +933,7 @@ export interface LedgerSummary {
   planned: number;
   sent: number;
   skipped_after_end: number;
+  unsettled_payments?: number;
 }
 /**
  * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
@@ -372,25 +952,6 @@ export interface RunFile {
   request: RunRequest;
   schema_version: number;
   summary: RunSummary;
-}
-/**
- * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
- */
-export interface RunRequest {
-  duration_ms: number;
-  engine: EngineKind;
-  options?: RunOptions;
-  params: unknown;
-  schema_version: number;
-  seed: Seed;
-  sim: string;
-}
-/**
- * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
- */
-export interface RunOptions {
-  bucket_ms?: number;
-  max_events?: number;
 }
 /**
  * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
@@ -423,26 +984,4 @@ export interface ToyParams {
    * Rate of the exponential service time; ignored when `service_dist` is set.
    */
   service_rate_per_s: number;
-}
-
-// HAND-WRITTEN (ruling P2b-1: `make schema` regeneration of this file is deferred to P2b Task 2).
-// Mirrors schema/generated/design-file.schema.json; the next regeneration replaces this block.
-/**
- * A design on disk (spec §8.5): the whole workspace document, so it is also the share link's "export file" fallback. A CLI design file (a bare `Design`) is accepted on import too.
- */
-export interface DesignFile {
-  layout: {
-    [k: string]: LayoutPoint;
-  };
-  name: string;
-  preset?: string | null;
-  request: RunRequest;
-  schema_version: number;
-}
-/**
- * A box position on the canvas.
- */
-export interface LayoutPoint {
-  x: number;
-  y: number;
 }

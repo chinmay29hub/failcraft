@@ -346,6 +346,52 @@ test("an unsupported current option is shown with an error, not replaced", () =>
   expect(
     screen.getByText(`${STRATEGY_LABEL.optimistic} is not supported by Postgres.`),
   ).toBeVisible();
-  expect(screen.getAllByRole("radio")).toHaveLength(4);
+  expect(screen.getAllByRole("radio")).toHaveLength(11);
   expect(onChange).not.toHaveBeenCalled();
+});
+
+test("Connections offers a role picker when multiple roles fit and LinkPanel switches roles", async () => {
+  const store = createWorkspaceStore(presetDoc());
+  const id = store.getState().addBox("checkout", { x: 0, y: 0 });
+  const { unmount } = render(withStore(<Connections boxId={id} />, store));
+  const user = userEvent.setup();
+  const roleSelect = screen.getByLabelText("Role");
+  expect(
+    within(roleSelect)
+      .getAllByRole("option")
+      .map((o) => o.textContent),
+  ).toEqual(["stock store", "order store"]);
+  await user.selectOptions(roleSelect, "order_store");
+  await user.click(screen.getByRole("button", { name: "Add link" }));
+  expect(params(store.getState().doc).design.links).toContainEqual({
+    from: id,
+    to: PG,
+    role: "order_store",
+  });
+  unmount();
+
+  store.getState().select({ kind: "link", key: `${id}->${PG}` });
+  render(withStore(<Inspector />, store));
+  const linkRole = await screen.findByLabelText("Role");
+  await user.selectOptions(linkRole, "stock_store");
+  expect(params(store.getState().doc).design.links).toContainEqual({
+    from: id,
+    to: PG,
+    role: "stock_store",
+  });
+});
+
+test("distributed_sql filters isolation options by flavor", () => {
+  const store = createWorkspaceStore(presetDoc());
+  const tidbId = store.getState().addBox("distributed_sql", { x: 0, y: 0 });
+  const d = params(store.getState().doc).design;
+  const idx = d.boxes.findIndex((b) => b.id === tidbId);
+  store.getState().setRequestField(["params", "design", "boxes", idx, "flavor"], {
+    kind: "tidb",
+    tso_time: { kind: "constant", ns: 100_000 },
+  });
+  store.getState().select({ kind: "box", id: tidbId });
+  render(withStore(<Inspector />, store));
+  expect(screen.queryByRole("radio", { name: "Serializable" })).not.toBeInTheDocument();
+  expect(screen.getByRole("radio", { name: "Repeatable" })).toBeVisible();
 });

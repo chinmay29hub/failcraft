@@ -1,0 +1,57 @@
+{
+  "boxes": [
+    { "id": "buyers", "kind": "buyers" },
+    { "id": "lb", "kind": "load_balancer", "algorithm": "round_robin" },
+    {
+      "id": "checkout",
+      "kind": "checkout",
+      "replicas": 4,
+      "threads_per_replica": 2,
+      "pool_size": 2,
+      "app_time": { "kind": "constant", "ns": 8000000 },
+      "idempotency": true,
+      "per_user_limit_check": "none",
+      "db_timeout_ms": 2000,
+      "retry": { "max_attempts": 1, "backoff": { "kind": "none" } }
+    },
+    {
+      "id": "pg",
+      "kind": "postgres",
+      "isolation": "read_committed",
+      "max_connections": 300,
+      "cpu_cores": 8,
+      "stmt_time": { "kind": "exponential", "mean_ns": 50000 },
+      "commit_time": { "kind": "exponential", "mean_ns": 150000 },
+      "strategy": { "kind": "conditional_update" }
+    },
+    {
+      "id": "dep",
+      "kind": "deployment",
+      "cpu_request_millis": 1000,
+      "cpu_limit_millis": null,
+      "memory_request_mib": 256,
+      "startup": {
+        "scheduling": { "kind": "constant", "ns": 1000000000 },
+        "image_pull": { "kind": "log_normal", "median_ns": 8000000000, "sigma": 0.5 },
+        "app_init": { "kind": "constant", "ns": 5000000000 }
+      },
+      "termination": { "pre_stop_ms": 0, "grace_ms": 30000, "endpoint_lag_ms": 1000 },
+      "rollout": { "kind": "none" }
+    },
+    {
+      "id": "hpa",
+      "kind": "autoscaler",
+      "min_replicas": 4,
+      "max_replicas": 40,
+      "metric": { "kind": "cpu", "target_pct": 70, "source": "resource" },
+      "scale_down_window_ms": 300000
+    }
+  ],
+  "links": [
+    { "from": "buyers", "to": "lb", "role": "http" },
+    { "from": "lb", "to": "checkout", "role": "http" },
+    { "from": "checkout", "to": "pg", "role": "stock_store" },
+    { "from": "dep", "to": "checkout", "role": "manages" },
+    { "from": "hpa", "to": "dep", "role": "scales" }
+  ]
+}

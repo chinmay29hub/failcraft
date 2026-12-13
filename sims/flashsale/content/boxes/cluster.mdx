@@ -27,7 +27,10 @@ sources:
 
 ## Settings
 
-Planned: node count, allocatable capacity per node, and node-autoscaler lead time.
+- `nodes`: initial cluster node count (default `3`, u32, nodes)
+- `node_cpu_millis`: allocatable CPU capacity per node (default `4000`, u32, millicores)
+- `node_memory_mib`: allocatable memory capacity per node (default `16384`, u32, MiB)
+- `node_autoscaler`: optional node scaler (`none`, `cluster_autoscaler` with `provision_time` / `max_nodes`, or `karpenter` with `provision_time` / `max_nodes`; defaults to `none`)
 
 ## Failure modes
 

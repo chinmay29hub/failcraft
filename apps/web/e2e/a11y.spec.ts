@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { boxes, stories } from "./content";
 import { naive, runAndWait } from "./helpers";
 
@@ -26,17 +26,44 @@ for (const path of paths) {
   });
 }
 
+async function expectWorkspaceAccessible(page: Page) {
+  const { violations } = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+    .exclude(".react-flow__attribution")
+    .analyze();
+  expect(violations.map((v) => `${v.id}: ${v.nodes.length}`)).toEqual([]);
+}
+
 for (const when of ["before a run", "after a run"])
   test(`workspace has no WCAG A/AA violations ${when}`, async ({ page }) => {
     await page.goto(naive);
     if (when === "after a run") await runAndWait(page);
-    const { violations } = await new AxeBuilder({ page })
-      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
-      .exclude(".react-flow__attribution")
-      .analyze();
-    expect(violations.map((v) => `${v.id}: ${v.nodes.length}`)).toEqual([]);
+    await expectWorkspaceAccessible(page);
     await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
   });
+
+test("Compare has no WCAG A/AA violations", async ({ page }) => {
+  await page.goto(naive);
+  await runAndWait(page);
+  await page.getByRole("button", { name: /^seed / }).click();
+  await page.getByLabel("Seed").fill("00000000000000ff");
+  await page.getByRole("button", { name: "Apply" }).click();
+  await runAndWait(page);
+  await page.getByRole("tab", { name: "Compare" }).click();
+  await expect(page.getByText(/^Seeds differ/)).toBeVisible();
+  await expectWorkspaceAccessible(page);
+});
+
+test("the designs dialog has no WCAG A/AA violations", async ({ page }) => {
+  await page.goto(naive);
+  await page.locator(".react-flow__pane").click();
+  await page.getByLabel("Buyers", { exact: true }).fill("5000");
+  await expect(page).toHaveURL(/#design=/);
+  await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("button").click();
+  await page.getByRole("menuitem", { name: "Manage designs…" }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expectWorkspaceAccessible(page);
+});
 
 test("the first Tab reaches the skip link", async ({ page }) => {
   await page.goto("/");

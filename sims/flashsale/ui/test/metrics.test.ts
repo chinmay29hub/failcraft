@@ -8,6 +8,7 @@ import {
   type Stat,
   selectStats,
 } from "../src/metrics";
+import { PRESETS } from "../src/presets";
 import { sampleParams } from "./fixtures";
 
 const params = sampleParams();
@@ -227,4 +228,25 @@ test("estimated stats and checks are marked", () => {
     "340 lock waits",
     "Optimistic version + retries",
   ]);
+});
+
+test("nodeLines covers chaos active and inactive states", () => {
+  const p16 = PRESETS.find((p) => p.id === "16-k8s-liveness-db");
+  if (!p16) throw new Error("missing preset 16-k8s-liveness-db");
+  const chaos = p16.design.boxes.find((b) => b.kind === "chaos");
+  if (!chaos) throw new Error("missing chaos box");
+  const p16Ctx = {
+    params: { design: p16.design, scenario: params.scenario },
+    hot: false,
+    incomingRoles: [] as Role[],
+  };
+  expect(nodeLines(chaos, p16Ctx)).toEqual([
+    { text: "latency +2.0s → stock store @20s for 40s", tone: "default" },
+  ]);
+  expect(
+    nodeLines(chaos, {
+      ...p16Ctx,
+      bucket: bucket(0, { gauges: { 'chaos_active{box="chaos-1"}': 1 } }),
+    }).at(-1),
+  ).toEqual({ text: "ACTIVE", tone: "fail" });
 });

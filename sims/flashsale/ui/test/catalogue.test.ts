@@ -13,5 +13,22 @@ test("catalogue labels, icons and categories", () => {
   });
   expect(CATALOGUE.payment.icon).toBe("$");
   expect(CATALOGUE.load_balancer.single).toBe(false);
-  expect(CATALOGUE.postgres.single).toBe(true);
+  expect(CATALOGUE.postgres.single).toBe(false);
+});
+
+test("p2b and p2d catalogue entries", () => {
+  expect(CATALOGUE.cache_kv).toEqual({
+    label: "Cache / KV",
+    icon: "K",
+    category: "Data",
+    single: false,
+  });
+  expect(CATALOGUE.reservation_expiry.single).toBe(true);
+  expect(CATALOGUE.deployment).toEqual({
+    label: "Deployment",
+    icon: "D",
+    category: "Kubernetes",
+    single: false,
+  });
+  expect(CATALOGUE.cluster.single).toBe(true);
 });

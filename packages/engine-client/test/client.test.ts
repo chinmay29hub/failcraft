@@ -37,7 +37,7 @@ const toyCase = (() => {
 })();
 const base = toyCase.request;
 const flashCase = (() => {
-  const c = goldens.find((g) => g.request.sim === "flashsale");
+  const c = goldens.find((g) => g.name.startsWith("flashsale-presets.json:"));
   if (!c) throw new Error("no flashsale golden case");
   return c;
 })();

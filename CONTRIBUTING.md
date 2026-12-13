@@ -30,8 +30,8 @@ Failcraft is licensed under Apache-2.0. Contributions are accepted under the sam
 | `make go-lint`        | golangci-lint in `cli/` and `services/`                                                                                                                                                                                                                                         |
 | `make go-integration` | Go integration tests (`-tags integration`) against real Postgres and Docker; builds `services-image` first                                                                                                                                                                      |
 | `make e2e-real`       | Builds `cli` and `services-image`, then runs the definition-of-done suite in `cli/e2e/` on real containers (about 10 minutes). `FAILCRAFT_MEASURE=1` also writes each container kind's peak RAM to `cli/e2e/measured-ram.json`. Not part of `make ci`; a nightly CI job runs it |
-| `make go-vet-k8s`     | Compile-checks the `//go:build k8s` code with `go vet -tags k8s`. Runs no test and never touches a cluster |
-| `make k8s-it`         | Owner only: runs the live Kubernetes suite on a real kind cluster (see Kubernetes target). Refuses inside Claude Code; not part of `make ci` |
+| `make go-vet-k8s`     | Compile-checks the `//go:build k8s` code with `go vet -tags k8s`. Runs no test and never touches a cluster                                                                                                                                                                      |
+| `make k8s-it`         | Owner only: runs the live Kubernetes suite on a real kind cluster (see Kubernetes target). Refuses inside Claude Code; not part of `make ci`                                                                                                                                    |
 | `make ci`             | Everything CI runs: fmt, clippy, schema-check, tests, typechecks, lint, e2e, go-lint, go-test                                                                                                                                                                                   |
 
 Run `make ci` before opening a pull request. `make e2e` includes the workspace specs (`/sim/flashsale/`) and the budget spec, which gates the workspace page's initial JS (300 KB gzipped) and the engine (1.5 MB gzipped) like the rest of the site.
@@ -43,16 +43,16 @@ Cargo.toml  Makefile  rust-toolchain.toml     # Rust workspace and task runner
 package.json  pnpm-workspace.yaml  turbo.json  biome.json
 .github/workflows/ci.yml
 DESIGN.md                          # UI design system (tokens, rules)
-testdata/goldens/                  # golden hashes shared by native, wasm and browser tests (one file per suite)
-testdata/flashsale/                # flash-sale presets and scenarios (design and scenario JSON)
-testdata/conformance/              # conformance vectors shared by the sims and the real-mode services
+testdata/goldens/                  # golden hashes shared by native, wasm and browser tests (one file per suite, incl. flashsale-stores-async.json and flashsale-k8s.json)
+testdata/flashsale/                # flash-sale presets, scenarios and box-defaults.json
+testdata/conformance/              # conformance vectors shared by the sims and the real-mode services (P6a real-infra suite reads only conformance/flashsale.json)
 schema/                            # failcraft-schema: wire and file contracts; generated/*.schema.json
 engine/core/                       # failcraft-engine-core: time, RNG, hashing, event engine, runner
 engine/registry/                   # failcraft-registry: the sim table and engine version, shared by every binding
 engine/wasm/                       # failcraft-engine-wasm: wasm-bindgen bindings
 engine/wasi/                       # failcraft-engine-wasi: the WASI build of the engine the CLI runs through wazero
 sims/toy/model/                    # failcraft-sim-toy: the toy queue simulation
-sims/flashsale/model/              # failcraft-sim-flashsale: the flash-sale simulation (model, checks, metrics, tests)
+sims/flashsale/model/              # failcraft-sim-flashsale: model (sql/, kv, pooler, queue/, k8s/, nosql, replica, outbox, reconciler, expiry, worker, payment, fakepay, faults), checks, metrics, tests
 sims/flashsale/ui/                 # @failcraft/sim-flashsale-ui: workspace logic for FlashSale (validation, presets, results selectors)
 packages/schema-ts/                # @failcraft/schema-ts: TypeScript types generated from the schemas
 packages/engine-wasm/              # @failcraft/engine-wasm: wasm build output (pkg/ is generated) and tests
@@ -66,7 +66,7 @@ services/                          # real-mode services (Go): checkout and fakep
 
 `make test` and the site build both reject content that breaks the frontmatter or section contract, naming the file.
 
-**Conformance vectors:** a change to fakepay's or checkout's behaviour updates `testdata/conformance/*.json` first. The vectors are the contract the services, the model and the real-mode suite share.
+**Conformance vectors:** a change to fakepay's or checkout's behaviour updates `testdata/conformance/*.json` first. The vectors are the contract the services, the model and the real-mode suite share (P6a's real-infra suite reads `conformance/flashsale.json` only). For adding or updating Kubernetes model rules, see the K-decisions in `docs/superpowers/plans/2026-11-30-failcraft-p2d-modelled-kubernetes.md`.
 
 ## Real mode
 
@@ -80,6 +80,14 @@ PATH=/opt/homebrew/bin:$PATH pnpm --filter @failcraft/web dev   # http://127.0.0
 The stack's own admin endpoints (checkout and fakepay `/admin/*`, the Toxiproxy API, Grafana with `--observability`) have no authentication: they listen only on random `127.0.0.1` ports, and anything that reaches them can only reset or break the sim's own containers.
 
 Rust types in `schema/` are the source of truth for the wire format. After changing them run `make schema`; `make schema-check` (part of CI) fails if generated files are stale.
+
+### Own Postgres and async payments
+
+With `failcraft up flashsale --postgres <dsn>`, Failcraft accepts loopback and private addresses. It creates and uses only the `failcraft_flashsale` schema on that instance. `failcraft down --purge` drops that schema. Keep the password out of the DSN with `PGPASSWORD` or `~/.pgpass`: pgx reads it, and Failcraft stores the resolved credentials in a file with mode 0600. On Linux, Postgres must listen on the Docker bridge as well as loopback, and `pg_hba.conf` must allow the relevant bridge addresses.
+
+Real mode maps the design's payment options to fakepay: provider errors, unknown outcomes, rate limits, pending settlement, delayed capture, and webhook delivery. Checkout uses the payment retry and status-check settings. The run waits up to 30 seconds for settlement and records remaining scheduled work under `ledger_summary.unsettled_payments`. Active requests at the deadline fail the run. Fakepay sends each webhook copy once. Saturated checkouts can miss those deliveries, which can surface as a payment/order mismatch.
+
+Use `failcraft run --faults <file>` to inject the supported real faults. Update `testdata/conformance/fakepay-async.json` first when changing async payment behaviour. The real-mode tests use the local `failcraft-services:dev` image. Registry publishing is a later release task.
 
 ## Kubernetes target
 
@@ -126,6 +134,8 @@ Tolerance policy:
 - The flow checks' interval widening (`flow::CHECK_REL`, `flow::FAIRNESS_ABS`) equals the matching `check:*` tolerances; a test asserts it.
 
 A new box ships with an exact model, a flow model and an xval case. `xval_spec_is_consistent` fails when a preset the flow engine builds has no case.
+
+The worker's `frames` message carries token buffer v1 (`engine/core/src/tokens.rs`). A layout change needs new magic bytes (`FCT2`) and a matching `decodeFrames` branch.
 
 ## Goldens and the engine version
 

@@ -32,6 +32,8 @@ func Classify(status int, body []byte, err error) (outcome, code string) {
 	switch {
 	case status == http.StatusOK && r.Outcome == engine.OutcomeOK:
 		return engine.OutcomeOK, ""
+	case status == http.StatusAccepted && r.Outcome == engine.OutcomePending:
+		return engine.OutcomePending, ""
 	case status == http.StatusConflict && (r.Outcome == engine.OutcomeSoldOut || r.Outcome == engine.OutcomeLimitExceeded):
 		return r.Outcome, r.Code
 	case status == http.StatusPaymentRequired:

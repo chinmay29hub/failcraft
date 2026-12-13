@@ -45,6 +45,20 @@ pub struct Environment {
     pub host_arch: String,
     /// Image name to the digest it ran.
     pub images: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_postgres: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kubernetes: Option<KubeEnvironment>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+pub struct KubeEnvironment {
+    pub kind_version: String,
+    pub node_image: String,
+    pub server_version: String,
+    pub nodes: u32,
+    pub profile: String,
+    pub addons: BTreeMap<String, String>,
 }
 
 /// u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
@@ -58,6 +72,8 @@ pub struct LedgerSummary {
     pub max_lag_ns: u64,
     pub latency: HistSummary,
     pub faults: Vec<AppliedFault>,
+    #[serde(default)]
+    pub unsettled_payments: u64,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
@@ -67,4 +83,64 @@ pub struct AppliedFault {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn run_file_new_fields_and_environment_kubernetes_are_optional() {
+        let env_json = json!({
+            "target": "docker",
+            "cli_version": "0.1.0",
+            "docker_version": "29.8.2",
+            "compose_version": "2.0.0",
+            "docker_os": "linux",
+            "docker_arch": "arm64",
+            "docker_cpus": 4,
+            "docker_mem_bytes": 1024,
+            "host_os": "darwin",
+            "host_arch": "arm64",
+            "images": {}
+        });
+        let env: Environment = serde_json::from_value(env_json).unwrap();
+        assert_eq!(env.own_postgres, None);
+        assert_eq!(env.kubernetes, None);
+        let out = serde_json::to_value(&env).unwrap();
+        assert!(out.get("own_postgres").is_none());
+        assert!(out.get("kubernetes").is_none());
+
+        let ledger_json = json!({
+            "planned": 10,
+            "sent": 10,
+            "skipped_after_end": 0,
+            "outcomes": {},
+            "max_lag_ns": 0,
+            "latency": {"count": 0, "p50_ns": 0, "p95_ns": 0, "p99_ns": 0, "max_ns": 0},
+            "faults": []
+        });
+        let ls: LedgerSummary = serde_json::from_value(ledger_json).unwrap();
+        assert_eq!(ls.unsettled_payments, 0);
+        assert_eq!(serde_json::to_value(&ls).unwrap()["unsettled_payments"], 0);
+
+        let full_env = Environment {
+            own_postgres: Some("17.2".into()),
+            kubernetes: Some(KubeEnvironment {
+                kind_version: "0.33.0".into(),
+                node_image: "kindest/node:v1.32.0".into(),
+                server_version: "v1.32.0".into(),
+                nodes: 3,
+                profile: "standard".into(),
+                addons: BTreeMap::from([("ingress-nginx".into(), "4.12.0".into())]),
+            }),
+            ..env
+        };
+        let v = serde_json::to_value(&full_env).unwrap();
+        assert_eq!(v["own_postgres"], "17.2");
+        assert_eq!(v["kubernetes"]["nodes"], 3);
+        let rt: Environment = serde_json::from_value(v).unwrap();
+        assert_eq!(rt, full_env);
+    }
 }

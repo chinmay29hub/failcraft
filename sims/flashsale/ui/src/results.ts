@@ -53,7 +53,7 @@ export const CHECK_FIRST: Record<CheckId, string> = {
 };
 
 /** `Check` plus the flow engine's interval (Task 1b); generated.ts catches up on the next regen. */
-export type EstimatedCheck = Check & { uncertainty?: { lo: number; hi: number } };
+export type EstimatedCheck = Check & { uncertainty?: { lo: number; hi: number } | null };
 
 const fmtCheck = (c: Check, v: number): string =>
   c.id === "fairness" ? `${Math.round(v * 100)}%` : fmtCount(v);
@@ -63,7 +63,7 @@ export const checkValue = (c: EstimatedCheck): string =>
 
 export function checkInterval(c: EstimatedCheck): string | undefined {
   const u = c.uncertainty;
-  return u && `90% interval ${fmtCheck(c, u.lo)}–${fmtCheck(c, u.hi)}`;
+  return u ? `90% interval ${fmtCheck(c, u.lo)}–${fmtCheck(c, u.hi)}` : undefined;
 }
 
 const last = (g: DomainEvent[]) => g[g.length - 1].t_ns;
@@ -123,7 +123,7 @@ export function eventView(e: DomainEvent): { op: string; sku?: string; detail: s
     case "commit":
       return { op: "COMMIT", detail: "—" };
     case "abort":
-      return { op: "ABORT", detail: k.reason };
+      return { op: "ABORT", detail: k.reason.replaceAll("_", " ") };
     case "order_created":
       return { op: "ORDER", detail: `order #${k.order}` };
     case "payment_captured":
@@ -136,6 +136,32 @@ export function eventView(e: DomainEvent): { op: string; sku?: string; detail: s
       return { op: "RESTORE", sku: k.sku, detail: `stock = ${fmtCount(k.value)}` };
     case "arrive":
       return { op: "ARRIVE", detail: "—" };
+    case "reserved":
+      return { op: "RESERVE", sku: k.sku, detail: `stock → ${fmtCount(k.value)}` };
+    case "published":
+      return { op: "PUBLISH", detail: `msg #${k.message}` };
+    case "delivered":
+      return { op: "DELIVER", detail: `msg #${k.message}` };
+    case "acked":
+      return { op: "ACK", detail: `msg #${k.message}` };
+    case "dead_lettered":
+      return { op: "DLQ", detail: `msg #${k.message}` };
+    case "worker_crashed":
+      return { op: "CRASH", detail: "worker restarted" };
+    case "payment_pending":
+      return { op: "PAY PENDING", detail: "—" };
+    case "payment_refunded":
+      return { op: "REFUND", detail: "—" };
+    case "webhook":
+      return { op: "WEBHOOK", detail: k.status.replaceAll("_", " ") };
+    case "expired":
+      return { op: "EXPIRE", detail: `order #${k.order}` };
+    case "reconciled":
+      return { op: "RECONCILE", sku: k.sku, detail: `stock → ${fmtCount(k.value)}` };
+    case "failover":
+      return { op: "FAILOVER", detail: `lost ${fmtCount(k.lost)} acked writes` };
+    case "lock_expired":
+      return { op: "LOCK EXPIRE", sku: k.sku, detail: k.sku };
     default: {
       const never: never = k;
       return never;

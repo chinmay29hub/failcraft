@@ -30,7 +30,10 @@ sources:
 
 ## Settings
 
-Planned: retries per hop and budget, outlier-ejection thresholds, connection-pool limits, and sidecar concurrency.
+- `retry`: per-hop sidecar retry policy (`retries` default `0`, `per_try_timeout_ms` default `0`, and `backoff` default `none`)
+- `retry_budget_pct`: cap on retries as a percentage of active traffic (default `20`, u32, percent)
+- `outlier`: circuit-breaking outlier ejection (`enabled` default `true`, `consecutive_5xx` `5`, `base_ejection_ms` `30000`, `max_ejection_pct` `10`)
+- `sidecar`: sidecar concurrency and CPU resource budget (`max_concurrency` default `1`, `max_pending` `0`, `cpu_request_millis` `100`, `cpu_limit_millis` `1000`, `cpu_per_request` default `100µs`)
 
 ## Failure modes
 

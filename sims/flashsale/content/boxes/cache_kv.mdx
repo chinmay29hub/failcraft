@@ -36,7 +36,17 @@ sources:
 
 ## Settings
 
-Planned: role (cache or stock store), memory limit and eviction policy, replication mode, script cost, and the strategy offered by the capability matrix.
+- `flavor`: key-value engine (`valkey`, `redis`, or `memcached`)
+- `cmd_time`: single-threaded server time per command such as `DECR`, `INCR`, or `SET NX PX` (`Dist`, ns)
+- `script_time`: single-threaded server time per Lua script (`lua_reservation` or lock release), blocking all other commands behind it (`Dist`, ns)
+- `strategy`: stock strategy executed when this box plays `stock_store` (constrained by the capability matrix):
+  - `lua_reservation`: atomic Lua decrement (`valkey` and `redis` only)
+  - `kv_decr`: `DECR` followed by compensating `INCR` on `valkey` or `redis`, or clamping `decr` on `memcached` (oversells at 0)
+- `replication`: optional replication mode (defaults to `none`):
+  - `none`: primary only, no replication
+  - `async`: asynchronous replication to `replicas` (u32, 1 to 8 followers) with delay `lag` (`Dist`, ns); a `failover` fault promotes replica 0 and loses unapplied writes
+
+A `cache_kv` stock store pairs with an `order_store` or `queue_producer` link from the caller for order writes, and can also play `lock_backend` for `redis_lock`.
 
 ## Failure modes
 

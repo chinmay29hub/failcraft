@@ -4,8 +4,8 @@ title: "Zalando Black Friday scaling: 60 replicas, too many connections"
 company: Zalando
 year: null
 summary: "Raising a minimum replica count from 6 to 60 overloaded Cassandra with connections, and a deploy at peak started the new version too small."
-presets: []
-scenario: null
+presets: [14-k8s-replica-connections, 15-k8s-deploy-smaller]
+scenario: k8s-steady
 tags: [autoscaling, connections, kubernetes, deploys, capacity-planning]
 sources:
   - title: "Scalability at Zalando (InfoQ presentation)"
@@ -34,11 +34,7 @@ The research records the two failures, not the fixes the speaker describes, so t
 
 ## Reproduce it in Failcraft
 
-No flash-sale preset covers this and there is no scenario yet; a dedicated scenario is coming in a later release. To explore it now:
-
-- Build a checkout Deployment group on the Kubernetes boxes with a database whose connection limit is fixed (for example Postgres `max_connections`, or a connection pooler).
-- Raise the replica minimum and each replica's pool size. Watch connection count approach the database limit and requests wait for connections.
-- Run a rolling update while the Autoscaler has the old version at 6 and the new version's minimum is 4. Compare capacity during the shift.
+Run `14-k8s-replica-connections` against `k8s-steady` to see high minimum replicas exhaust Postgres connections (`too_many_clients`); lower `hpa.min_replicas` to 6 to confirm connection pressure disappears. Then run `15-k8s-deploy-smaller` against `k8s-steady`: a rolling update at `30 s` resets the replica target smaller (`3`), causing errors while rollout headroom drops.
 
 ## Sources
 

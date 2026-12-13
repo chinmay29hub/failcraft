@@ -118,6 +118,22 @@
           "description": "Image name to the digest it ran.",
           "type": "object"
         },
+        "kubernetes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KubeEnvironment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "own_postgres": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "target": {
           "type": "string"
         }
@@ -175,6 +191,42 @@
       ],
       "type": "object"
     },
+    "KubeEnvironment": {
+      "properties": {
+        "addons": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "kind_version": {
+          "type": "string"
+        },
+        "node_image": {
+          "type": "string"
+        },
+        "nodes": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "server_version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind_version",
+        "node_image",
+        "server_version",
+        "nodes",
+        "profile",
+        "addons"
+      ],
+      "type": "object"
+    },
     "LedgerSummary": {
       "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
       "properties": {
@@ -212,6 +264,12 @@
           "type": "integer"
         },
         "skipped_after_end": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unsettled_payments": {
+          "default": 0,
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

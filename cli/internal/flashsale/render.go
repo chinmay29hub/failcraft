@@ -262,22 +262,40 @@ func (r *renderer) postgres(b Box) ([]stack.Service, error) {
 
 func (r *renderer) payment(b Box) ([]stack.Service, error) {
 	var c struct {
-		Latency  json.RawMessage `json:"latency"`
-		FailProb float64         `json:"fail_prob"`
-	}
-	if err := json.Unmarshal(b.Raw, &c); err != nil {
-		return nil, fmt.Errorf("box %s: %w", b.ID, err)
-	}
-	if len(c.Latency) == 0 {
-		return nil, fmt.Errorf("box %s: payment needs latency", b.ID)
-	}
-	cfg, err := json.Marshal(struct {
 		BoxID       string          `json:"box_id"`
 		Latency     json.RawMessage `json:"latency"`
 		FailProb    float64         `json:"fail_prob"`
 		ErrorProb   float64         `json:"error_prob"`
 		UnknownProb float64         `json:"unknown_outcome_prob"`
-	}{BoxID: b.ID, Latency: c.Latency, FailProb: c.FailProb})
+		RateLimit   uint32          `json:"rate_limit_per_s,omitempty"`
+		Capture     json.RawMessage `json:"capture,omitempty"`
+		Pending     json.RawMessage `json:"pending,omitempty"`
+		Webhooks    json.RawMessage `json:"webhooks,omitempty"`
+		WebhookURL  string          `json:"webhook_url,omitempty"`
+	}
+	if err := json.Unmarshal(b.Raw, &c); err != nil {
+		return nil, fmt.Errorf("box %s: %w", b.ID, err)
+	}
+	c.BoxID = b.ID
+	if len(c.Latency) == 0 {
+		return nil, fmt.Errorf("box %s: payment needs latency", b.ID)
+	}
+	var webhooks struct {
+		Kind string `json:"kind"`
+	}
+	if len(c.Webhooks) > 0 {
+		if err := json.Unmarshal(c.Webhooks, &webhooks); err != nil {
+			return nil, fmt.Errorf("box %s: webhooks: %w", b.ID, err)
+		}
+	}
+	if webhooks.Kind == "on" {
+		lbs := r.d.IDsOfKind("load_balancer")
+		if len(lbs) != 1 {
+			return nil, fmt.Errorf("box %s: payment webhooks need one load balancer", b.ID)
+		}
+		c.WebhookURL = "http://" + lbs[0] + ":8080/webhooks/payments"
+	}
+	cfg, err := json.Marshal(c)
 	if err != nil {
 		return nil, err
 	}
@@ -314,6 +332,8 @@ func (r *renderer) checkout(b Box) ([]stack.Service, error) {
 	}
 	delete(fields, "id")
 	delete(fields, "kind")
+	delete(fields, "gc_pause")
+	delete(fields, "stock_check")
 	inner, err := json.Marshal(fields)
 	if err != nil {
 		return nil, err
@@ -338,9 +358,12 @@ func (r *renderer) checkout(b Box) ([]stack.Service, error) {
 		Isolation string          `json:"isolation"`
 	}
 	type paymentLink struct {
-		BoxID     string `json:"box_id"`
-		URL       string `json:"url"`
-		TimeoutMS uint32 `json:"timeout_ms"`
+		BoxID          string          `json:"box_id"`
+		URL            string          `json:"url"`
+		TimeoutMS      uint32          `json:"timeout_ms"`
+		Capture        string          `json:"capture,omitempty"`
+		CaptureAfterMS uint32          `json:"capture_after_ms,omitempty"`
+		StatusCheck    json.RawMessage `json:"status_check,omitempty"`
 	}
 	var pay *paymentLink
 	deps := map[string]string{toxiproxyName: started}
@@ -350,6 +373,14 @@ func (r *renderer) checkout(b Box) ([]stack.Service, error) {
 	if p, ok := r.link(b.ID, paymentRole); ok {
 		var pc struct {
 			TimeoutMS uint32 `json:"timeout_ms"`
+			Capture   struct {
+				Kind    string `json:"kind"`
+				AfterMS uint32 `json:"after_ms"`
+			} `json:"capture"`
+			Pending struct {
+				Kind        string          `json:"kind"`
+				StatusCheck json.RawMessage `json:"status_check"`
+			} `json:"pending"`
 		}
 		if err := json.Unmarshal(p.Raw, &pc); err != nil {
 			return nil, fmt.Errorf("box %s: %w", p.ID, err)
@@ -358,6 +389,10 @@ func (r *renderer) checkout(b Box) ([]stack.Service, error) {
 			return nil, fmt.Errorf("box %s: payment needs timeout_ms > 0", p.ID)
 		}
 		pay = &paymentLink{BoxID: p.ID, URL: "http://" + toxiproxyName + ":" + strconv.Itoa(r.port[ProxyName(paymentRole, p.ID)]), TimeoutMS: pc.TimeoutMS}
+		pay.Capture, pay.CaptureAfterMS = pc.Capture.Kind, pc.Capture.AfterMS
+		if pc.Pending.Kind == "on" {
+			pay.StatusCheck = pc.Pending.StatusCheck
+		}
 		deps[p.ID] = healthy
 	}
 	dsn := r.checkoutDSN(store.ID)

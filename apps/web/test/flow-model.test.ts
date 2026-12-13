@@ -1,3 +1,4 @@
+import { newBox } from "@failcraft/sim-flashsale-ui";
 import { expect, test } from "vitest";
 import {
   connectEndNotice,
@@ -110,4 +111,32 @@ test("connectEndNotice reads a drag from a target handle in the real link direct
   expect(connectEndNotice(design, buyers, pg, false, "source")).not.toMatch(
     /Postgres has no outgoing links/,
   );
+});
+
+test("toNodes attaches pod rows on deployment nodes and connectEndNotice resolves grouped targets", () => {
+  const k8s = presetDoc("16-k8s-liveness-db");
+  const bucket = {
+    start_ns: 0,
+    end_ns: 1e8,
+    counters: {},
+    histograms: {},
+    gauges: {
+      'pod_phase{box="dep",pod="0"}': 4,
+      'pod_cpu_pct{box="dep",pod="0"}': 64,
+      'pod_phase{box="dep",pod="1"}': 6,
+    },
+  };
+  const nodes = toNodes({ doc: k8s, bucket, hot: new Set(), selection: null });
+  expect(nodes.find((n) => n.id === "dep")?.data.pods).toEqual([
+    { slot: 0, phase: "ready", cpuPct: 64 },
+    { slot: 1, phase: "backoff", cpuPct: 0 },
+  ]);
+  expect(nodes.find((n) => n.id === "checkout")?.data.managedBy).toBe("dep");
+
+  const d = params(k8s).design;
+  const withHpa = {
+    ...d,
+    boxes: [...d.boxes, { ...newBox("autoscaler", new Set()), id: "hpa" }],
+  };
+  expect(connectEndNotice(withHpa, "hpa", "checkout", false)).toBeNull();
 });

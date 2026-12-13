@@ -1,6 +1,8 @@
 // Generates src/generated.ts from schema/generated/*.schema.json (the Rust types are the source of truth).
 // `--check` compares the would-be output with the file on disk and exits 1 on mismatch; it writes nothing.
+import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { compile } from "json-schema-to-typescript";
 
 const schemaDir = new URL("../../../schema/generated/", import.meta.url);
@@ -65,7 +67,10 @@ let ts = await compile(combined, "Roots", {
 });
 // Drop the synthetic root interface (the one declaration whose name is "Roots").
 ts = ts.replace(/export interface Roots \{[\s\S]*?\n\}\n\n?/, "");
-const out = `${banner}\n${ts.trimEnd()}\n`;
+const out = execFileSync("biome", ["format", "--stdin-file-path", fileURLToPath(outFile)], {
+  input: `${banner}\n${ts.trimEnd()}\n`,
+  encoding: "utf8",
+});
 
 if (process.argv.includes("--check")) {
   let disk = null;

@@ -25,7 +25,12 @@ sources:
 
 ## Settings
 
-Planned: run schedule, which mismatches it repairs, and repair policy (restore stock, refund, cancel).
+- `interval_ms`: period between reconciliation runs (u32, ms)
+- `repair_stock`: resets drifted `cache_kv` stock keys to initial stock minus live (pending and confirmed) orders on the order store (bool)
+- `repair_payments`: queries unsettled pending orders and cancelled orders with unrefunded captures at the payment provider, then confirms, cancels and restores, or refunds as needed (bool)
+- `settle_after_ms`: minimum age before a pending order is treated as stuck and checked by `repair_payments` (u32, ms)
+
+Connects via `order_store` to the SQL order store, and optionally `stock_store` to `cache_kv` and `payment_provider` to `payment`.
 
 ## Failure modes
 

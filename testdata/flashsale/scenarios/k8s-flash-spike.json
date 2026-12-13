@@ -1,0 +1,13 @@
+{
+  "skus": [{ "id": "sku-0", "stock": 1000000, "per_user_limit": null }],
+  "buyers": {
+    "count": 72600,
+    "arrival": { "kind": "uniform", "window_ms": 60000 },
+    "double_click_prob": 0.0,
+    "double_click_delay": { "kind": "constant", "ns": 0 },
+    "think_time": { "kind": "constant", "ns": 0 },
+    "retry": { "max_attempts": 1, "backoff": { "kind": "none" } },
+    "timeout_ms": 2000
+  },
+  "payment_window_ms": 900000
+}

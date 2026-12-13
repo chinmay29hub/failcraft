@@ -92,6 +92,7 @@ const (
 	OutcomePaymentFailed = "payment_failed"
 	OutcomeError         = "error"
 	OutcomeTimeout       = "timeout"
+	OutcomePending       = "pending"
 )
 
 // LedgerEntry is one request the traffic generator sent.
@@ -204,9 +205,10 @@ type LedgerSummary struct {
 	SkippedAfterEnd uint64            `json:"skipped_after_end"`
 	Outcomes        map[string]uint64 `json:"outcomes"`
 	// MaxLagNs is the worst gap between a request's intended and actual send time.
-	MaxLagNs uint64         `json:"max_lag_ns"`
-	Latency  HistSummary    `json:"latency"`
-	Faults   []AppliedFault `json:"faults"`
+	MaxLagNs          uint64         `json:"max_lag_ns"`
+	Latency           HistSummary    `json:"latency"`
+	Faults            []AppliedFault `json:"faults"`
+	UnsettledPayments uint64         `json:"unsettled_payments"`
 }
 
 type AppliedFault struct {

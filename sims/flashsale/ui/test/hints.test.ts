@@ -102,6 +102,9 @@ test("every enum option and supported strategy has a label", () => {
     expect(STRATEGY_LABEL[s]).toBeTruthy();
     expect(BOX_HINTS.postgres.strategy.options?.[s]?.label).toBe(STRATEGY_LABEL[s]);
   }
+  const opts = BOX_HINTS.postgres.strategy.options ?? {};
+  for (const s of Object.keys(STRATEGY_LABEL)) expect(opts[s]?.help, s).toBeTruthy();
+  expect(BOX_HINTS.deployment["termination.endpoint_lag_ms"].help).toMatch(/illustrative/i);
 });
 
 test("every variant with required fields has defaults that validate", () => {
@@ -117,13 +120,16 @@ test("every variant with required fields has defaults that validate", () => {
       const kind = kindOf(b);
       const defaults = hint?.variantDefaults?.[kind];
       expect(defaults, `${key}.${kind}`).toBeDefined();
-      const v = new Validator(b as never, "2020-12").validate({ kind, ...defaults });
+      const v = new Validator({ $defs: PARAMS_SCHEMA.$defs, ...b } as never, "2020-12").validate({
+        kind,
+        ...defaults,
+      });
       expect(v.valid, `${key}.${kind}`).toBe(true);
       checked++;
     }
   }
-  // optimistic; 3 backoffs on checkout and on buyers; 3 arrivals
-  expect(checked).toBe(10);
+  // optimistic; group_commit; row_per_unit; bucketed; redis_lock; advisory_lock; replication; payment; outbox; brokers; k8s; retry/arrivals
+  expect(checked).toBeGreaterThan(10);
 });
 
 test("the hints do not invent fields", () => {

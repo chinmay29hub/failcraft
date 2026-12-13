@@ -1,6 +1,7 @@
 "use client";
 
-import { canConnect, linkKey, ROLE_LABEL } from "@failcraft/sim-flashsale-ui";
+import type { Role } from "@failcraft/schema-ts";
+import { canConnect, linkKey, ROLE_LABEL, rolesFor } from "@failcraft/sim-flashsale-ui";
 import { useId, useState } from "react";
 import type { StoreApi } from "zustand";
 import { Button } from "@/components/ui/button";
@@ -34,7 +35,9 @@ export function Connections({
   const store = useWorkspaceStore();
   const design = useWorkspace((s) => params(s.doc).design);
   const selectId = useId();
+  const roleSelectId = useId();
   const [picked, setPicked] = useState("");
+  const [pickedRole, setPickedRole] = useState<string>("");
 
   const outgoing = design.links.filter((l) => l.from === boxId);
   const incoming = design.links.filter((l) => l.to === boxId);
@@ -43,6 +46,19 @@ export function Connections({
     return r.ok ? [{ value: b.id, label: `${b.id} (${ROLE_LABEL[r.role]})` }] : [];
   });
   const target = targets.some((t) => t.value === picked) ? picked : targets[0]?.value;
+  const fromBox = design.boxes.find((b) => b.id === boxId);
+  const toBox = target ? design.boxes.find((b) => b.id === target) : undefined;
+  const roleOptions =
+    fromBox && toBox
+      ? rolesFor(fromBox.kind, toBox.kind).flatMap((role) =>
+          canConnect(design, boxId, toBox.id, role).ok
+            ? [{ value: role, label: ROLE_LABEL[role] }]
+            : [],
+        )
+      : [];
+  const activeRole = roleOptions.some((o) => o.value === pickedRole)
+    ? pickedRole
+    : roleOptions[0]?.value;
 
   const rows = [
     ...outgoing.map((l) => ({ l, text: `→ ${l.to} · ${ROLE_LABEL[l.role]}` })),
@@ -88,10 +104,22 @@ export function Connections({
                 disabled={disabled}
                 onChange={setPicked}
               />
+              {roleOptions.length > 1 && activeRole && (
+                <NativeSelect
+                  id={roleSelectId}
+                  aria-label="Role"
+                  value={activeRole}
+                  options={roleOptions}
+                  disabled={disabled}
+                  onChange={setPickedRole}
+                />
+              )}
               <Button
                 variant="outline"
                 disabled={disabled}
-                onClick={() => store.getState().connect(boxId, target)}
+                onClick={() =>
+                  store.getState().connect(boxId, target, activeRole as Role | undefined)
+                }
               >
                 Add link
               </Button>

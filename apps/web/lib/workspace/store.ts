@@ -5,6 +5,7 @@ import type {
   CheckId,
   Design,
   FlashSaleSummary,
+  Role,
   RunMode,
   RunRequest,
   RunSummary,
@@ -61,7 +62,8 @@ export interface WorkspaceState {
 
   addBox(kind: BoxKind, at: { x: number; y: number }): string;
   removeBox(id: string): void;
-  connect(from: string, to: string): ConnectResult;
+  connect(from: string, to: string, role?: Role): ConnectResult;
+  setLinkRole(key: string, role: Role): ConnectResult;
   removeLink(key: string): void;
   setRequestField(path: Path, value: unknown): void;
   /** The only way the UI changes the engine; an edit like any other. */
@@ -191,14 +193,32 @@ export function createWorkspaceStore(doc: WorkspaceDoc): StoreApi<WorkspaceState
           lost ? { selection: null } : {},
         );
       },
-      connect(from, to) {
+      connect(from, to, role) {
         const d = design();
-        const r = canConnect(d, from, to);
+        const r = canConnect(d, from, to, role);
         if (!r.ok) {
           set({ notice: { tone: "error", text: r.reason } });
           return r;
         }
         edit(withDesign(get().doc, { ...d, links: [...d.links, { from, to, role: r.role }] }));
+        return r;
+      },
+      setLinkRole(key, role) {
+        const d = design();
+        const link = d.links.find((l) => linkKey(l) === key);
+        if (!link) {
+          const r: ConnectResult = { ok: false, reason: "Unknown link." };
+          set({ notice: { tone: "error", text: r.reason } });
+          return r;
+        }
+        const rest = d.links.filter((l) => linkKey(l) !== key);
+        const r = canConnect({ ...d, links: rest }, link.from, link.to, role);
+        if (!r.ok) {
+          set({ notice: { tone: "error", text: r.reason } });
+          return r;
+        }
+        const links = d.links.map((l) => (linkKey(l) === key ? { ...l, role: r.role } : l));
+        edit(withDesign(get().doc, { ...d, links }));
         return r;
       },
       removeLink(key) {

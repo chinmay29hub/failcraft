@@ -34,7 +34,30 @@ test("validateParams rejects a scenario without skus", () => {
 });
 
 test("boxKinds lists the kinds in schema order and boxBranch holds their fields", () => {
-  expect(boxKinds()).toEqual(["buyers", "load_balancer", "checkout", "postgres", "payment"]);
+  expect(boxKinds()).toEqual([
+    "buyers",
+    "load_balancer",
+    "checkout",
+    "postgres",
+    "payment",
+    "mysql",
+    "distributed_sql",
+    "nosql",
+    "connection_pooler",
+    "cache_kv",
+    "queue_stream",
+    "worker",
+    "outbox_relay",
+    "reconciler",
+    "reservation_expiry",
+    "cluster",
+    "deployment",
+    "autoscaler",
+    "health_probes",
+    "gateway",
+    "service_mesh",
+    "chaos",
+  ]);
   expect(Object.keys(boxBranch("payment").properties as object)).toContain("fail_prob");
   expect(Object.keys(boxBranch("payment").properties as object)).not.toContain("id");
 });

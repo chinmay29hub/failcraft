@@ -909,3 +909,25 @@ pub fn with_gateway(mut d: Value, timeout_ms: u32, retries: u32, per_try_timeout
     push_link(&mut d, "gw", &target, "http");
     d
 }
+
+pub fn k8s_preset_request(stem: &str) -> RunRequest {
+    let (scen_name, duration_ms, buyer_retry) = match stem {
+        "11-k8s-hpa-spike" => ("k8s-flash-spike", 240_000, false),
+        "12-k8s-rolling-headroom" | "15-k8s-deploy-smaller" => ("k8s-steady", 120_000, false),
+        "13-k8s-sidecar-limit" => ("k8s-steady", 120_000, true),
+        "14-k8s-replica-connections" => ("k8s-steady", 60_000, false),
+        "16-k8s-liveness-db" => ("k8s-steady", 150_000, false),
+        "17-k8s-retry-amplification" => ("k8s-steady", 90_000, true),
+        other => panic!("unknown k8s preset stem: {other}"),
+    };
+    let design = preset(stem);
+    let mut scenario = scenario_file(scen_name);
+    if buyer_retry {
+        set(
+            &mut scenario,
+            "/buyers/retry",
+            json!({"max_attempts": 3, "backoff": {"kind": "none"}}),
+        );
+    }
+    request(design, scenario, "000000000000002a", duration_ms)
+}

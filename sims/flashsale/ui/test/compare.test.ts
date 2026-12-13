@@ -4,8 +4,8 @@ import {
   type CompareInput,
   checkRows,
   fmtDelta,
-  MODE_LABEL,
   type MetricRow,
+  MODE_LABEL,
   metricRows,
   seriesOf,
 } from "../src/compare";
@@ -63,8 +63,14 @@ test("seriesOf gives seconds on x and cumulative orders", () => {
   });
   const { summary } = runToEnd(loadEngine(), presetRequest("01-naive-rmw") as RunRequest);
   const r = { params, summary, buckets: [b(0, 3), b(1, 2)] };
-  expect(seriesOf(r, "orders")).toEqual([[0.1, 0.2], [3, 5]]);
-  expect(seriesOf(r, "oversold")).toEqual([[0.1, 0.2], [null, null]]);
+  expect(seriesOf(r, "orders")).toEqual([
+    [0.1, 0.2],
+    [3, 5],
+  ]);
+  expect(seriesOf(r, "oversold")).toEqual([
+    [0.1, 0.2],
+    [null, null],
+  ]);
   expect(metricRows([r, r]).find((x) => x.id === "orders")?.values).toEqual([5, 5]);
 });
 

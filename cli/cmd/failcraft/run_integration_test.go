@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -90,6 +91,11 @@ func runJSON(t *testing.T, a *app, out, errOut *bytes.Buffer, extra ...string) (
 // confirmed orders depends on timing; without them every unit sells.
 func reliablePayDesign(t *testing.T, preset string) string {
 	t.Helper()
+	return paymentDesign(t, preset, map[string]any{"fail_prob": 0})
+}
+
+func paymentDesign(t *testing.T, preset string, payment map[string]any) string {
+	t.Helper()
 	simFS, err := assets.Sim("flashsale")
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +115,7 @@ func reliablePayDesign(t *testing.T, preset string) string {
 		t.Fatalf("preset %s has no payment box", preset)
 	}
 	path := filepath.Join(t.TempDir(), "design.json")
-	if err := os.WriteFile(path, patchJSON(t, design, map[string]any{"fail_prob": 0}, "boxes", i), 0o600); err != nil {
+	if err := os.WriteFile(path, patchJSON(t, design, payment, "boxes", i), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -571,5 +577,136 @@ func TestBacklogDrainsBetweenRuns(t *testing.T) {
 	}
 	if len(log.sql) < 4 || log.sql[0] != "begin isolation level repeatable read read only" || !slices.Contains(log.sql[len(log.sql)-1:], "commit") {
 		t.Errorf("snapshot statements: %q", log.sql)
+	}
+}
+
+func TestAsyncPaymentRun(t *testing.T) {
+	// Exercise payment state transitions below checkout saturation. Fakepay sends each
+	// webhook copy once, so the default 2,000-buyer spike also tests delivery timeouts.
+	simFS, err := assets.Sim("flashsale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scenario, err := flashsale.ResolveScenario(simFS, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scenario = patchJSON(t, scenario, map[string]any{
+		"count": 60, "arrival": map[string]any{"kind": "uniform", "window_ms": 2000},
+		"double_click_prob": 0, "retry": map[string]any{"max_attempts": 1, "backoff": map[string]any{"kind": "none"}},
+	}, "buyers")
+	scenarioPath := filepath.Join(t.TempDir(), "scenario.json")
+	if err := os.WriteFile(scenarioPath, scenario, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	constant := func(ns uint64) map[string]any { return map[string]any{"kind": "constant", "ns": ns} }
+	webhooks := func(duplicate, late float64) map[string]any {
+		return map[string]any{"kind": "on", "delay": constant(0), "duplicate_prob": duplicate,
+			"late_auth_prob": late, "late_auth_delay": constant(100_000_000)}
+	}
+	cases := []struct {
+		name       string
+		payment    map[string]any
+		wantStatus string
+		pending    bool
+	}{
+		{"settles pending", map[string]any{
+			"fail_prob": 0, "webhooks": webhooks(1, 0),
+			"pending": map[string]any{"kind": "on", "prob": 1, "settle": constant(200_000_000),
+				"settle_fail_prob": 0, "status_check": map[string]any{"first_after_ms": 300, "interval_ms": 200, "max_checks": 3}},
+		}, "captured", true},
+		{"delayed capture", map[string]any{"fail_prob": 0,
+			"capture": map[string]any{"kind": "delayed", "after_ms": 100, "auto_void_ms": 600000},
+		}, "captured", false},
+		{"refunds late authorisation", map[string]any{"fail_prob": 0.5, "webhooks": webhooks(0, 1)}, "refunded", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, out, errOut, _ := upDesign(t, paymentDesign(t, "4", tc.payment))
+			runJSON(t, a, out, errOut, "--scenario", scenarioPath)
+			var rf engine.RunFile
+			if err := json.Unmarshal(out.Bytes(), &rf); err != nil {
+				t.Fatal(err)
+			}
+			if rf.LedgerSummary == nil || rf.LedgerSummary.UnsettledPayments != 0 {
+				t.Fatalf("settled ledger: %+v", rf.LedgerSummary)
+			}
+			if pending := rf.LedgerSummary.Outcomes[engine.OutcomePending] > 0; pending != tc.pending {
+				t.Fatalf("outcomes = %v, want pending=%v", rf.LedgerSummary.Outcomes, tc.pending)
+			}
+			for _, check := range []string{"oversold", "duplicate_orders", "payment_order_match"} {
+				if s := checkStatus(t, rf, check); s != "pass" {
+					t.Errorf("%s = %s", check, s)
+				}
+			}
+			deps, _, closeDB, err := a.stackDeps(t.Context(), "flashsale")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeDB()
+			db, err := flashsale.Snapshot(t.Context(), deps.DB, time.Now(), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, order := range db.Orders {
+				if order.Status == "pending" {
+					t.Errorf("order %d remains pending", order.ID)
+				}
+			}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, deps.Endpoints.Fakepay+"/admin/snapshot", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := deps.HTTP.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			type webhook struct {
+				Copies    int  `json:"copies"`
+				Delivered bool `json:"delivered"`
+			}
+			var snap struct {
+				Payments []engine.PaymentRecord `json:"payments"`
+				Webhooks []webhook              `json:"webhooks"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
+				t.Fatal(err)
+			}
+			payments := make(map[uint64]string)
+			var matching int
+			for _, payment := range snap.Payments {
+				payments[payment.Order] = payment.Status
+				if payment.Status == tc.wantStatus {
+					matching++
+				}
+			}
+			if matching == 0 {
+				t.Errorf("no payment status %q in snapshot", tc.wantStatus)
+			}
+			for _, order := range db.Orders {
+				if order.Status == "confirmed" && payments[order.ID] != "captured" {
+					t.Errorf("confirmed order %d has payment status %q", order.ID, payments[order.ID])
+				}
+			}
+			if t.Failed() {
+				var undelivered, unrefunded int
+				for _, hook := range snap.Webhooks {
+					if !hook.Delivered {
+						undelivered++
+					}
+				}
+				for _, order := range db.Orders {
+					if order.Status == "cancelled" && payments[order.ID] == "captured" {
+						unrefunded++
+					}
+				}
+				t.Logf("%d/%d webhook events undelivered; %d cancelled orders still captured", undelivered, len(snap.Webhooks), unrefunded)
+			}
+			if tc.pending && !slices.ContainsFunc(snap.Webhooks, func(h webhook) bool { return h.Copies == 2 }) {
+				t.Error("no duplicate settlement webhook recorded")
+			}
+		})
 	}
 }

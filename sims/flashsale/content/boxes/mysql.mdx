@@ -28,7 +28,26 @@ sources:
 
 ## Settings
 
-Planned: isolation level, `max_connections`, CPU cores, statement and commit times, and the stock strategy, restricted to what the capability matrix allows for MySQL.
+- `isolation`: transaction isolation level: `read_committed` (no gap locks), `repeatable_read` (InnoDB default; current read on locking statements, snapshot on plain reads, silent lost updates on `naive_rmw`, gap locks on `locking_read`), or `serializable` (plain reads take S locks)
+- `max_connections`: connection gate above which callers receive `too_many_clients` (u32, connections; InnoDB default 151)
+- `cpu_cores`: FIFO CPU cores for statement, commit, and deadlock-check work (u32, cores)
+- `stmt_time`: CPU time per SQL statement (`Dist`, ns)
+- `commit_time`: CPU time per transaction commit (`Dist`, ns)
+- `strategy`: stock strategy (constrained by the MySQL capability matrix):
+  - `naive_rmw`: unlocked read, app round trip, then write
+  - `select_for_update`: `FOR UPDATE` row lock held across the app round trip
+  - `optimistic`: version check with `max_retries` (u32, retries)
+  - `conditional_update`: atomic `UPDATE ... WHERE stock >= 1`
+  - `group_commit`: coalescing writer batching up to `max_batch` (u32, 1 to 4096 requests) or `max_wait_us` (u32, microseconds)
+  - `row_per_unit`: one row per unit using `SKIP LOCKED` with `on_empty` (`sold_out` or `wait_locked`)
+  - `bucketed`: sharded across `buckets` (u32, 1 to 1024 buckets) with up to `probes` (u32, 1 to `buckets` probes) per attempt
+  - `redis_lock`: distributed lock on a `lock_backend` `cache_kv` with `ttl_ms` (u32, ms) and `fencing` (bool)
+- `deadlock_detect`: enables InnoDB deadlock detection, including treating more than 200 waiters on a lock as a deadlock (bool)
+- `deadlock_check_ns`: model parameter for CPU time spent per existing waiter when a lock wait triggers deadlock detection (u32, ns per waiter)
+- `lock_wait_timeout_ms`: maximum wait for an InnoDB lock before timing out (u32, ms)
+- `replication`: optional replication mode (defaults to `none`):
+  - `none`: primary only, no replication
+  - `async`: asynchronous replication to `replicas` (u32, 1 to 8 followers) with delay `lag` (`Dist`, ns)
 
 ## Failure modes
 

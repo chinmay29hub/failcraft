@@ -10,12 +10,12 @@ fn text<'a>(case: &'a Value, root: &'a Value, key: &str) -> &'a str {
     case.get(key).unwrap_or(&root[key]).as_str().unwrap()
 }
 
-#[test]
-fn conformance_vectors_hold() {
-    let root = testdata("conformance/flashsale.json");
+fn run_conformance(path: &str) {
+    let root = testdata(path);
     assert_eq!(root["version"], 1);
     let cases = root["cases"].as_array().unwrap();
     assert!(!cases.is_empty());
+    let mut errs = Vec::new();
     for case in cases {
         let name = case["name"].as_str().unwrap();
         let mut design = testdata(case["preset"].as_str().unwrap());
@@ -36,21 +36,31 @@ fn conformance_vectors_hold() {
             let id: CheckId = serde_json::from_value(Value::from(id.as_str())).unwrap();
             let c = s.checks.iter().find(|c| c.id == id).unwrap();
             let got = serde_json::to_value(c.status).unwrap();
-            assert_eq!(&got, want, "{name}: {id:?} (value {})", c.value);
+            if &got != want {
+                errs.push(format!(
+                    "{name}: {id:?} got {got} want {want} (value {})",
+                    c.value
+                ));
+            }
         }
         for id in expect["counters_gt0"].as_array().into_iter().flatten() {
             let id = id.as_str().unwrap();
-            assert!(
-                r.counters.get(id).copied().unwrap_or(0) > 0,
-                "{name}: counter {id} is 0"
-            );
+            if r.counters.get(id).copied().unwrap_or(0) == 0 {
+                errs.push(format!("{name}: counter {id} is 0"));
+            }
         }
         if expect["lost_update_witnesses"] == true {
             let oversold = s.checks.iter().find(|c| c.id == CheckId::Oversold).unwrap();
-            assert!(
-                !oversold.witnesses.is_empty(),
-                "{name}: no lost-update witness"
-            );
+            if oversold.witnesses.is_empty() {
+                errs.push(format!("{name}: no lost-update witness"));
+            }
         }
     }
+    assert!(errs.is_empty(), "{path} failures:\n{}", errs.join("\n"));
+}
+
+#[test]
+fn conformance_vectors_hold() {
+    run_conformance("conformance/flashsale.json");
+    run_conformance("conformance/flashsale-stores-async.json");
 }

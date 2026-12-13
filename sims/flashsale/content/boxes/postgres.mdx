@@ -40,12 +40,24 @@ sources:
 
 ## Settings
 
-- `isolation`: `read_committed`, `repeatable_read` or `serializable`
-- `max_connections` (u32)
-- `cpu_cores` (u32)
-- `stmt_time` (Dist, ns)
-- `commit_time` (Dist, ns)
-- `strategy`: `naive_rmw`, `select_for_update`, `optimistic` with `max_retries` (u32), or `conditional_update`
+- `isolation`: transaction isolation level: `read_committed`, `repeatable_read`, or `serializable` (modeled as snapshot/RR; SSI is not modelled)
+- `max_connections`: connection gate above which callers receive `too_many_clients` (u32, connections)
+- `cpu_cores`: FIFO CPU cores for statement and commit work (u32, cores)
+- `stmt_time`: CPU time per SQL statement (`Dist`, ns)
+- `commit_time`: CPU time per transaction commit (`Dist`, ns)
+- `strategy`: stock strategy (constrained by the Postgres capability matrix):
+  - `naive_rmw`: unlocked read, app round trip, then write
+  - `select_for_update`: `FOR UPDATE` row lock held across the app round trip
+  - `optimistic`: version check with `max_retries` (u32, retries)
+  - `conditional_update`: atomic `UPDATE ... WHERE stock >= 1`
+  - `group_commit`: coalescing writer batching up to `max_batch` (u32, 1 to 4096 requests) or `max_wait_us` (u32, microseconds)
+  - `row_per_unit`: one row per unit using `SKIP LOCKED` with `on_empty` (`sold_out` or `wait_locked`)
+  - `bucketed`: sharded across `buckets` (u32, 1 to 1024 buckets) with up to `probes` (u32, 1 to `buckets` probes) per attempt
+  - `redis_lock`: distributed lock on a `lock_backend` `cache_kv` with `ttl_ms` (u32, ms) and `fencing` (bool)
+  - `advisory_lock`: per-SKU advisory lock with `scope` (`session` or `transaction`)
+- `replication`: optional replication mode (defaults to `none`):
+  - `none`: primary only, no replication
+  - `async`: asynchronous replication to `replicas` (u32, 1 to 8 read replicas) with delay `lag` (`Dist`, ns)
 
 ## Failure modes
 

@@ -59,6 +59,11 @@ test("field shapes carry labels, bounds, options and the current value", () => {
     "select_for_update",
     "optimistic",
     "conditional_update",
+    "group_commit",
+    "row_per_unit",
+    "bucketed",
+    "redis_lock",
+    "advisory_lock",
   ]);
   expect(f["box:checkout:idempotency"]).toMatchObject({
     type: "enum",

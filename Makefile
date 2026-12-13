@@ -104,7 +104,7 @@ services-image:
 	docker build -t failcraft-services:dev services
 
 go-integration: services-image
-	for m in $(GO_MODULES); do (cd $$m && go test -race -tags integration ./...) || exit 1; done
+	for m in $(GO_MODULES); do (cd $$m && go test -race -tags integration -count=1 ./...) || exit 1; done
 
 e2e-real: cli services-image
 	cd cli && go test -tags e2e -count=1 -timeout 45m ./e2e/...

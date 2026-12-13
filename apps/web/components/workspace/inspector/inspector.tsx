@@ -1,6 +1,6 @@
 "use client";
 
-import type { BoxSpec, FlashSaleParams } from "@failcraft/schema-ts";
+import type { BoxSpec, FlashSaleParams, Role } from "@failcraft/schema-ts";
 import {
   BOX_HINTS,
   type BoxKind,
@@ -14,11 +14,12 @@ import {
   RUN_HINTS,
   RUN_OPTIONS,
   resolve,
+  rolesFor,
   SCENARIO_HINTS,
-  supportedIsolations,
-  supportedStrategies,
+  supportedIsolationsFor,
+  supportedStrategiesFor,
 } from "@failcraft/sim-flashsale-ui";
-import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { useWorkspace, useWorkspaceStore } from "@/components/workspace/workspace-provider";
 import { useMediaQuery } from "@/lib/use-media";
@@ -26,6 +27,7 @@ import { maxDurationMs } from "@/lib/workspace/doc";
 import { params } from "@/lib/workspace/load";
 import { Connections, removing } from "./connections";
 import { isSectionField, type Path, SchemaField, type SchemaFieldProps } from "./schema-field";
+import { NativeSelect } from "./widgets";
 
 const at = (o: object, k: string): unknown => (o as Record<string, unknown>)[k];
 
@@ -99,6 +101,8 @@ export function Inspector() {
           from={link.from}
           to={link.to}
           role={link.role}
+          fromKind={p.design.boxes.find((b) => b.id === link.from)?.kind}
+          toKind={p.design.boxes.find((b) => b.id === link.to)?.kind}
           disabled={!editable}
           onRemoved={focusHeading}
         />
@@ -152,9 +156,9 @@ function BoxPanel({
     filterOptions: (k, options) => {
       const only =
         k === "strategy"
-          ? supportedStrategies(kind)
+          ? supportedStrategiesFor(box)
           : k === "isolation"
-            ? supportedIsolations(kind)
+            ? supportedIsolationsFor(box)
             : null;
       return only ? options.filter((o) => only.includes(o)) : options;
     },
@@ -216,11 +220,15 @@ function BoxPanel({
 function LinkPanel(p: {
   from: string;
   to: string;
-  role: keyof typeof ROLE_LABEL;
+  role: Role;
+  fromKind?: BoxKind;
+  toKind?: BoxKind;
   disabled: boolean;
   onRemoved(): void;
 }) {
   const store = useWorkspaceStore();
+  const roleSelectId = useId();
+  const candidates = p.fromKind && p.toKind ? rolesFor(p.fromKind, p.toKind) : [];
   return (
     <>
       <Head title="Link">
@@ -229,7 +237,24 @@ function LinkPanel(p: {
         </span>
       </Head>
       <Section>
-        <p className="text-sm">{ROLE_LABEL[p.role]}</p>
+        {candidates.length > 1 ? (
+          <div>
+            <label htmlFor={roleSelectId} className="text-sm font-medium">
+              Role
+            </label>
+            <div className="mt-1">
+              <NativeSelect
+                id={roleSelectId}
+                value={p.role}
+                options={candidates.map((r) => ({ value: r, label: ROLE_LABEL[r] }))}
+                disabled={p.disabled}
+                onChange={(r) => store.getState().setLinkRole(linkKey(p), r as Role)}
+              />
+            </div>
+          </div>
+        ) : (
+          <p className="text-sm">{ROLE_LABEL[p.role]}</p>
+        )}
         <Button
           variant="outline"
           disabled={p.disabled}

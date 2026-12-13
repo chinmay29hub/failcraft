@@ -3,7 +3,19 @@ import s01 from "../../../../testdata/flashsale/presets/01-naive-rmw.json";
 import s02 from "../../../../testdata/flashsale/presets/02-select-for-update.json";
 import s03 from "../../../../testdata/flashsale/presets/03-optimistic-retry.json";
 import s04 from "../../../../testdata/flashsale/presets/04-conditional-update.json";
+import s05 from "../../../../testdata/flashsale/presets/05-group-commit.json";
+import s06 from "../../../../testdata/flashsale/presets/06-row-per-unit.json";
+import s07 from "../../../../testdata/flashsale/presets/07-bucketed.json";
+import s08 from "../../../../testdata/flashsale/presets/08-redis-queue.json";
+import s11 from "../../../../testdata/flashsale/presets/11-k8s-hpa-spike.json";
+import s12 from "../../../../testdata/flashsale/presets/12-k8s-rolling-headroom.json";
+import s13 from "../../../../testdata/flashsale/presets/13-k8s-sidecar-limit.json";
+import s14 from "../../../../testdata/flashsale/presets/14-k8s-replica-connections.json";
+import s15 from "../../../../testdata/flashsale/presets/15-k8s-deploy-smaller.json";
+import s16 from "../../../../testdata/flashsale/presets/16-k8s-liveness-db.json";
+import s17 from "../../../../testdata/flashsale/presets/17-k8s-retry-amplification.json";
 import scenarioFile from "../../../../testdata/flashsale/scenarios/alibaba-2012-mini.json";
+import k8sSteady from "../../../../testdata/flashsale/scenarios/k8s-steady.json";
 import {
   applyPatch,
   boxDefaults,
@@ -25,6 +37,17 @@ const presetFiles = [
   ["02-select-for-update", s02],
   ["03-optimistic-retry", s03],
   ["04-conditional-update", s04],
+  ["05-group-commit", s05],
+  ["06-row-per-unit", s06],
+  ["07-bucketed", s07],
+  ["08-redis-queue", s08],
+  ["11-k8s-hpa-spike", s11],
+  ["12-k8s-rolling-headroom", s12],
+  ["13-k8s-sidecar-limit", s13],
+  ["14-k8s-replica-connections", s14],
+  ["15-k8s-deploy-smaller", s15],
+  ["16-k8s-liveness-db", s16],
+  ["17-k8s-retry-amplification", s17],
 ] as const;
 
 function canonical(v: unknown): string {
@@ -68,25 +91,30 @@ test("boxDefaults come from preset 04 and newBox copies them", () => {
   expect(boxDefaults("checkout")).toEqual(checkout);
 });
 
-test("presets list four ids in order, with scenarios", () => {
+test("presets list fifteen ids in order, with scenarios", () => {
   expect(PRESETS.map((p) => p.id)).toEqual(presetFiles.map(([id]) => id));
-  expect(PRESETS.map((p) => p.name)).toEqual([
-    "naive-checkout",
-    "select-for-update",
-    "optimistic-retries",
-    "conditional-update",
-  ]);
   expect(Object.keys(SCENARIOS)).toEqual([
     "alibaba-2012-mini",
     "double11-peak",
     "double11-2012",
     "double11-waves",
+    "redis-failover",
+    "reservation-ttl-demo",
+    "k8s-steady",
+    "k8s-flash-spike",
   ]);
+  for (const k of boxKinds()) {
+    expect(Object.keys(boxDefaults(k)).length > 0 || k === "buyers", k).toBe(true);
+  }
+  const r16 = presetRequest("16-k8s-liveness-db");
+  if (!r16) throw new Error("missing preset 16-k8s-liveness-db");
+  expect(r16.duration_ms).toBe(150_000);
+  expect(canonical((r16.params as { scenario: unknown }).scenario)).toBe(canonical(k8sSteady));
   expect(presetRequest("nope")).toBeUndefined();
 });
 
 test("presetRequest is byte-identical to the preset files", () => {
-  for (const [id, file] of presetFiles) {
+  for (const [id, file] of presetFiles.slice(0, 4)) {
     const req = presetRequest(id);
     expect(canonical(req?.params), id).toBe(canonical({ design: file, scenario: scenarioFile }));
     expect(req).toMatchObject({

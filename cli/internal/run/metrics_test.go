@@ -141,11 +141,11 @@ func TestRealMetricsMatchModel(t *testing.T) {
 		}
 	}
 
-	outcomes := []string{"ok", "sold_out", "payment_failed", "limit_exceeded", "error"}
+	outcomes := []string{"ok", "sold_out", "payment_failed", "limit_exceeded", "error", "pending", "timeout"}
 	codes := []string{"40001", "timeout", "too_many_clients", "unique_violation"}
 	for id := range model { // the model only uses the A6 vocabulary
 		name, l := parseID(id)
-		if o, ok := l["outcome"]; ok && name == "requests_total" && (l["box"] == "buyers" || l["box"] == "checkout") && !slices.Contains(append(slices.Clone(outcomes), "timeout"), o) {
+		if o, ok := l["outcome"]; ok && name == "requests_total" && (l["box"] == "buyers" || l["box"] == "checkout") && !slices.Contains(outcomes, o) {
 			t.Errorf("model outcome in %s is not in the A6 list", id)
 		}
 		if c, ok := l["code"]; ok && !slices.Contains(codes, c) {
@@ -173,7 +173,7 @@ func TestRealMetricsMatchModel(t *testing.T) {
 		if !found {
 			t.Errorf("real metric %s has no model counterpart", id)
 		}
-		if o, ok := labels["outcome"]; ok && !slices.Contains(append(slices.Clone(outcomes), "timeout"), o) {
+		if o, ok := labels["outcome"]; ok && !slices.Contains(outcomes, o) {
 			t.Errorf("%s: outcome outside the A6 list", id)
 		}
 		if c, ok := labels["code"]; ok && !slices.Contains(codes, c) {
@@ -181,6 +181,7 @@ func TestRealMetricsMatchModel(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
+		`requests_total{box="buyers",outcome="pending"}`, `requests_total{box="checkout",outcome="pending"}`,
 		`requests_total{box="buyers",outcome="timeout"}`, `latency_ns{box="buyers"}`, `errors_total{box="checkout",code="40001"}`,
 		`retries_total{box="checkout"}`, `pool_wait_ns{box="checkout"}`, `queue_depth{box="checkout"}`, `db_connections{box="pg"}`,
 		`oversold_units{sku="` + skus[0] + `"}`,

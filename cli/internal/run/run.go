@@ -35,6 +35,8 @@ const (
 // drainMax is how long a backlog of abandoned checkouts may take to work off; tests shorten it.
 var drainMax = 60 * time.Second
 
+const settleMax = 30 * time.Second
+
 // restartHint is the next step when the stack is stuck.
 const restartHint = "run `failcraft down` then `failcraft up`"
 
@@ -279,8 +281,9 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 
 	// 5. Settle: a checkout or payment still in flight (its client may have given up) would change the final
 	// state, and an order inserted after the snapshot would leave an orphan capture.
+	var unsettledPayments uint64
 	if runErr == nil {
-		runErr = d.drain(ctx, drainMax)
+		unsettledPayments, runErr = d.settle(ctx, settleMax)
 	}
 	stopTicks()
 	ticks.Wait()
@@ -332,6 +335,7 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 		SchemaVersion: 1, Mode: "real", Request: req, Summary: summary, Buckets: buckets, Environment: &env,
 		LedgerSummary: ledgerSummary(res),
 	}
+	rf.LedgerSummary.UnsettledPayments = unsettledPayments
 	if applied != nil {
 		rf.LedgerSummary.Faults = applied
 	}
@@ -410,63 +414,99 @@ type fakepaySnapshot struct {
 		Status  string `json:"status"`
 		Created int64  `json:"created_unix_ns"`
 	} `json:"payments"`
-	Inflight int `json:"inflight"`
+	Inflight  int    `json:"inflight"`
+	Scheduled uint64 `json:"scheduled"`
 }
 
 // snapshot reads GET <base>/admin/snapshot of a checkout replica ({"inflight"}) or fakepay (also "payments").
 func (d Deps) snapshot(ctx context.Context, base string) (s fakepaySnapshot, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/admin/snapshot", nil)
+	err = d.readAdmin(ctx, base, "snapshot", &s)
+	return s, err
+}
+
+func (d Deps) readAdmin(ctx context.Context, base, endpoint string, value any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/admin/"+endpoint, nil)
 	if err != nil {
-		return s, err
+		return err
 	}
 	resp, err := d.HTTP.Do(req)
 	if err != nil {
-		return s, fmt.Errorf("snapshot %s: %w", base, err)
+		return fmt.Errorf("%s %s: %w", endpoint, base, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusNotFound { // images from before /admin/snapshot existed
-		return s, fmt.Errorf("snapshot %s: stack images are older than this CLI; re-run `failcraft up`", base)
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("%s %s: stack images are older than this CLI; re-run `failcraft up`", endpoint, base)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return s, fmt.Errorf("snapshot %s: status %d", base, resp.StatusCode)
+		return fmt.Errorf("%s %s: status %d", endpoint, base, resp.StatusCode)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&s); err != nil {
-		return s, fmt.Errorf("snapshot %s: %w", base, err)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(value); err != nil {
+		return fmt.Errorf("%s %s: %w", endpoint, base, err)
 	}
-	return s, nil
+	return nil
 }
 
-// drain waits, at most limit, until one pass finds every checkout replica and then fakepay with nothing in
-// flight. Checkout work outlives its client (P2a D3), so a run is not judged, nor the next one reset, before.
+// Recovery only drains in-flight requests; reset cancels the previous run's scheduled work.
 func (d Deps) drain(ctx context.Context, limit time.Duration) error {
+	_, err := d.waitForPayments(ctx, limit, false)
+	return err
+}
+
+// settle lets slow scheduled work remain pending, but never snapshots active HTTP requests.
+func (d Deps) settle(ctx context.Context, limit time.Duration) (uint64, error) {
+	return d.waitForPayments(ctx, limit, d.Endpoints.Fakepay != "")
+}
+
+func (d Deps) waitForPayments(ctx context.Context, limit time.Duration, includeBackground bool) (uint64, error) {
 	deadline := time.Now().Add(limit)
 	for {
-		services, err := d.checkouts(ctx) // listed each pass: a pod may go; checkouts first, an idle one starts no payment
+		checkouts, err := d.checkouts(ctx)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		if d.Endpoints.Fakepay != "" {
-			services = append(services, d.Endpoints.Fakepay)
+		services := checkouts
+		pay := d.Endpoints.Fakepay
+		if pay != "" {
+			services = append(services, pay)
 		}
-		busy, n := "", 0
-		for _, u := range services {
+		busy, inflight := "", 0
+		var unsettled uint64
+		for i, u := range services {
 			s, err := d.snapshot(ctx, u)
 			if err != nil {
-				return err
+				return 0, err
 			}
 			if s.Inflight > 0 {
-				busy, n = u, s.Inflight
+				busy, inflight = u, s.Inflight
 				break
 			}
+			if !includeBackground {
+				continue
+			}
+			if i == len(checkouts) {
+				unsettled += s.Scheduled
+			} else {
+				var bg struct {
+					Outstanding uint64 `json:"outstanding"`
+				}
+				if err := d.readAdmin(ctx, u, "background", &bg); err != nil {
+					return 0, err
+				}
+				unsettled += bg.Outstanding
+			}
 		}
-		if n == 0 {
-			return nil
+		if inflight == 0 && unsettled == 0 {
+			return 0, nil
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%s still has %d requests in flight after %s; "+restartHint, busy, n, limit)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			if inflight > 0 {
+				return 0, fmt.Errorf("%s still has %d requests in flight after %s; "+restartHint, busy, inflight, limit)
+			}
+			return unsettled, nil
 		}
-		if err := sleepFor(ctx, drainEvery); err != nil {
-			return err
+		if err := sleepFor(ctx, min(drainEvery, remaining)); err != nil {
+			return 0, err
 		}
 	}
 }

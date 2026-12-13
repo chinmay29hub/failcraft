@@ -42,11 +42,23 @@ Later, fakepay semantics:
 
 ## Settings
 
-- `latency` (Dist, ns)
-- `fail_prob` (f64, 0 to 1)
-- `timeout_ms` (u32)
+- `latency`: provider response latency (`Dist`, ns)
+- `fail_prob`: probability of a `402` card decline (f64, 0 to 1)
+- `timeout_ms`: caller timeout before treating an unanswered call as timed out (u32, ms)
+- `error_prob`: optional probability of a `500` error, stored and replayed by idempotency key (f64, 0 to 1; defaults to `0`)
+- `unknown_outcome_prob`: optional probability that a captured payment drops its response, leaving an unknown outcome until retried or reconciled (f64, 0 to 1; defaults to `0`)
+- `rate_limit_per_s`: optional token-bucket rate limit above which requests receive retryable `429` (`0` disables rate limiting) (u32, requests/s; defaults to `0`)
+- `capture`: optional capture mode (defaults to `immediate`):
+  - `immediate`: authorizes and captures in one call
+  - `delayed`: authorizes first, captures `after_ms` (u32, ms) later, and voids uncaptured authorizations after `auto_void_ms` (u32, ms)
+- `pending`: optional asynchronous pending settlement mode (defaults to `off`):
+  - `off`: all non-error payments settle synchronously
+  - `on`: `prob` (f64, 0 to 1) of calls return `pending`, settle after `settle` (`Dist`, ns) with decline probability `settle_fail_prob` (f64, 0 to 1), and are polled via `status_check` (`first_after_ms` (u32, ms), `interval_ms` (u32, ms), `max_checks` (u32, checks))
+- `webhooks`: optional webhook delivery (defaults to `off`):
+  - `off`: no webhooks emitted
+  - `on`: delivers `payment.captured`, `payment.declined`, and `payment.refunded` after `delay` (`Dist`, ns), duplicates events with probability `duplicate_prob` (f64, 0 to 1), and converts declined payments to late-authorized captures with probability `late_auth_prob` (f64, 0 to 1) after `late_auth_delay` (`Dist`, ns)
 
-A checkout links to it with the `payment_provider` role (at most one).
+Checkout, worker, and reconciler boxes link to it with the `payment_provider` role.
 
 ## Failure modes
 

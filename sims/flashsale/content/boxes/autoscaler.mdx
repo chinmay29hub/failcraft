@@ -36,7 +36,10 @@ Capacity lead time is metric age (at least 15 s) plus loop wait (up to 15 s) plu
 
 ## Settings
 
-Planned: min and max replicas, target metric and value, scale-up and scale-down behaviour, and pod startup phases.
+- `min_replicas`: minimum desired pod replicas (default `4`, u32, replicas)
+- `max_replicas`: maximum desired pod replicas (default `40`, u32, replicas)
+- `metric`: scaling target (`cpu` with `target_pct` default `70` and `source` `resource` or `container_resource`; or `queue_lag` KEDA scaler with `lag_threshold`, `allow_idle_consumers`, `polling_interval_ms`, and `cooldown_ms`)
+- `scale_down_window_ms`: stabilization window for scale-down recommendations (default `300000`, u32, ms)
 
 ## Failure modes
 

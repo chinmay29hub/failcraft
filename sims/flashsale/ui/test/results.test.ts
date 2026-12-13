@@ -90,6 +90,19 @@ test("eventView covers every event type", () => {
     op: "COMMIT",
     detail: "—",
   });
+  expect(eventView({ ...events[0], kind: { type: "reserved", sku: "s", value: 4 } })).toEqual({
+    op: "RESERVE",
+    sku: "s",
+    detail: "stock → 4",
+  });
+  expect(eventView({ ...events[0], kind: { type: "failover", lost: 3 } })).toEqual({
+    op: "FAILOVER",
+    detail: "lost 3 acked writes",
+  });
+  expect(eventView({ ...events[0], kind: { type: "abort", reason: "connection_reset" } })).toEqual({
+    op: "ABORT",
+    detail: "connection reset",
+  });
 });
 
 test("checkValue shows fairness as a percent", () => {

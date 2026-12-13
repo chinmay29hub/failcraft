@@ -28,7 +28,17 @@ sources:
 
 ## Settings
 
-Planned: consumer concurrency, processing time, crash probability or schedule, idempotent or not, and what happens to poison messages (retry, dead-letter, drop).
+- `replicas`: number of worker consumer replicas (u32, replicas)
+- `concurrency`: concurrent job slots per replica; `replicas` times `concurrency` must not exceed 100,000 (u32, slots per replica)
+- `pool_size`: database connection pool size per replica (u32, connections per replica)
+- `process_time`: work time per delivered job (`Dist`, ns)
+- `db_timeout_ms`: database wait and statement timeout (u32, ms)
+- `retry`: database retry policy (`RetryPolicy`: `max_attempts` (u32) and `backoff`, one of `none`, `fixed` with `ms` (u32, ms), `exponential` with `base_ms` and `cap_ms` (u32, ms), or `full_jitter` with `base_ms` and `cap_ms` (u32, ms))
+- `idempotent`: uses `INSERT ... ON CONFLICT (key) DO NOTHING` when `true` so redeliveries do not duplicate orders; `false` performs a plain insert (bool)
+- `crash_prob`: probability per job of crashing mid-execution (f64, 0 to 1)
+- `restart_ms`: downtime before a crashed worker replica restarts (u32, ms)
+- `poison_prob`: probability per message that every delivery fails and nacks immediately (f64, 0 to 1)
+- `payment_retry`: optional retry policy for payment `500` errors, `429` rate limits, and unknown outcomes (`RetryPolicy`, defaults to 1 attempt with `none` backoff)
 
 ## Failure modes
 

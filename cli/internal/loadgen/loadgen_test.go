@@ -429,6 +429,8 @@ func TestClassify(t *testing.T) {
 		outcome, code string
 	}{
 		{200, `{"outcome":"ok","order_id":3}`, nil, "ok", ""},
+		{202, `{"outcome":"pending","order_id":3}`, nil, "pending", ""},
+		{202, `{"outcome":"ok"}`, nil, "error", "unexpected_202"},
 		{409, `{"outcome":"sold_out"}`, nil, "sold_out", ""},
 		{409, `{"outcome":"limit_exceeded"}`, nil, "limit_exceeded", ""},
 		{409, `{"outcome":"limit_exceeded","code":"unique_violation"}`, nil, "limit_exceeded", "unique_violation"},

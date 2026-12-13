@@ -30,7 +30,12 @@ sources:
 
 ## Settings
 
-Planned: replica count, CPU and memory requests and limits, rollout strategy (RollingUpdate, canary, blue-green), maxSurge and maxUnavailable, and drain time.
+- `cpu_request_millis`: CPU request per pod for scheduling and HPA (default `1000`, u32, millicores; `0` leaves HPA inert)
+- `cpu_limit_millis`: optional hard CPU ceiling per pod (default `null`, u32, millicores)
+- `memory_request_mib`: memory request per pod (default `256`, u32, MiB)
+- `startup`: pod startup phase distributions (`scheduling` default `1s`, `image_pull` log-normal median `8s`, `app_init` default `5s`)
+- `termination`: graceful shutdown settings (`pre_stop_ms` default `0`, `grace_ms` default `30000`, `endpoint_lag_ms` default `1000`)
+- `rollout`: optional rollout trigger (`none` or `rolling_update` with `at_ms`, `max_surge_pct`, `max_unavailable_pct`, and optional `set_replicas`; defaults to `none`)
 
 ## Failure modes
 

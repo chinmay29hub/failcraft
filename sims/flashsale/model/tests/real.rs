@@ -238,3 +238,74 @@ fn output_hash_matches_engine() {
     assert!(!buckets.is_empty());
     assert_eq!(output_hash(&buckets, &summary), summary.output_hash);
 }
+
+#[test]
+fn real_summary_counts_only_captured_payments() {
+    let mk = |order_status: &str, statuses: &[&str]| {
+        let mut v = fixture();
+        v["db"]["skus"] = json!([{"id": "sku-0", "stock_initial": 1, "stock": if order_status == "confirmed" { 0 } else { 1 }}]);
+        v["db"]["orders"] = json!([{
+            "id": 1, "req": 1, "attempt": 0, "buyer": 0, "sku": "sku-0", "qty": 1,
+            "key": "b0-i0", "status": order_status, "created_ns": 900_000
+        }]);
+        v["payments"] = json!(
+            statuses
+                .iter()
+                .enumerate()
+                .map(|(i, s)| json!({
+                    "id": format!("pay_{i}"),
+                    "order": 1,
+                    "buyer": 0,
+                    "key": "b0-i0",
+                    "status": s,
+                    "created_ns": 1_000_000 + i as u64
+                }))
+                .collect::<Vec<_>>()
+        );
+        let (_, sim) = judge(v);
+        sim.checks
+            .into_iter()
+            .find(|c| c.id == CheckId::PaymentOrderMatch)
+            .unwrap()
+    };
+    let c = mk(
+        "confirmed",
+        &["refunded", "authorized", "pending", "voided"],
+    );
+    assert_eq!((c.status, c.value), (CheckStatus::Fail, 1.0));
+    let c = mk(
+        "cancelled",
+        &["refunded", "authorized", "pending", "voided"],
+    );
+    assert_eq!((c.status, c.value), (CheckStatus::Pass, 0.0));
+    let c = mk("confirmed", &["captured", "refunded"]);
+    assert_eq!((c.status, c.value), (CheckStatus::Pass, 0.0));
+}
+
+#[test]
+fn pending_is_not_a_sold_out_rejection() {
+    let mut v = fixture();
+    v["request"]["params"]["scenario"]["buyers"]["count"] = json!(3);
+    v["db"]["skus"] = json!([{"id": "sku-0", "stock_initial": 2, "stock": 2}]);
+    v["db"]["orders"] = json!([]);
+    v["payments"] = json!([]);
+    v["ledger"] = json!(
+        (0..3)
+            .map(|b| json!({
+                "req": b + 1, "buyer": b, "attempt": 0, "kind": "first",
+                "key": format!("b{b}-i0"), "intended_ns": 1_000_000, "sent_ns": 1_000_000,
+                "done_ns": 2_000_000, "outcome": "pending", "status": 202
+            }))
+            .collect::<Vec<_>>()
+    );
+    let (_, sim) = judge(v);
+    let u = sim
+        .checks
+        .into_iter()
+        .find(|c| c.id == CheckId::Undersold)
+        .unwrap();
+    assert_eq!(
+        (u.status, u.value, u.estimate),
+        (CheckStatus::Pass, 0.0, true)
+    );
+}

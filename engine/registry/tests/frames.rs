@@ -7,32 +7,17 @@ use failcraft_registry::create_runner;
 use failcraft_schema::{RunSummary, RunUpdate};
 use serde_json::Value;
 
-/// The request of the first golden case for sim `id`, across `testdata/goldens/*.json` (the same
-/// lookup as `golden_request` in `registry/src/lib.rs`).
-fn golden_request(id: &str) -> Value {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/goldens");
-    let mut paths: Vec<_> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .collect();
-    paths.sort();
-    for p in paths {
-        let file: Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
-        if let Some(c) = file["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["request"]["sim"] == id)
-        {
-            return c["request"].clone();
-        }
-    }
-    panic!("{id}: no golden case");
+fn golden_request(file: &str) -> Value {
+    let path = format!(
+        "{}/../../testdata/goldens/{file}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let root: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    root["cases"][0]["request"].clone()
 }
 
 fn flash_request() -> Value {
-    let mut req = golden_request("flashsale");
+    let mut req = golden_request("flashsale-presets.json");
     req["duration_ms"] = 2_000.into();
     req
 }
@@ -147,7 +132,7 @@ fn each_token_has_at_most_one_final_record() {
 
 #[test]
 fn large_populations_are_sampled() {
-    let mut req = golden_request("flashsale");
+    let mut req = golden_request("flashsale-presets.json");
     req["duration_ms"] = 200.into();
     req["params"]["scenario"]["buyers"]["count"] = 20_000.into();
     let buffers: Vec<_> = run(&req, true)
@@ -161,7 +146,7 @@ fn large_populations_are_sampled() {
 
 #[test]
 fn toy_sim_has_no_frames() {
-    let (_, buffers) = run(&golden_request("toy.single-queue"), true);
+    let (_, buffers) = run(&golden_request("toy-single-queue.json"), true);
     assert!(!buffers.is_empty());
     assert!(buffers.iter().all(Vec::is_empty));
 }

@@ -56,7 +56,7 @@ test("the breadcrumb lists presets, and the Runs tab starts empty", async ({ pag
   await page.goto("/sim/flashsale/");
   const nav = page.getByRole("navigation", { name: "Breadcrumb" });
   await nav.getByRole("button", { name: /naive-checkout/ }).click();
-  await expect(page.getByRole("menuitemradio")).toHaveCount(4);
+  await expect(page.getByRole("menuitemradio")).toHaveCount(15);
   await expect(page.getByRole("menuitemradio", { name: "naive-checkout" })).toBeChecked();
   await expect(page.getByRole("menuitem", { name: "No saved designs yet" })).toBeVisible();
   await page.keyboard.press("Escape");

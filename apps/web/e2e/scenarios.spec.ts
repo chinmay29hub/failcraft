@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { PRESETS } from "../lib/content/presets";
 import { stories } from "./content";
 
 const all = stories();
@@ -12,26 +13,13 @@ const tagLink = (page: import("@playwright/test").Page, t: string) =>
 const soon = (page: import("@playwright/test").Page, id: string) =>
   page.locator(`#preset-${id}`).getByText("Coming soon", { exact: true });
 
-test("library lists every story and all ten presets", async ({ page }) => {
+test("library lists every story and every preset", async ({ page }) => {
   await page.goto("/scenarios/");
   await expect(page.getByRole("heading", { level: 1, name: "Scenario library" })).toBeVisible();
   await expect(page.getByTestId("story-card")).toHaveCount(all.length);
-  await expect(page.locator('[id^="preset-"]')).toHaveCount(10);
-  for (const id of [
-    "05-group-commit",
-    "06-row-per-unit",
-    "07-bucketed",
-    "08-redis-queue",
-    "09-waiting-room",
-    "10-lottery",
-  ])
-    await expect(soon(page, id)).toHaveCount(1);
-  for (const id of [
-    "01-naive-rmw",
-    "02-select-for-update",
-    "03-optimistic-retry",
-    "04-conditional-update",
-  ])
+  await expect(page.locator('[id^="preset-"]')).toHaveCount(PRESETS.length);
+  for (const id of ["09-waiting-room", "10-lottery"]) await expect(soon(page, id)).toHaveCount(1);
+  for (const { id } of PRESETS.filter((p) => p.available))
     await expect(soon(page, id)).toHaveCount(0);
 });
 

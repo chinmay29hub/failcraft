@@ -4,8 +4,8 @@ title: "Uber, 2026: how retries multiply down a call chain"
 company: Uber
 year: 2026
 summary: "In a deep service chain, one retry per hop multiplies load eightfold at depth 3; Uber's error-ownership approach cut the maximum retry-storm depth from 25 to 3."
-presets: []
-scenario: null
+presets: [17-k8s-retry-amplification]
+scenario: k8s-steady
 tags: [retries, retry-budget, cascading-failure, microservices, backoff]
 sources:
   - title: "Protecting against retry storms (Uber Engineering)"
@@ -30,11 +30,7 @@ Uber's answer was error ownership. The maximum retry-storm depth fell from 25 to
 
 ## Reproduce it in Failcraft
 
-No flash-sale preset covers this and there is no scenario yet; one is coming in a later release. The mechanism is available on existing boxes:
-
-- Chain services using the Checkout service box and its client resilience settings (timeouts, retry budget, circuit breaker).
-- Fail the last service with the chaos box. Set one retry per hop and watch load at the bottom of the chain reach about 8 times, then apply a 10 percent budget per hop.
-- On the Buyers box, compare retry policies including full jitter, and watch retry share of traffic.
+Run `17-k8s-retry-amplification` against `k8s-steady`: layered retries across gateway, service mesh, and client multiply load hitting checkout replicas when chaos degrades the downstream stock store. Set `gw.retry.retries` and `mesh.retry.retries` to `0` and watch replica request volume drop sharply.
 
 ## Sources
 

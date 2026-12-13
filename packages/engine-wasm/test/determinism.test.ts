@@ -69,6 +69,13 @@ describe("wasm matches native goldens", () => {
     const [a, b] = [run(c.request), run(c.request)];
     expect([a.result_hash, a.output_hash]).toEqual([b.result_hash, b.output_hash]);
   });
+
+  test("same async/store golden twice in one process gives the same hashes", () => {
+    const c = goldens.find((g) => g.name.startsWith("flashsale-stores-async.json:"));
+    if (!c) throw new Error("no flashsale-stores-async golden case");
+    const [a, b] = [run(c.request), run(c.request)];
+    expect([a.result_hash, a.output_hash]).toEqual([b.result_hash, b.output_hash]);
+  });
 });
 
 describe("errors", () => {
@@ -120,7 +127,20 @@ test("invalid flashsale design throws and the instance stays usable", () => {
   const bad = structuredClone(flash.request) as {
     params: { design: { boxes: Record<string, unknown>[] } };
   };
-  bad.params.design.boxes[3].strategy = { kind: "lua_reservation" };
+  bad.params.design.boxes[3].strategy = { kind: "no_such_strategy" };
   expect(() => new Runner(JSON.stringify(bad))).toThrow(/invalid params/);
   expect(run(flash.request).result_hash).toBe(flash.result_hash);
+});
+
+test("invalid queue broker prefetch throws and the instance stays usable", () => {
+  const p08 = goldens.find(
+    (c) => c.name === "flashsale-stores-async.json: preset-08-redis-queue-seed42",
+  );
+  if (!p08) throw new Error("no p08 golden case");
+  const bad = structuredClone(p08.request) as {
+    params: { design: { boxes: Record<string, unknown>[] } };
+  };
+  (bad.params.design.boxes[6].broker as { prefetch: number }).prefetch = 0;
+  expect(() => new Runner(JSON.stringify(bad))).toThrow(/orders: broker\.prefetch must be > 0/);
+  expect(run(p08.request).result_hash).toBe(p08.result_hash);
 });

@@ -80,6 +80,22 @@ func (d Design) Unsupported() []string {
 	var out []string
 	kind := map[string]string{} // id → kind, supported boxes only
 	for _, b := range d.Boxes {
+		if b.Kind == "checkout" {
+			var fields struct {
+				GCPause struct {
+					Kind string `json:"kind"`
+				} `json:"gc_pause"`
+				StockCheck string `json:"stock_check"`
+			}
+			// The engine validates field types; this check only reports supported behaviour.
+			_ = json.Unmarshal(b.Raw, &fields)
+			if fields.GCPause.Kind != "" && fields.GCPause.Kind != "none" {
+				out = append(out, fmt.Sprintf("box %s: gc_pause runs in simulation only", b.ID))
+			}
+			if fields.StockCheck != "" && fields.StockCheck != "none" {
+				out = append(out, fmt.Sprintf("box %s: stock_check %s runs in simulation only", b.ID, fields.StockCheck))
+			}
+		}
 		if slices.Contains(realKinds, b.Kind) {
 			kind[b.ID] = b.Kind
 		} else {

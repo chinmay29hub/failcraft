@@ -12,7 +12,7 @@ import (
 
 // The metric vocabulary of P2a Task 11 (A6), shared by the model and the real run.
 var (
-	checkoutOutcomes = []string{engine.OutcomeOK, engine.OutcomeSoldOut, engine.OutcomePaymentFailed, engine.OutcomeLimitExceeded, engine.OutcomeError}
+	checkoutOutcomes = []string{engine.OutcomeOK, engine.OutcomeSoldOut, engine.OutcomePaymentFailed, engine.OutcomeLimitExceeded, engine.OutcomeError, engine.OutcomePending}
 	buyerOutcomes    = append(append([]string{}, checkoutOutcomes...), engine.OutcomeTimeout)
 	errorCodes       = []string{"40001", "timeout", "too_many_clients", "unique_violation"}
 )

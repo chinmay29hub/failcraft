@@ -2,10 +2,15 @@ import type { BoxSpec, BucketSnapshot, Design, Role } from "@failcraft/schema-ts
 import {
   CATALOGUE,
   canConnect,
+  deploymentOf,
+  deploymentSlots,
   type Line,
   linkKey,
   nodeLines,
+  type PodRow,
+  podRows,
   ROLE_LABEL,
+  resolveConnectTarget,
 } from "@failcraft/sim-flashsale-ui";
 import type { Edge, EdgeChange, Node, NodeChange } from "@xyflow/react";
 import type { StoreApi } from "zustand/vanilla";
@@ -19,6 +24,8 @@ export type BoxNodeData = {
   icon: string;
   lines: Line[];
   hot: boolean;
+  pods?: PodRow[];
+  managedBy?: string;
 };
 
 export function toNodes(s: {
@@ -33,6 +40,9 @@ export function toNodes(s: {
     const { label, icon } = CATALOGUE[box.kind];
     const hot = s.hot.has(box.id);
     const incomingRoles: Role[] = p.design.links.filter((l) => l.to === box.id).map((l) => l.role);
+    const pods =
+      box.kind === "deployment" ? podRows(box.id, s.bucket, deploymentSlots(p, box.id)) : undefined;
+    const managedBy = deploymentOf(p.design, box.id) ?? undefined;
     return {
       id: box.id,
       type: "box",
@@ -44,6 +54,8 @@ export function toNodes(s: {
         label,
         icon,
         hot,
+        ...(pods && pods.length > 0 ? { pods } : {}),
+        ...(managedBy ? { managedBy } : {}),
         lines: nodeLines(box, {
           params: p,
           bucket: s.bucket,
@@ -117,7 +129,7 @@ export function connectEndNotice(
 ): string | null {
   if (isValid !== false) return null;
   // A drag that starts on a target handle makes the connection run toNode -> fromNode.
-  const r =
-    fromHandleType === "target" ? canConnect(design, to, from) : canConnect(design, from, to);
+  const [src, dst] = fromHandleType === "target" ? [to, from] : [from, to];
+  const r = canConnect(design, src, resolveConnectTarget(design, src, dst));
   return r.ok ? null : r.reason;
 }

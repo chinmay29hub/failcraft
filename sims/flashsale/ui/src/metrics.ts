@@ -1,12 +1,7 @@
-import type {
-  BoxSpec,
-  BucketSnapshot,
-  FlashSaleParams,
-  FlashSaleSummary,
-  Role,
-} from "@failcraft/schema-ts";
+import type { BoxSpec, BucketSnapshot, FlashSaleParams, Probe, Role } from "@failcraft/schema-ts";
 import { STRATEGY_LABEL } from "./capabilities";
 import { fmtCount, fmtDuration, fmtSeconds } from "./format";
+import { deploymentOf } from "./groups";
 import { firstViolationNs } from "./results";
 import { ROLE_LABEL } from "./roles";
 
@@ -25,7 +20,7 @@ export const TARGETS = { latencyP99Ms: 500, poolWaitP95Ms: 100 };
 /** Index of the last bucket with `start_ns <= t_ns`, or -1. Binary search: runs every frame. */
 export function bucketAt(buckets: BucketSnapshot[], t_ns: number): number {
   let lo = 0;
-  let hi = buckets.length; // first index with start_ns > t_ns lies in [lo, hi]
+  let hi = buckets.length;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
     if (buckets[mid].start_ns <= t_ns) lo = mid + 1;
@@ -51,6 +46,39 @@ const DASH = "—";
 const idsOf = (p: FlashSaleParams, kind: BoxSpec["kind"]) =>
   p.design.boxes.filter((b) => b.kind === kind).map((b) => b.id);
 
+export interface PodRow {
+  slot: number;
+  phase: "pending" | "starting" | "not_ready" | "ready" | "terminating" | "backoff";
+  cpuPct: number;
+}
+
+export const POD_PHASE: Record<number, PodRow["phase"] | null> = {
+  0: null,
+  1: "pending",
+  2: "starting",
+  3: "not_ready",
+  4: "ready",
+  5: "terminating",
+  6: "backoff",
+};
+
+export function podRows(
+  depId: string,
+  bucket: BucketSnapshot | undefined,
+  maxSlots: number,
+): PodRow[] {
+  if (!bucket) return [];
+  const rows: PodRow[] = [];
+  for (let slot = 0; slot < maxSlots; slot++) {
+    const code = bucket.gauges[metricId("pod_phase", { box: depId, pod: String(slot) })] ?? 0;
+    const phase = POD_PHASE[code] ?? null;
+    if (!phase) continue;
+    const cpuPct = bucket.gauges[metricId("pod_cpu_pct", { box: depId, pod: String(slot) })] ?? 0;
+    rows.push({ slot, phase, cpuPct });
+  }
+  return rows;
+}
+
 /** Every metric id a run of these params reads (first SKU, first buyers box). */
 export function metricNames(p: FlashSaleParams) {
   const sku = p.scenario.skus[0]?.id ?? "";
@@ -70,11 +98,14 @@ export function metricNames(p: FlashSaleParams) {
 export function selectStats(
   buckets: BucketSnapshot[],
   i: number,
-  ctx: { params: FlashSaleParams; summary: FlashSaleSummary | null; engine?: Engine },
+  ctx: {
+    params: FlashSaleParams;
+    summary: import("@failcraft/schema-ts").FlashSaleSummary | null;
+    engine?: Engine;
+  },
 ): Stat[] {
   const n = metricNames(ctx.params);
   const sku = ctx.params.scenario.skus[0];
-  // No sku (the load path rejects that): every card stays "—" rather than throwing in render.
   const cur = sku && i >= 0 ? buckets[i] : undefined;
   const sum = (id: string) =>
     buckets.slice(0, i + 1).reduce((a, x) => a + (x.counters[id] ?? 0), 0);
@@ -144,6 +175,21 @@ export function selectStats(
   ];
 }
 
+export function deploymentSlots(p: FlashSaleParams, depId: string): number {
+  const link = p.design.links.find((l) => l.from === depId && l.role === "manages");
+  const workload = link ? p.design.boxes.find((b) => b.id === link.to) : undefined;
+  let base = workload && "replicas" in workload ? workload.replicas : 1;
+  const dep = p.design.boxes.find((b) => b.id === depId);
+  const scalerLink = p.design.links.find((l) => l.to === depId && l.role === "scales");
+  const scaler = scalerLink ? p.design.boxes.find((b) => b.id === scalerLink.from) : undefined;
+  if (scaler?.kind === "autoscaler") base = Math.max(base, scaler.max_replicas);
+  if (dep?.kind === "deployment" && dep.rollout.kind === "rolling_update") {
+    if (dep.rollout.set_replicas != null) base = Math.max(base, dep.rollout.set_replicas);
+    base += Math.ceil((base * dep.rollout.max_surge_pct) / 100);
+  }
+  return base;
+}
+
 /** Every metric id the selectors read. */
 export function metricIdsFor(p: FlashSaleParams): {
   counters: string[];
@@ -153,6 +199,23 @@ export function metricIdsFor(p: FlashSaleParams): {
   const n = metricNames(p);
   const by = (kind: BoxSpec["kind"], name: string) =>
     idsOf(p, kind).map((box) => metricId(name, { box }));
+  const storeKinds: BoxSpec["kind"][] = [
+    "postgres",
+    "mysql",
+    "distributed_sql",
+    "nosql",
+    "cache_kv",
+  ];
+  const depPodGauges = idsOf(p, "deployment").flatMap((box) => {
+    const slots = deploymentSlots(p, box);
+    return [
+      ...(["pending", "starting", "ready", "terminating"] as const).map((state) =>
+        metricId("pods", { box, state }),
+      ),
+      metricId("pods_desired", { box }),
+      ...Array.from({ length: slots }, (_, i) => metricId("pod_phase", { box, pod: String(i) })),
+    ];
+  });
   return {
     counters: [
       n.orders,
@@ -160,13 +223,25 @@ export function metricIdsFor(p: FlashSaleParams): {
       ...idsOf(p, "load_balancer").map((box) =>
         metricId("requests_total", { box, outcome: "forwarded" }),
       ),
-      ...by("postgres", "lock_waits_total"),
+      ...storeKinds.flatMap((k) => by(k, "lock_waits_total")),
+      ...by("service_mesh", "mesh_overflow_total"),
+      ...by("deployment", "restarts_total"),
     ],
     gauges: [
       n.oversold,
       n.stockTrue,
       ...by("checkout", "queue_depth"),
-      ...by("postgres", "db_connections"),
+      ...storeKinds.flatMap((k) => by(k, "db_connections")),
+      ...storeKinds.flatMap((k) => by(k, "queue_depth")),
+      ...by("connection_pooler", "server_connections"),
+      ...by("queue_stream", "queue_depth"),
+      ...by("queue_stream", "inflight"),
+      ...by("outbox_relay", "outbox_pending"),
+      ...by("chaos", "chaos_active"),
+      ...by("autoscaler", "hpa_desired"),
+      ...by("autoscaler", "hpa_metric_pct"),
+      ...by("autoscaler", "hpa_inert"),
+      ...depPodGauges,
     ],
     histograms: [n.latency, ...by("checkout", "pool_wait_ns")],
   };
@@ -184,6 +259,49 @@ const LB_LABEL: Record<string, string> = {
   least_conn: "least-conn",
   p2c: "power of two",
 };
+
+const fmtMsCompact = (ms: number): string =>
+  ms >= 1000 && ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`;
+
+function fmtDistShort(d: {
+  kind: string;
+  ns?: number;
+  min_ns?: number;
+  max_ns?: number;
+  mean_ns?: number;
+  median_ns?: number;
+}): string {
+  const val = d.ns ?? d.mean_ns ?? d.median_ns ?? d.max_ns ?? 0;
+  return fmtDuration(val);
+}
+
+function storeLines(
+  box: Extract<BoxSpec, { strategy: unknown }>,
+  ctx: { bucket?: BucketSnapshot; hot: boolean; incomingRoles: Role[]; engine?: Engine },
+): Line[] {
+  const out: Line[] = [];
+  const approx = ctx.engine === "flow" ? "≈ " : "";
+  if (ctx.incomingRoles.includes("stock_store")) out.push(line(ROLE_LABEL.stock_store));
+  else if (ctx.incomingRoles.includes("order_store")) out.push(line(ROLE_LABEL.order_store));
+  if (ctx.bucket) {
+    if ("max_connections" in box) {
+      const c = ctx.bucket.gauges[metricId("db_connections", { box: box.id })] ?? 0;
+      out.push(
+        line(
+          `${approx}connections ${c}/${box.max_connections}`,
+          c >= box.max_connections ? "warn" : "default",
+        ),
+      );
+    } else {
+      const q = ctx.bucket.gauges[metricId("queue_depth", { box: box.id })] ?? 0;
+      if (q > 0) out.push(line(`${approx}${fmtCount(q)} queued`, "warn"));
+    }
+    const w = ctx.bucket.counters[metricId("lock_waits_total", { box: box.id })] ?? 0;
+    if (w > 0) out.push(line(`${approx}${fmtCount(w)} lock waits`, ctx.hot ? "fail" : "default"));
+  }
+  out.push(line(STRATEGY_LABEL[box.strategy.kind] ?? box.strategy.kind));
+  return out;
+}
 
 export function nodeLines(
   box: BoxSpec,
@@ -226,37 +344,147 @@ export function nodeLines(
       return out;
     }
     case "checkout": {
-      const out = [
+      const depId = deploymentOf(ctx.params.design, box.id);
+      const out: Line[] = [];
+      if (depId) {
+        const r = bucket?.gauges[metricId("pods", { box: depId, state: "ready" })] ?? box.replicas;
+        const d = bucket?.gauges[metricId("pods_desired", { box: depId })] ?? box.replicas;
+        out.push(line(`Deployment · ${r}/${d} ready`));
+      }
+      out.push(
         line(`${box.replicas} × ${box.threads_per_replica} threads`),
         line(`pool ${box.pool_size} per replica`),
-      ];
+      );
       const q = gauge("queue_depth");
       if (q > 0) out.push(line(`${approx}${fmtCount(q)} queued`, "warn"));
       return out;
     }
-    case "postgres": {
-      const out: Line[] = [];
-      if (incomingRoles.includes("stock_store")) out.push(line(ROLE_LABEL.stock_store));
-      if (bucket) {
-        const c = gauge("db_connections");
-        out.push(
-          line(
-            `${approx}connections ${c}/${box.max_connections}`,
-            c >= box.max_connections ? "warn" : "default",
-          ),
-        );
-        const w = counter("lock_waits_total");
-        if (w > 0)
-          out.push(line(`${approx}${fmtCount(w)} lock waits`, ctx.hot ? "fail" : "default"));
-      }
-      out.push(line(STRATEGY_LABEL[box.strategy.kind] ?? box.strategy.kind));
+    case "postgres":
+    case "mysql":
+    case "distributed_sql":
+    case "nosql":
+    case "cache_kv":
+      return storeLines(box, ctx);
+    case "connection_pooler": {
+      const out = [line(`${box.flavor} · ${box.mode}`)];
+      if (bucket)
+        out.push(line(`${approx}${gauge("server_connections")}/${box.pool_size} servers`));
       return out;
+    }
+    case "queue_stream": {
+      const out = [line(`${box.broker.kind.replaceAll("_", " ")}`)];
+      if (bucket) {
+        const d = gauge("queue_depth");
+        const inf = gauge("inflight");
+        out.push(line(`${approx}${fmtCount(d)} ready · ${fmtCount(inf)} inflight`));
+      }
+      return out;
+    }
+    case "worker": {
+      const out = [line(`${box.replicas} × ${box.concurrency} workers`)];
+      if (bucket)
+        out.push(
+          line(`${approx}pool ${box.pool_size} · ${fmtCount(counter("crashes_total"))} crashes`),
+        );
+      return out;
+    }
+    case "outbox_relay": {
+      const out = [line(`${box.mode.kind} relay`)];
+      if (bucket) out.push(line(`${approx}${fmtCount(gauge("outbox_pending"))} pending`));
+      return out;
+    }
+    case "reconciler": {
+      return [
+        line(`every ${fmtMsCompact(box.interval_ms)}`),
+        line(
+          [box.repair_stock && "stock", box.repair_payments && "payments"]
+            .filter(Boolean)
+            .join(" + ") || "idle",
+        ),
+      ];
+    }
+    case "reservation_expiry": {
+      return [
+        line(`every ${fmtMsCompact(box.interval_ms)} · batch ${box.batch}`),
+        ...(bucket ? [line(`${approx}${fmtCount(counter("expired_total"))} expired`)] : []),
+      ];
     }
     case "payment": {
       const out = [
         line(`fail ${Number((box.fail_prob * 100).toFixed(2))}% · timeout ${box.timeout_ms}ms`),
       ];
       if (incomingRoles.includes("payment_provider")) out.push(line(ROLE_LABEL.payment_provider));
+      return out;
+    }
+    case "cluster": {
+      const out = [line(`${box.nodes} nodes · ${box.node_cpu_millis}m each`)];
+      if (bucket) {
+        const pending = idsOf(ctx.params, "deployment").reduce(
+          (sum, dep) =>
+            sum + (bucket.gauges[metricId("pods", { box: dep, state: "pending" })] ?? 0),
+          0,
+        );
+        if (pending > 0) out.push(line(`${fmtCount(pending)} pending`, "warn"));
+      }
+      return out;
+    }
+    case "deployment": {
+      const link = ctx.params.design.links.find((l) => l.from === box.id && l.role === "manages");
+      return [link ? line(`manages ${link.to}`) : line("manages nothing yet", "warn")];
+    }
+    case "autoscaler": {
+      const head =
+        box.metric.kind === "cpu"
+          ? `HPA cpu ${box.metric.target_pct}% · ${box.min_replicas}–${box.max_replicas}`
+          : `KEDA lag ${box.metric.lag_threshold}/pod · ${box.min_replicas}–${box.max_replicas}`;
+      const out = [line(head)];
+      if (bucket && metricId("hpa_desired", { box: box.id }) in bucket.gauges) {
+        out.push(line(`desired ${gauge("hpa_desired")}`));
+      }
+      if (gauge("hpa_inert") === 1) out.push(line("inert: no CPU request", "warn"));
+      return out;
+    }
+    case "health_probes": {
+      const entries: [string, Probe][] = [
+        ["liveness", box.liveness],
+        ["readiness", box.readiness],
+        ["startup", box.startup],
+      ];
+      const out = entries
+        .filter(([, pr]) => pr.enabled)
+        .map(([name, pr]) =>
+          line(
+            `${name}: ${pr.check} ${fmtMsCompact(pr.period_ms)}/${fmtMsCompact(pr.timeout_ms)} ×${pr.failure_threshold}`,
+          ),
+        );
+      return out.length ? out : [line("no probes")];
+    }
+    case "gateway":
+      return [line(`timeout ${box.timeout_ms}ms · ${box.retry.retries} retries`)];
+    case "service_mesh": {
+      const out = [
+        line(`sidecar ${box.sidecar.max_concurrency} conc · ${box.retry.retries} retries`),
+      ];
+      const ov = counter("mesh_overflow_total");
+      if (ov > 0) out.push(line(`${approx}${fmtCount(ov)} overflow`, "warn"));
+      return out;
+    }
+    case "chaos": {
+      const target = box.target.replaceAll("_", " ");
+      const at = fmtMsCompact(box.at_ms);
+      const f = box.fault;
+      let summary: string;
+      if (f.kind === "latency") {
+        summary = `latency +${fmtDistShort(f.add)} → ${target} @${at} for ${fmtMsCompact(f.duration_ms)}`;
+      } else if (f.kind === "pod_kill") {
+        summary = `pod kill ×${f.count} → ${target} @${at}`;
+      } else if (f.kind === "partition") {
+        summary = `partition → ${target} @${at} for ${fmtMsCompact(f.duration_ms)}`;
+      } else {
+        summary = `${f.kind} ${Math.round(f.prob * 100)}% → ${target} @${at} for ${fmtMsCompact(f.duration_ms)}`;
+      }
+      const out = [line(summary)];
+      if (gauge("chaos_active") === 1) out.push(line("ACTIVE", "fail"));
       return out;
     }
     default: {
