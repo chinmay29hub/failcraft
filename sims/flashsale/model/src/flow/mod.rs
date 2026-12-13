@@ -4,13 +4,16 @@
 //! read, so buckets and `sim_summary` never depend on it.
 
 use failcraft_engine_core::{Ctx, Metrics, Model, SimTime, Traceable, fnv1a64, splitmix64};
-use failcraft_schema::{BoxConfig, FlashSaleParams, Ident, SkuOutcome, StockStrategy};
+use failcraft_schema::{
+    Backoff, BoxConfig, DsqlFlavor, FaultKind, FlashSaleParams, Ident, SkuOutcome, StockStrategy,
+};
 
 mod client;
 mod estimates;
 mod payment;
 mod race;
 mod server;
+mod sql;
 
 use crate::metrics::Handles;
 use crate::validate::Topology;
@@ -60,27 +63,40 @@ fn kind_flow_arm(id: &Ident, c: &BoxConfig) -> Result<(), String> {
             id.as_str()
         ))
     };
+    let sql_strategy = |strategy: &StockStrategy| match strategy {
+        StockStrategy::NaiveRmw {}
+        | StockStrategy::SelectForUpdate {}
+        | StockStrategy::Optimistic { .. }
+        | StockStrategy::ConditionalUpdate {}
+        | StockStrategy::GroupCommit { .. } => Ok(()),
+        StockStrategy::RowPerUnit { .. } => no_strategy("row_per_unit"),
+        StockStrategy::Bucketed { .. } => no_strategy("bucketed"),
+        StockStrategy::LuaReservation {} => no_strategy("lua_reservation"),
+        StockStrategy::KvDecr {} => no_strategy("kv_decr"),
+        StockStrategy::RedisLock { .. } => no_strategy("redis_lock"),
+        StockStrategy::AdvisoryLock { .. } => no_strategy("advisory_lock"),
+    };
     match c {
-        BoxConfig::Buyers {}
-        | BoxConfig::LoadBalancer { .. }
-        | BoxConfig::Checkout(_)
-        | BoxConfig::Payment(_) => Ok(()),
-        // the flow walks `program()`, which has the four P2a strategies only
-        BoxConfig::Postgres(p) => match p.strategy {
-            StockStrategy::NaiveRmw {}
-            | StockStrategy::SelectForUpdate {}
-            | StockStrategy::Optimistic { .. }
-            | StockStrategy::ConditionalUpdate {} => Ok(()),
-            StockStrategy::GroupCommit { .. } => no_strategy("group_commit"),
-            StockStrategy::RowPerUnit { .. } => no_strategy("row_per_unit"),
-            StockStrategy::Bucketed { .. } => no_strategy("bucketed"),
-            StockStrategy::LuaReservation {} => no_strategy("lua_reservation"),
-            StockStrategy::KvDecr {} => no_strategy("kv_decr"),
-            StockStrategy::RedisLock { .. } => no_strategy("redis_lock"),
-            StockStrategy::AdvisoryLock { .. } => no_strategy("advisory_lock"),
+        BoxConfig::Buyers {} | BoxConfig::LoadBalancer { .. } | BoxConfig::Payment(_) => Ok(()),
+        BoxConfig::Checkout(c) => {
+            if c.reject_before_start {
+                Err(format!(
+                    "{}: no flow model for reject_before_start yet",
+                    id.as_str()
+                ))
+            } else {
+                Ok(())
+            }
+        }
+        BoxConfig::Postgres(p) => sql_strategy(&p.strategy),
+        BoxConfig::Mysql(p) => sql_strategy(&p.strategy),
+        BoxConfig::DistributedSql(p) => match p.flavor {
+            DsqlFlavor::Yugabyte { .. } => sql_strategy(&p.strategy),
+            DsqlFlavor::Tidb { .. } => Err(format!(
+                "{}: no flow model for the TiDB timestamp service yet",
+                id.as_str()
+            )),
         },
-        BoxConfig::Mysql(_) => none("mysql"),
-        BoxConfig::DistributedSql(_) => none("distributed_sql"),
         BoxConfig::Nosql(_) => none("nosql"),
         BoxConfig::ConnectionPooler(_) => none("connection_pooler"),
         BoxConfig::CacheKv(_) => none("cache_kv"),
@@ -96,6 +112,12 @@ fn kind_flow_arm(id: &Ident, c: &BoxConfig) -> Result<(), String> {
         BoxConfig::Gateway(_) => none("gateway"),
         BoxConfig::ServiceMesh(_) => none("service_mesh"),
         BoxConfig::Chaos(_) => none("chaos"),
+        BoxConfig::Bots {} => none("bots"),
+        BoxConfig::Cdn(_) => none("cdn"),
+        BoxConfig::BotFilter(_) => none("bot_filter"),
+        BoxConfig::RateLimiter(_) => none("rate_limiter"),
+        BoxConfig::WaitingRoom(_) => none("waiting_room"),
+        BoxConfig::Lottery(_) => none("lottery"),
     }
 }
 
@@ -104,7 +126,33 @@ pub(crate) fn check_kinds(p: &FlashSaleParams) -> Result<(), String> {
     p.design
         .boxes
         .iter()
-        .try_for_each(|b| kind_flow_arm(&b.id, &b.config))
+        .try_for_each(|b| kind_flow_arm(&b.id, &b.config))?;
+    if p.scenario.sale.is_some() {
+        return Err("scenario: no flow model for sale yet".into());
+    }
+    if p.scenario.bots.is_some() {
+        return Err("scenario: no flow model for bots yet".into());
+    }
+    if p.scenario.buyers.refresh.is_some() {
+        return Err("scenario: no flow model for refresh yet".into());
+    }
+    if p.scenario.buyers.patience_ms.is_some() {
+        return Err("scenario: no flow model for patience_ms yet".into());
+    }
+    if p.scenario
+        .faults
+        .iter()
+        .any(|f| !matches!(f.kind, FaultKind::Failover {}))
+    {
+        return Err("scenario: no flow model for faults yet".into());
+    }
+    if matches!(
+        p.scenario.buyers.retry.backoff,
+        Backoff::DecorrelatedJitter { .. }
+    ) {
+        return Err("scenario: no flow model for decorrelated_jitter yet".into());
+    }
+    Ok(())
 }
 
 struct SkuState {

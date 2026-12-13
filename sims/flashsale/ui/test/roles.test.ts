@@ -49,7 +49,7 @@ test("canConnect explains a disallowed link", () =>
   expect(canConnect(sample.design, "buyers", "pg")).toEqual({
     ok: false,
     reason:
-      "Buyers can't connect to Postgres. Buyers connects to: Load balancer, Checkout, Gateway.",
+      "Buyers can't connect to Postgres. Buyers connects to: Load balancer, Checkout, Gateway, CDN, Bot filter, Rate limiter, Waiting room, Lottery.",
   }));
 
 test("canConnect refuses a second HTTP link from buyers", () =>
@@ -127,4 +127,32 @@ test("capabilities follow the flavor", () => {
       flavor: { kind: "tidb", tso_time: { kind: "constant", ns: 1 } },
     } as BoxSpec),
   ).not.toContain("serializable");
+});
+
+test("edge links", () => {
+  const d: Parameters<typeof canConnect>[0] = {
+    boxes: [
+      { id: "buyers", kind: "buyers" },
+      { id: "room", kind: "waiting_room", ...(boxDefaults("waiting_room") as object) } as BoxSpec,
+      { id: "lb", kind: "load_balancer", algorithm: "round_robin" },
+    ],
+    links: [],
+  };
+  expect(canConnect(d, "buyers", "room")).toEqual({ ok: true, role: "http" });
+  const lbRoom = canConnect(d, "lb", "room");
+  expect(lbRoom.ok).toBe(false);
+  if (!lbRoom.ok) {
+    expect(lbRoom.reason).toContain("Load balancer connects to: Load balancer, Checkout, Gateway.");
+  }
+  expect(inferRole("rate_limiter", "cache_kv")).toBe("ratelimit_backend");
+  d.links.push({ from: "room", to: "lb", role: "http" });
+  expect(canConnect(d, "room", "lb")).toEqual({
+    ok: false,
+    reason: "room is already connected to lb.",
+  });
+  d.boxes.push({ id: "lb2", kind: "load_balancer", algorithm: "p2c" });
+  expect(canConnect(d, "room", "lb2")).toEqual({
+    ok: false,
+    reason: "room already has an HTTP link (lb).",
+  });
 });

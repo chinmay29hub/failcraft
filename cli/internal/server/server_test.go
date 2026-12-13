@@ -20,7 +20,6 @@ import (
 
 	"github.com/chinmay29hub/failcraft/cli/internal/assets"
 	"github.com/chinmay29hub/failcraft/cli/internal/engine"
-	"github.com/chinmay29hub/failcraft/cli/internal/faults"
 	"github.com/chinmay29hub/failcraft/cli/internal/run"
 )
 
@@ -45,7 +44,7 @@ var testStatic = fstest.MapFS{
 	"engine/0.1.0/failcraft_engine_wasm_bg.wasm": {Data: []byte("\x00asm\x01\x00\x00\x00")},
 }
 
-func doneRun(_ context.Context, _ []byte, _ []faults.Fault, pub run.Publisher) error {
+func doneRun(_ context.Context, _ []byte, pub run.Publisher) error {
 	pub([]json.RawMessage{run.Done(engine.RunSummary{})})
 	return nil
 }
@@ -401,7 +400,7 @@ func TestSSEStreamsHistoryThenLive(t *testing.T) {
 		{run.Done(engine.RunSummary{Seed: "000000000000002a"})},
 	}
 	l := liveServer(t, func(o *Options) {
-		o.Run = func(ctx context.Context, req []byte, _ []faults.Fault, pub run.Publisher) error {
+		o.Run = func(ctx context.Context, req []byte, pub run.Publisher) error {
 			for i, b := range batches {
 				if i > 0 {
 					time.Sleep(50 * time.Millisecond)
@@ -431,7 +430,7 @@ func TestSSEStreamsHistoryThenLive(t *testing.T) {
 
 func TestRunWithoutResultEndsWithError(t *testing.T) {
 	l := liveServer(t, func(o *Options) {
-		o.Run = func(context.Context, []byte, []faults.Fault, run.Publisher) error {
+		o.Run = func(context.Context, []byte, run.Publisher) error {
 			return io.ErrUnexpectedEOF
 		}
 	})
@@ -445,7 +444,7 @@ func TestOneRunAtATime(t *testing.T) {
 	release := make(chan struct{})
 	reqs := make(chan []byte, 2)
 	l := liveServer(t, func(o *Options) {
-		o.Run = func(ctx context.Context, req []byte, _ []faults.Fault, pub run.Publisher) error {
+		o.Run = func(ctx context.Context, req []byte, pub run.Publisher) error {
 			reqs <- req
 			select {
 			case <-release:
@@ -511,19 +510,19 @@ func TestRunBodyLimits(t *testing.T) {
 	if got := serve(noStack, newReq(t, http.MethodPost, "/api/runs", `{"request":`+request(testDesign)+`}`)).Code; got != http.StatusConflict {
 		t.Fatalf("no stack: %d", got)
 	}
-	gotFaults := make(chan []faults.Fault, 1)
-	withFaults := newHandler(t, func(o *Options) {
-		o.Run = func(ctx context.Context, req []byte, fs []faults.Fault, pub run.Publisher) error {
-			gotFaults <- fs
-			return doneRun(ctx, req, fs, pub)
+}
+
+func TestRunBodyRejectsFaultsField(t *testing.T) {
+	h := newHandler(t, func(o *Options) {
+		o.Run = func(context.Context, []byte, run.Publisher) error {
+			t.Error("Run called for a request with a top-level faults field")
+			return nil
 		}
 	})
-	body := `{"request":` + request(testDesign) + `,"faults":[{"at_ms":10,"role":"stock_store","kind":"pause","duration_ms":5}]}`
-	if got := serve(withFaults, newReq(t, http.MethodPost, "/api/runs", body)).Code; got != http.StatusAccepted {
-		t.Fatalf("with faults: %d", got)
-	}
-	if fs := <-gotFaults; len(fs) != 1 || fs[0].Kind != "pause" {
-		t.Fatalf("faults: %+v", fs)
+	body := `{"request":` + request(testDesign) + `,"faults":[]}`
+	w := serve(h, newReq(t, http.MethodPost, "/api/runs", body))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `unknown field "faults"`) {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
 }
 

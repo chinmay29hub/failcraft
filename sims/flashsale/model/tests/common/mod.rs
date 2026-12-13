@@ -931,3 +931,38 @@ pub fn k8s_preset_request(stem: &str) -> RunRequest {
     }
     request(design, scenario, "000000000000002a", duration_ms)
 }
+
+/// `base_design()` with `edges` inserted after `buyers`, chained `buyers -> edges[0] -> ... -> lb`.
+pub fn edge_design(edges: &[Value]) -> Value {
+    let mut d = base_design();
+    if edges.is_empty() {
+        return d;
+    }
+    let boxes = d["boxes"].as_array_mut().unwrap();
+    let tail = boxes.split_off(1);
+    boxes.extend(edges.iter().cloned());
+    boxes.extend(tail);
+    let ids: Vec<String> = edges
+        .iter()
+        .map(|b| b["id"].as_str().unwrap().to_owned())
+        .collect();
+    let links = d["links"].as_array_mut().unwrap();
+    for l in links.iter_mut() {
+        if l["from"] == "buyers" && l["role"] == "http" {
+            l["to"] = json!(ids[0]);
+        }
+    }
+    for w in ids.windows(2) {
+        links.push(json!({"from": w[0], "to": w[1], "role": "http"}));
+    }
+    links.push(json!({"from": ids.last().unwrap(), "to": "lb", "role": "http"}));
+    d
+}
+
+/// Appends a `bots` box linked to `to` (`http`) and sets `scenario.bots`.
+pub fn with_bots(mut design: Value, mut scenario: Value, to: &str, bots: Value) -> (Value, Value) {
+    push_box(&mut design, json!({"id": "bots", "kind": "bots"}));
+    push_link(&mut design, "bots", to, "http");
+    scenario["bots"] = bots;
+    (design, scenario)
+}

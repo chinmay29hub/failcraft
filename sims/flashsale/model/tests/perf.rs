@@ -51,3 +51,31 @@ fn heaviest_k8s_preset_under_three_seconds() {
         assert!(el < std::time::Duration::from_secs(3), "{stem} {el:?}");
     }
 }
+
+#[test]
+#[ignore]
+fn preset09_and_10_finish_under_a_second() {
+    for (stem, scenario) in [
+        ("09-waiting-room", "kylie-2016-mini"),
+        ("10-lottery", "snkrs-draw-mini"),
+    ] {
+        let req = request(
+            preset(stem),
+            scenario_file(scenario),
+            "000000000000002a",
+            60_000,
+        );
+        let start = std::time::Instant::now();
+        let result = run(&req);
+        let elapsed = start.elapsed();
+        println!(
+            "{stem}: {} events in {elapsed:?}",
+            result.summary.events_processed
+        );
+        assert!(!result.summary.truncated, "{stem} truncated");
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "{stem}: {elapsed:?}"
+        );
+    }
+}

@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/chinmay29hub/failcraft/cli/internal/engine"
-	"github.com/chinmay29hub/failcraft/cli/internal/faults"
 	"github.com/chinmay29hub/failcraft/cli/internal/run"
 )
 
@@ -46,7 +45,7 @@ type StackView struct {
 }
 
 // RunFunc runs synchronously and saves the run file.
-type RunFunc func(ctx context.Context, request []byte, fs []faults.Fault, pub run.Publisher) error
+type RunFunc func(ctx context.Context, request []byte, pub run.Publisher) error
 
 type Options struct {
 	Port        int
@@ -172,7 +171,6 @@ func canonicalDesign(params json.RawMessage) ([]byte, error) {
 func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Request engine.RunRequest `json:"request"`
-		Faults  []faults.Fault    `json:"faults"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
 	dec.DisallowUnknownFields()
@@ -222,7 +220,7 @@ func (s *server) startRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, ok := s.hub.start(func(ctx context.Context, pub run.Publisher) error {
-		return s.o.Run(ctx, req, body.Faults, pub)
+		return s.o.Run(ctx, req, pub)
 	})
 	if !ok {
 		http.Error(w, "another run is in progress", http.StatusConflict)

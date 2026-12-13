@@ -8,8 +8,10 @@ import type {
   KubeEnvironment,
   LedgerSummary,
   Role,
+  RoomMode,
   RunRequest,
   RunUpdate,
+  Scenario,
 } from "../src/index";
 
 test("seed is a string and updates are a tagged union", () => {
@@ -83,4 +85,14 @@ test("p2b, p2d, p6b, and p8 types are exported", () => {
   expectTypeOf<Environment["own_postgres"]>().toEqualTypeOf<string | null | undefined>();
   expectTypeOf<LedgerSummary["unsettled_payments"]>().toEqualTypeOf<number | undefined>();
   expect([kinds.length, roles.length, f.at_ms]).toEqual([17, 10, 1]);
+});
+
+test("flashsale edge and fault types", () => {
+  expectTypeOf<Fault["kind"]["kind"]>().toEqualTypeOf<
+    "latency" | "down" | "pause" | "kill" | "restart" | "failover"
+  >();
+  expectTypeOf<RoomMode>().toEqualTypeOf<
+    "fifo" | "random" | "fair_timestamp" | "shuffled_prequeue"
+  >();
+  expectTypeOf<NonNullable<Scenario["sale"]>["clock_skew_max_ms"]>().toEqualTypeOf<number>();
 });

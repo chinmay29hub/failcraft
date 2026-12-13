@@ -114,8 +114,13 @@ impl From<Outcome> for TokenStatus {
     fn from(o: Outcome) -> TokenStatus {
         match o {
             // D15: pending is an accepted order whose payment settles later
-            Outcome::Ok | Outcome::Pending => TokenStatus::Ok,
-            Outcome::SoldOut | Outcome::LimitExceeded => TokenStatus::Rejected,
+            Outcome::Ok | Outcome::Pending | Outcome::Entered => TokenStatus::Ok,
+            Outcome::SoldOut
+            | Outcome::LimitExceeded
+            | Outcome::Throttled { .. }
+            | Outcome::Blocked
+            | Outcome::NotSelected
+            | Outcome::NotStarted => TokenStatus::Rejected,
             Outcome::PaymentFailed | Outcome::Error => TokenStatus::Failed,
         }
     }
@@ -140,6 +145,7 @@ pub struct SummaryInput<'a> {
 
 pub fn build_summary(s: SummaryInput<'_>) -> FlashSaleSummary {
     let t = s.truth;
+    let has_bots = s.buyers.iter().any(|b| b.bot != NONE);
     let facts = CheckFacts {
         skus: s
             .skus
@@ -151,6 +157,11 @@ pub fn build_summary(s: SummaryInput<'_>) -> FlashSaleSummary {
             .collect(),
         orders: s.orders.iter().filter_map(order_facts).collect(),
         ranks: s.buyers.iter().map(|b| b.rank).collect(),
+        owners: if has_bots {
+            s.buyers.iter().map(|b| b.owner).collect()
+        } else {
+            Vec::new()
+        },
         lost_updates: t
             .lost
             .iter()

@@ -57,6 +57,12 @@ test("boxKinds lists the kinds in schema order and boxBranch holds their fields"
     "gateway",
     "service_mesh",
     "chaos",
+    "bots",
+    "cdn",
+    "bot_filter",
+    "rate_limiter",
+    "waiting_room",
+    "lottery",
   ]);
   expect(Object.keys(boxBranch("payment").properties as object)).toContain("fail_prob");
   expect(Object.keys(boxBranch("payment").properties as object)).not.toContain("id");

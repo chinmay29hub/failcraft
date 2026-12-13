@@ -180,15 +180,28 @@ impl FlashSale {
                 return;
             }
         };
+        let now = ctx.now().as_ns();
+        self.attempts[a as usize].pay_started_ns = now;
         let (cfg, b) = (&self.topo.payments[pay].1, &mut self.pay_boxes[pay]);
         let u_decline = unit_f64(&mut b.stream);
-        let latency = cfg.latency.sample_ns(&mut b.stream).saturating_add(delay);
-        let failed = u_decline < cfg.fail_prob;
+        let raw_latency = cfg.latency.sample_ns(&mut b.stream);
         b.provider.start(order, req);
         self.payments[p as usize].draws = Draws {
             u_decline,
             ..NO_DRAWS
         };
+        let pay_box = self.topo.payments[pay].0;
+        if self.faults.is_down(pay_box) {
+            self.pay.failed += 1;
+            self.pay_count(ctx, pay, metrics::FAILED);
+            self.pay_event(ctx, order, EvKind::PaymentFailed);
+            self.attempts[a as usize].pay_failed = true;
+            self.compensate(ctx, a, TxnKind::Restore);
+            return;
+        }
+        let extra = self.faults.extra_ns(pay_box, now);
+        let latency = raw_latency.saturating_add(delay).saturating_add(extra);
+        let failed = u_decline < cfg.fail_prob;
         self.attempts[a as usize].pay_failed = failed;
         if latency <= deadline {
             ctx.schedule_in(latency, Event::PaymentDone { attempt: a });
@@ -202,6 +215,15 @@ impl FlashSale {
 
     /// The P2a path's reply: a capture confirms, a decline restores.
     pub(crate) fn payment_done(&mut self, ctx: &mut Ctx<Event>, a: u32) {
+        let pay = self.payments[self.payment_of(a) as usize].pay;
+        let pay_box = self.topo.payments[pay].0;
+        if self
+            .faults
+            .killed_since(pay_box, self.attempts[a as usize].pay_started_ns)
+        {
+            self.payment_deadline(ctx, a);
+            return;
+        }
         self.complete(ctx, self.payment_of(a));
         if self.attempts[a as usize].killed {
             return;
@@ -284,7 +306,7 @@ impl FlashSale {
         // D14: P2a's draw order (decline, latency), then each D15 draw only with its knob on
         let (cfg, s) = (&self.topo.payments[pay].1, &mut b.stream);
         let u_decline = unit_f64(s);
-        let latency = cfg.latency.sample_ns(s).saturating_add(delay);
+        let raw_latency = cfg.latency.sample_ns(s);
         let mut draw = |on: bool| if on { unit_f64(s) } else { NOT_DRAWN };
         let draws = Draws {
             u_decline,
@@ -292,6 +314,17 @@ impl FlashSale {
             u_unknown: draw(cfg.unknown_outcome_prob > 0.0),
             u_pending: draw(matches!(cfg.pending, PendingMode::On { .. })),
         };
+        let pay_box = self.topo.payments[pay].0;
+        if self.faults.is_down(pay_box) {
+            self.payments[p as usize].draws = draws;
+            self.pay.failed += 1;
+            self.pay_count(ctx, pay, metrics::FAILED);
+            self.pay_event(ctx, order, EvKind::PaymentFailed);
+            self.retry_after(ctx, p, 0, PayResult::Failed);
+            return;
+        }
+        let extra = self.faults.extra_ns(pay_box, now);
+        let latency = raw_latency.saturating_add(delay).saturating_add(extra);
         let pm = &mut self.payments[p as usize];
         pm.draws = draws;
         pm.waiting = latency <= deadline;
@@ -304,7 +337,17 @@ impl FlashSale {
     /// The provider finishes the call that created payment `p`'s entry. Its caller hears the
     /// reply only if it still waits for call `n`; a dropped reply makes it wait out its timeout.
     pub(crate) fn pay_done(&mut self, ctx: &mut Ctx<Event>, p: u32, n: u32) {
-        let c = self.complete(ctx, p);
+        let (started, pay) = {
+            let pm = &self.payments[p as usize];
+            (pm.started_ns, pm.pay)
+        };
+        let pay_box = self.topo.payments[pay].0;
+        let killed = self.faults.killed_since(pay_box, started);
+        let c = if killed {
+            Completion::NoResponse
+        } else {
+            self.complete(ctx, p)
+        };
         let pm = &mut self.payments[p as usize];
         if !(pm.waiting && pm.n == n) {
             return;
@@ -731,11 +774,11 @@ impl FlashSale {
     /// `caller`'s backoff before its `n`-th payment retry.
     fn pay_backoff(&mut self, caller: Caller, n: u32) -> u64 {
         match caller {
-            Caller::Attempt(a) => self.pay_backoff_ns(self.locate(a).0, n),
+            Caller::Attempt(a) => self.pay_backoff_ns(self.locate(a).0, a, n),
             Caller::Job(j) => {
                 let w = usize::from(self.jobs.get(j).worker);
                 let b = &self.topo.workers[w].cfg.payment_retry.backoff;
-                crate::model::backoff_ns(b, n, &mut self.workers[w].retry)
+                crate::model::backoff_ns(b, n, 0, &mut self.workers[w].retry)
             }
             Caller::System(_) => 0,
         }

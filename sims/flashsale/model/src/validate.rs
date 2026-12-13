@@ -4,17 +4,19 @@
 use std::collections::BTreeMap;
 
 use failcraft_schema::{
-    BoxConfig, CacheKvConfig, CheckoutConfig, ConnectionPoolerConfig, DistributedSqlConfig,
-    DsqlFlavor, EngineKind, FaultKind, FlashSaleParams, Ident, Isolation, KvFlavor, LbAlgorithm,
-    MysqlConfig, NosqlConfig, NosqlFlavor, OutboxRelayConfig, PaymentConfig, PerUserLimitCheck,
-    PoolerFlavor, PostgresConfig, QueueStreamConfig, ReconcilerConfig, Replication,
-    ReservationExpiryConfig, Role, StockCheck, StockStrategy, WorkerConfig,
+    Arrival, BotFilterConfig, BoxConfig, CacheKvConfig, CdnConfig, CheckoutConfig,
+    ConnectionPoolerConfig, DistributedSqlConfig, DsqlFlavor, EngineKind, Fault, FaultKind,
+    FlashSaleParams, Ident, Isolation, KvFlavor, LbAlgorithm, LotteryConfig, MysqlConfig,
+    NosqlConfig, NosqlFlavor, OutboxRelayConfig, PaymentConfig, PerUserLimitCheck, PoolerFlavor,
+    PostgresConfig, QueueStreamConfig, RateLimiterConfig, ReconcilerConfig, Replication,
+    ReservationExpiryConfig, Role, RoomMode, StockCheck, StockStrategy, WaitingRoomConfig,
+    WorkerConfig,
 };
 
 use crate::capabilities::capability;
 use crate::k8s;
 pub use crate::k8s::topo::{DepTopo, GwTopo, K8sTopo};
-use crate::values::{MAX_JS_INT, check_box, dist, positive, prob, retry};
+use crate::values::{MAX_JS_INT, check_box, dist, positive, prob, range, retry};
 
 const MAX_BUYERS: u32 = 5_000_000;
 /// `buyer_schedule` pre-draws `max_attempts - 1` client backoffs per buyer.
@@ -53,6 +55,12 @@ pub(crate) enum Kind {
     Gateway,
     ServiceMesh,
     Chaos,
+    Bots,
+    Cdn,
+    BotFilter,
+    RateLimiter,
+    WaitingRoom,
+    Lottery,
 }
 
 impl Kind {
@@ -80,6 +88,12 @@ impl Kind {
             Kind::Gateway => "gateway",
             Kind::ServiceMesh => "service_mesh",
             Kind::Chaos => "chaos",
+            Kind::Bots => "bots",
+            Kind::Cdn => "cdn",
+            Kind::BotFilter => "bot_filter",
+            Kind::RateLimiter => "rate_limiter",
+            Kind::WaitingRoom => "waiting_room",
+            Kind::Lottery => "lottery",
         }
     }
     fn of(c: &BoxConfig) -> Kind {
@@ -106,6 +120,12 @@ impl Kind {
             BoxConfig::Gateway(_) => Kind::Gateway,
             BoxConfig::ServiceMesh(_) => Kind::ServiceMesh,
             BoxConfig::Chaos(_) => Kind::Chaos,
+            BoxConfig::Bots {} => Kind::Bots,
+            BoxConfig::Cdn(_) => Kind::Cdn,
+            BoxConfig::BotFilter(_) => Kind::BotFilter,
+            BoxConfig::RateLimiter(_) => Kind::RateLimiter,
+            BoxConfig::WaitingRoom(_) => Kind::WaitingRoom,
+            BoxConfig::Lottery(_) => Kind::Lottery,
         }
     }
 }
@@ -125,6 +145,7 @@ fn role_name(r: Role) -> &'static str {
         Role::Scales => "scales",
         Role::Probes => "probes",
         Role::Sidecar => "sidecar",
+        Role::RatelimitBackend => "ratelimit_backend",
     }
 }
 
@@ -168,13 +189,38 @@ const STOCK: &[Kind] = &[
     Kind::ConnectionPooler,
 ];
 
+const EDGE: &[Kind] = &[
+    Kind::Cdn,
+    Kind::BotFilter,
+    Kind::RateLimiter,
+    Kind::WaitingRoom,
+    Kind::Lottery,
+];
+const HTTP_FRONT: &[Kind] = &[
+    Kind::Cdn,
+    Kind::BotFilter,
+    Kind::RateLimiter,
+    Kind::WaitingRoom,
+    Kind::Lottery,
+    Kind::LoadBalancer,
+    Kind::Checkout,
+    Kind::Gateway,
+];
+
+fn is_edge(k: Kind) -> bool {
+    EDGE.contains(&k)
+}
+
 /// Allowed (from kind, role, to kinds) links.
 const ROLE_TABLE: &[(Kind, Role, &[Kind])] = &[
-    (
-        Kind::Buyers,
-        Role::Http,
-        &[Kind::LoadBalancer, Kind::Checkout, Kind::Gateway],
-    ),
+    (Kind::Buyers, Role::Http, HTTP_FRONT),
+    (Kind::Bots, Role::Http, HTTP_FRONT),
+    (Kind::Cdn, Role::Http, HTTP_FRONT),
+    (Kind::BotFilter, Role::Http, HTTP_FRONT),
+    (Kind::RateLimiter, Role::Http, HTTP_FRONT),
+    (Kind::WaitingRoom, Role::Http, HTTP_FRONT),
+    (Kind::Lottery, Role::Http, HTTP_FRONT),
+    (Kind::RateLimiter, Role::RatelimitBackend, &[Kind::CacheKv]),
     (
         Kind::LoadBalancer,
         Role::Http,
@@ -412,7 +458,33 @@ pub struct ExpiryTopo {
 }
 
 #[derive(Clone, Debug)]
+pub enum EdgeCfg {
+    Cdn(CdnConfig),
+    BotFilter(BotFilterConfig),
+    RateLimiter(RateLimiterConfig),
+    WaitingRoom(WaitingRoomConfig),
+    Lottery(LotteryConfig),
+}
+
+#[derive(Clone, Debug)]
+pub struct EdgeTopo {
+    pub box_ix: usize,
+    pub cfg: EdgeCfg,
+    /// Box index of the `ratelimit_backend` target (`cache_kv`), if linked.
+    pub backend: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Chain {
+    /// Indexes into `Topology::edges` in path order.
+    pub hops: Vec<usize>,
+    pub core: Target,
+}
+
+#[derive(Clone, Debug)]
 pub struct FaultTopo {
+    pub fault: Fault,
+    pub targets: Vec<usize>,
     pub at_ns: u64,
     pub stores: Vec<usize>,
     pub kind: FaultKind,
@@ -422,6 +494,10 @@ pub struct FaultTopo {
 pub struct Topology {
     /// Box index of the buyers box.
     pub buyers: usize,
+    pub bots: Option<usize>,
+    pub edges: Vec<EdgeTopo>,
+    /// `chains[0]` is buyers; `chains[1]` is bots (empty hops, core = front, when no bots).
+    pub chains: [Chain; 2],
     pub checkouts: Vec<CheckoutTopo>,
     /// The linked stores, in box order.
     pub stores: Vec<StoreTopo>,
@@ -445,8 +521,25 @@ pub struct Topology {
     pub box_ids: Vec<Ident>,
 }
 
-fn check_scenario(p: &FlashSaleParams, engine: EngineKind) -> Result<(), String> {
-    use failcraft_schema::Arrival;
+fn check_arrival(prefix: &str, a: &Arrival) -> Result<(), String> {
+    match *a {
+        Arrival::Spike { window_ms } | Arrival::Uniform { window_ms } => {
+            positive("scenario", &format!("{prefix}.window_ms"), window_ms)
+        }
+        Arrival::Waves {
+            count, window_ms, ..
+        } => {
+            positive("scenario", &format!("{prefix}.count"), count)?;
+            positive("scenario", &format!("{prefix}.window_ms"), window_ms)
+        }
+    }
+}
+
+fn check_scenario(
+    p: &FlashSaleParams,
+    engine: EngineKind,
+    has_lottery: bool,
+) -> Result<(), String> {
     let s = &p.scenario;
     let b = &s.buyers;
     if s.skus.is_empty() {
@@ -459,23 +552,24 @@ fn check_scenario(p: &FlashSaleParams, engine: EngineKind) -> Result<(), String>
     positive("scenario", "buyers.count", b.count)?;
     // the flow engine models buyers as a mass, so neither cap applies to it
     let exact = engine == EngineKind::Exact;
-    if exact && b.count > MAX_BUYERS {
+    let bot_accounts = s.bots.as_ref().map_or(0u64, |bt| {
+        u64::from(bt.count).saturating_mul(u64::from(bt.accounts_per_bot))
+    });
+    if exact && s.bots.is_none() && b.count > MAX_BUYERS {
         return Err(format!(
             "scenario: buyers.count must be ≤ {MAX_BUYERS} for the exact engine; use the flow engine for larger runs"
         ));
     }
-    positive("scenario", "buyers.timeout_ms", b.timeout_ms)?;
-    match b.arrival {
-        Arrival::Spike { window_ms } | Arrival::Uniform { window_ms } => {
-            positive("scenario", "buyers.arrival.window_ms", window_ms)?
-        }
-        Arrival::Waves {
-            count, window_ms, ..
-        } => {
-            positive("scenario", "buyers.arrival.count", count)?;
-            positive("scenario", "buyers.arrival.window_ms", window_ms)?;
-        }
+    if exact
+        && s.bots.is_some()
+        && u64::from(b.count).saturating_add(bot_accounts) > u64::from(MAX_BUYERS)
+    {
+        return Err(format!(
+            "scenario: buyers.count + bots.count × bots.accounts_per_bot must be ≤ {MAX_BUYERS}"
+        ));
     }
+    positive("scenario", "buyers.timeout_ms", b.timeout_ms)?;
+    check_arrival("buyers.arrival", &b.arrival)?;
     prob("scenario", "buyers.double_click_prob", b.double_click_prob)?;
     dist(
         "scenario",
@@ -489,11 +583,66 @@ fn check_scenario(p: &FlashSaleParams, engine: EngineKind) -> Result<(), String>
             "scenario: buyers.retry.max_attempts must be ≤ {MAX_CLIENT_ATTEMPTS}"
         ));
     }
-    // each buyer: max_attempts primary tries plus one double click
-    if exact && u64::from(b.count) * (u64::from(b.retry.max_attempts) + 1) > MAX_ATTEMPTS_TOTAL {
-        return Err(format!(
-            "scenario: buyers.count × (buyers.retry.max_attempts + 1) must be ≤ {MAX_ATTEMPTS_TOTAL}"
-        ));
+    if let Some(ref r) = b.refresh {
+        positive("scenario", "buyers.refresh.after_ms", r.after_ms)?;
+        if r.max > 10 {
+            return Err("scenario: buyers.refresh.max must be ≤ 10".into());
+        }
+    }
+    if let Some(patience_ms) = b.patience_ms {
+        positive("scenario", "buyers.patience_ms", patience_ms)?;
+    }
+    if let Some(ref sale) = s.sale
+        && sale.clock_skew_max_ms > 3_600_000
+    {
+        return Err("scenario: sale.clock_skew_max_ms must be ≤ 3600000".into());
+    }
+    if let Some(ref bt) = s.bots {
+        positive("scenario", "bots.count", bt.count)?;
+        range(
+            "scenario",
+            "bots.accounts_per_bot",
+            bt.accounts_per_bot,
+            1,
+            1000,
+        )?;
+        check_arrival("bots.arrival", &bt.arrival)?;
+        range(
+            "scenario",
+            "bots.attempts_per_account",
+            bt.attempts_per_account,
+            1,
+            10,
+        )?;
+        dist("scenario", "bots.gap", &bt.gap)?;
+        prob("scenario", "bots.solve_prob", bt.solve_prob)?;
+    }
+    let refresh_max = b.refresh.as_ref().map_or(0u64, |r| u64::from(r.max));
+    let lottery_mult = u64::from(has_lottery);
+    let bot_attempts = s.bots.as_ref().map_or(0u64, |_| {
+        bot_accounts.saturating_mul(u64::from(s.bots.as_ref().unwrap().attempts_per_account))
+    });
+    if exact {
+        if !has_lottery && refresh_max == 0 && s.bots.is_none() {
+            if u64::from(b.count) * (u64::from(b.retry.max_attempts) + 1) > MAX_ATTEMPTS_TOTAL {
+                return Err(format!(
+                    "scenario: buyers.count × (buyers.retry.max_attempts + 1) must be ≤ {MAX_ATTEMPTS_TOTAL}"
+                ));
+            }
+        } else {
+            let total_budget = u64::from(b.count)
+                .saturating_mul(
+                    u64::from(b.retry.max_attempts)
+                        .saturating_mul(1 + lottery_mult)
+                        .saturating_add(1 + refresh_max),
+                )
+                .saturating_add(bot_attempts);
+            if total_budget > MAX_ATTEMPTS_TOTAL {
+                return Err(format!(
+                    "scenario: buyers and bots attempt budget must be ≤ {MAX_ATTEMPTS_TOTAL}"
+                ));
+            }
+        }
     }
     let mut seen = BTreeMap::new();
     for sku in &s.skus {
@@ -568,6 +717,65 @@ fn fronts(f: PoolerFlavor, up: &BoxConfig) -> bool {
         _ => false,
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FaultTag {
+    Latency,
+    Down,
+    Pause,
+    Kill,
+    Restart,
+    Failover,
+}
+
+impl FaultTag {
+    fn of(k: &FaultKind) -> Self {
+        match k {
+            FaultKind::Latency { .. } => FaultTag::Latency,
+            FaultKind::Down { .. } => FaultTag::Down,
+            FaultKind::Pause { .. } => FaultTag::Pause,
+            FaultKind::Kill { .. } => FaultTag::Kill,
+            FaultKind::Restart { .. } => FaultTag::Restart,
+            FaultKind::Failover {} => FaultTag::Failover,
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            FaultTag::Latency => "latency",
+            FaultTag::Down => "down",
+            FaultTag::Pause => "pause",
+            FaultTag::Kill => "kill",
+            FaultTag::Restart => "restart",
+            FaultTag::Failover => "failover",
+        }
+    }
+}
+
+use FaultTag::{Down, Failover, Kill, Latency, Pause, Restart};
+const STORE_FAULTS: &[FaultTag] = &[Latency, Down, Pause, Kill, Restart];
+const KV_STOCK_FAULTS: &[FaultTag] = &[Latency, Down, Pause, Kill, Restart, Failover];
+
+pub(crate) const FAULT_TABLE: &[(Role, &[Kind], &[FaultTag])] = &[
+    (
+        Role::StockStore,
+        &[
+            Kind::Postgres,
+            Kind::Mysql,
+            Kind::DistributedSql,
+            Kind::Nosql,
+            Kind::ConnectionPooler,
+        ],
+        STORE_FAULTS,
+    ),
+    (Role::StockStore, &[Kind::CacheKv], KV_STOCK_FAULTS),
+    (Role::OrderStore, DB, STORE_FAULTS),
+    (Role::PaymentProvider, &[Kind::Payment], STORE_FAULTS),
+    (Role::RatelimitBackend, &[Kind::CacheKv], STORE_FAULTS),
+    (Role::QueueConsumer, &[Kind::QueueStream], &[Restart]),
+];
+
+const MAX_FAULTS: usize = 100;
+const MAX_FAULT_MS: u32 = 86_400_000;
 
 pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, String> {
     let boxes = &p.design.boxes;
@@ -645,9 +853,32 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
     let of_kind = |k: Kind| (0..n).filter(move |&i| kinds[i] == k);
     let http: Vec<Vec<usize>> = (0..n).map(|i| out(i, Role::Http)).collect();
 
-    let [front_box] = http[buyers][..] else {
+    let [buyers_http] = http[buyers][..] else {
         return Err(format!("{}: needs exactly one http link", id(buyers)));
     };
+    let bots_boxes: Vec<usize> = of_kind(Kind::Bots).collect();
+    if bots_boxes.len() > 1 {
+        return Err("design: at most one bots box".into());
+    }
+    let bots = bots_boxes.first().copied();
+    if let Some(b) = bots
+        && http[b].len() != 1
+    {
+        return Err(format!("{}: needs exactly one http link", id(b)));
+    }
+    for i in (0..n).filter(|&i| is_edge(kinds[i])) {
+        if http[i].len() != 1 {
+            return Err(format!("{}: needs exactly one http link", id(i)));
+        }
+        if kinds[i] == Kind::RateLimiter && out(i, Role::RatelimitBackend).len() > 1 {
+            return Err(format!("{}: at most one ratelimit_backend link", id(i)));
+        }
+    }
+    for &k in EDGE {
+        if of_kind(k).count() > 1 {
+            return Err(format!("design: at most one {} box", k.name()));
+        }
+    }
     for i in of_kind(Kind::LoadBalancer).chain(of_kind(Kind::Gateway)) {
         if http[i].is_empty() {
             return Err(format!("{}: needs at least one http target", id(i)));
@@ -657,11 +888,27 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
     // Cycles first: a cycle is a chain of unbounded length, so it must not hit the depth rule.
     let depth =
         lb_depths(kinds, &http).map_err(|v| format!("{}: http links form a cycle", id(v)))?;
+    let chain_core_box = |mut cur: usize| {
+        while is_edge(kinds[cur]) {
+            cur = http[cur][0];
+        }
+        cur
+    };
+    let front_box = chain_core_box(buyers_http);
     if depth[front_box] > MAX_LB_CHAIN {
         return Err(format!(
             "{}: more than {MAX_LB_CHAIN} load balancers in a chain",
             id(front_box)
         ));
+    }
+    if let Some(b) = bots {
+        let bots_core = chain_core_box(http[b][0]);
+        if depth[bots_core] > MAX_LB_CHAIN {
+            return Err(format!(
+                "{}: more than {MAX_LB_CHAIN} load balancers in a chain",
+                id(bots_core)
+            ));
+        }
     }
 
     let mut reached = vec![false; n];
@@ -669,6 +916,20 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
     while let Some(v) = stack.pop() {
         if !std::mem::replace(&mut reached[v], true) {
             stack.extend(&http[v]);
+        }
+    }
+    let mut edge_reached = reached.clone();
+    if let Some(b) = bots {
+        let mut stack = vec![b];
+        while let Some(v) = stack.pop() {
+            if !std::mem::replace(&mut edge_reached[v], true) {
+                stack.extend(&http[v]);
+            }
+        }
+    }
+    for i in (0..n).filter(|&i| is_edge(kinds[i])) {
+        if !edge_reached[i] {
+            return Err(format!("{}: not reachable from buyers or bots", id(i)));
         }
     }
     for i in of_kind(Kind::Checkout) {
@@ -934,6 +1195,12 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
     // 12. Values.
     for (i, b) in boxes.iter().enumerate() {
         check_box(id(i), &b.config)?;
+        if let BoxConfig::WaitingRoom(c) = &b.config
+            && c.mode == RoomMode::ShuffledPrequeue
+            && p.scenario.sale.is_none()
+        {
+            return Err(format!("{}: shuffled_prequeue needs scenario.sale", id(i)));
+        }
     }
     if let StockStrategy::RowPerUnit { .. } = stock_cfg.strategy() {
         for sku in &p.scenario.skus {
@@ -984,7 +1251,14 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
             "design: total checkout replicas must be ≤ {MAX_REPLICAS_TOTAL}"
         ));
     }
-    check_scenario(p, engine)?;
+    let has_lottery = of_kind(Kind::Lottery).next().is_some();
+    check_scenario(p, engine, has_lottery)?;
+    if bots.is_some() && p.scenario.bots.is_none() {
+        return Err("design: a bots box needs scenario.bots".into());
+    }
+    if bots.is_none() && p.scenario.bots.is_some() {
+        return Err("scenario: bots needs a bots box".into());
+    }
     for (i, b) in boxes.iter().enumerate() {
         if let BoxConfig::Checkout(c) = &b.config
             && c.per_user_limit_check == PerUserLimitCheck::UniqueConstraint
@@ -997,34 +1271,125 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
         }
     }
 
-    // 13. Faults (D21): only a cache_kv with async replication fails over in P2b.
-    let played = |role: Role| -> Vec<usize> { (0..n).filter(|&i| into(i, role)).collect() };
-    for f in &p.scenario.faults {
+    // 13. Faults (D13, D21).
+    if p.scenario.faults.len() > MAX_FAULTS {
+        return Err(format!("scenario: at most {MAX_FAULTS} faults"));
+    }
+    let played = |role: Role| -> Vec<usize> {
+        let mut ts: Vec<usize> = (0..n).filter(|&i| into(i, role)).collect();
+        ts.sort_unstable();
+        ts.dedup();
+        ts
+    };
+    let mut fault_windows: Vec<(Role, Vec<usize>, u64, u64)> =
+        Vec::with_capacity(p.scenario.faults.len());
+    for (i, f) in p.scenario.faults.iter().enumerate() {
+        if f.target == Role::Http {
+            return Err(format!("fault {i}: role http cannot be faulted"));
+        }
         let targets = played(f.target);
         if targets.is_empty() {
             return Err(format!(
-                "scenario: fault target {} is played by no box",
+                "fault {i}: role {} has no target in this design",
                 role_name(f.target)
             ));
         }
-        for &i in &targets {
-            match &boxes[i].config {
-                BoxConfig::CacheKv(c) if matches!(c.replication, Replication::Async { .. }) => {}
-                BoxConfig::CacheKv(_) => {
-                    return Err(format!(
-                        "scenario: failover of {} needs replication async",
-                        id(i)
-                    ));
-                }
-                _ => {
-                    return Err(format!(
-                        "scenario: failover of {} ({}) arrives in P2c",
-                        id(i),
-                        kinds[i].name()
-                    ));
-                }
+        let tag = FaultTag::of(&f.kind);
+        for &t in &targets {
+            let ok = FAULT_TABLE
+                .iter()
+                .any(|&(role, allowed_kinds, allowed_tags)| {
+                    role == f.target
+                        && allowed_kinds.contains(&kinds[t])
+                        && allowed_tags.contains(&tag)
+                });
+            if !ok {
+                return Err(format!(
+                    "fault {i}: {} is not supported on role {}",
+                    tag.name(),
+                    role_name(f.target)
+                ));
+            }
+            if tag == FaultTag::Failover
+                && !matches!(
+                    &boxes[t].config,
+                    BoxConfig::CacheKv(c) if matches!(c.replication, Replication::Async { .. })
+                )
+            {
+                return Err(format!(
+                    "scenario: failover of {} needs replication async",
+                    id(t)
+                ));
             }
         }
+        let start = u64::from(f.at_ms);
+        let end = match f.kind {
+            FaultKind::Latency {
+                duration_ms,
+                latency_ms,
+                ..
+            } => {
+                if latency_ms == 0 {
+                    return Err(format!("fault {i}: latency needs latency_ms > 0"));
+                }
+                if duration_ms == 0 {
+                    return Err(format!("fault {i}: latency needs duration_ms > 0"));
+                }
+                if f.at_ms > MAX_FAULT_MS || duration_ms > MAX_FAULT_MS {
+                    return Err(format!(
+                        "fault {i}: at_ms and duration_ms must be ≤ {MAX_FAULT_MS}"
+                    ));
+                }
+                start + u64::from(duration_ms)
+            }
+            FaultKind::Down { duration_ms } | FaultKind::Pause { duration_ms } => {
+                if duration_ms == 0 {
+                    return Err(format!("fault {i}: {} needs duration_ms > 0", tag.name()));
+                }
+                if f.at_ms > MAX_FAULT_MS || duration_ms > MAX_FAULT_MS {
+                    return Err(format!(
+                        "fault {i}: at_ms and duration_ms must be ≤ {MAX_FAULT_MS}"
+                    ));
+                }
+                start + u64::from(duration_ms)
+            }
+            FaultKind::Kill { duration_ms } => {
+                if f.at_ms > MAX_FAULT_MS || duration_ms.is_some_and(|d| d > MAX_FAULT_MS) {
+                    return Err(format!(
+                        "fault {i}: at_ms and duration_ms must be ≤ {MAX_FAULT_MS}"
+                    ));
+                }
+                duration_ms.map_or(u64::MAX, |d| start + u64::from(d))
+            }
+            FaultKind::Restart { duration_ms } => {
+                if f.at_ms > MAX_FAULT_MS || duration_ms.is_some_and(|d| d > MAX_FAULT_MS) {
+                    return Err(format!(
+                        "fault {i}: at_ms and duration_ms must be ≤ {MAX_FAULT_MS}"
+                    ));
+                }
+                start + u64::from(duration_ms.unwrap_or(0))
+            }
+            FaultKind::Failover {} => {
+                if f.at_ms > MAX_FAULT_MS {
+                    return Err(format!(
+                        "fault {i}: at_ms and duration_ms must be ≤ {MAX_FAULT_MS}"
+                    ));
+                }
+                start
+            }
+        };
+        for (prev_ix, (prev_role, prev_targets, prev_s, prev_e)) in fault_windows.iter().enumerate()
+        {
+            let same_scope =
+                *prev_role == f.target || targets.iter().any(|t| prev_targets.contains(t));
+            if same_scope && *prev_s < end && start < *prev_e {
+                return Err(format!(
+                    "fault {i}: overlaps fault {prev_ix} on role {}",
+                    role_name(f.target)
+                ));
+            }
+        }
+        fault_windows.push((f.target, targets, start, end));
     }
 
     // Valid: build the topology. `slot[i]` is box i's index within its own kind's list.
@@ -1070,8 +1435,51 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
     let pooler_of = |t: usize| (kinds[t] == Kind::ConnectionPooler).then(|| slot[t]);
     let slot_of = |t: usize| slot[t];
 
+    let mut edge_slot = vec![None; n];
+    let mut edges = Vec::new();
+    for (i, b) in boxes.iter().enumerate() {
+        let cfg = match &b.config {
+            BoxConfig::Cdn(c) => EdgeCfg::Cdn(c.clone()),
+            BoxConfig::BotFilter(c) => EdgeCfg::BotFilter(c.clone()),
+            BoxConfig::RateLimiter(c) => EdgeCfg::RateLimiter(c.clone()),
+            BoxConfig::WaitingRoom(c) => EdgeCfg::WaitingRoom(c.clone()),
+            BoxConfig::Lottery(c) => EdgeCfg::Lottery(c.clone()),
+            _ => continue,
+        };
+        edge_slot[i] = Some(edges.len());
+        edges.push(EdgeTopo {
+            box_ix: i,
+            cfg,
+            backend: first(i, Role::RatelimitBackend),
+        });
+    }
+    let trace_chain = |start: usize| -> Chain {
+        let mut hops = Vec::new();
+        let mut cur = start;
+        while let Some(e) = edge_slot[cur] {
+            hops.push(e);
+            cur = http[cur][0];
+        }
+        Chain {
+            hops,
+            core: target(cur)[0],
+        }
+    };
+    let buyer_chain = trace_chain(buyers_http);
+    let front = buyer_chain.core;
+    let bot_chain = match bots {
+        Some(b) => trace_chain(http[b][0]),
+        None => Chain {
+            hops: vec![],
+            core: front,
+        },
+    };
+
     let mut topo = Topology {
         buyers,
+        bots,
+        edges,
+        chains: [buyer_chain, bot_chain],
         checkouts: vec![],
         stores,
         stock_store: st(stock),
@@ -1086,7 +1494,7 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
         expiry: None,
         faults: vec![],
         k8s: k8s::topo::build_topo(boxes, kinds, &links, &slot, &http, &target),
-        front: target(front_box)[0],
+        front,
         box_ids: boxes.iter().map(|b| b.id.clone()).collect(),
     };
     for (i, b) in boxes.iter().enumerate() {
@@ -1166,13 +1574,19 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
         .scenario
         .faults
         .iter()
-        .map(|f| FaultTopo {
-            at_ns: u64::from(f.at_ms) * 1_000_000,
-            stores: played(f.target)
-                .into_iter()
-                .filter_map(|i| store_ix[i])
-                .collect(),
-            kind: f.kind.clone(),
+        .map(|f| {
+            let targets = played(f.target);
+            let stores = targets
+                .iter()
+                .filter_map(|&i| store_ix[resolve(i)])
+                .collect();
+            FaultTopo {
+                fault: f.clone(),
+                targets,
+                at_ns: u64::from(f.at_ms) * 1_000_000,
+                stores,
+                kind: f.kind.clone(),
+            }
         })
         .collect();
     Ok(topo)

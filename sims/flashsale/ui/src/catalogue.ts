@@ -6,7 +6,7 @@ export type BoxOf<K extends BoxKind> = Extract<BoxSpec, { kind: K }>;
 export interface KindMeta {
   label: string;
   icon: string;
-  category: "Traffic" | "Services" | "Data" | "Kubernetes";
+  category: "Traffic" | "Edge" | "Services" | "Data" | "Kubernetes";
   single: boolean;
 }
 
@@ -38,4 +38,10 @@ export const CATALOGUE: Record<BoxKind, KindMeta> = {
   gateway: { label: "Gateway", icon: "G", category: "Kubernetes", single: false },
   service_mesh: { label: "Service mesh", icon: "M", category: "Kubernetes", single: false },
   chaos: { label: "Chaos", icon: "!", category: "Kubernetes", single: false },
+  bots: { label: "Bots", icon: "X", category: "Traffic", single: true },
+  cdn: { label: "CDN", icon: "E", category: "Edge", single: true },
+  bot_filter: { label: "Bot filter", icon: "F", category: "Edge", single: true },
+  rate_limiter: { label: "Rate limiter", icon: "R", category: "Edge", single: true },
+  waiting_room: { label: "Waiting room", icon: "W", category: "Edge", single: true },
+  lottery: { label: "Lottery", icon: "T", category: "Edge", single: true },
 };

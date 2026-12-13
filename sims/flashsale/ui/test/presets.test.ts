@@ -104,7 +104,7 @@ test("presets list fifteen ids in order, with scenarios", () => {
     "k8s-flash-spike",
   ]);
   for (const k of boxKinds()) {
-    expect(Object.keys(boxDefaults(k)).length > 0 || k === "buyers", k).toBe(true);
+    expect(Object.keys(boxDefaults(k)).length > 0 || k === "buyers" || k === "bots", k).toBe(true);
   }
   const r16 = presetRequest("16-k8s-liveness-db");
   if (!r16) throw new Error("missing preset 16-k8s-liveness-db");

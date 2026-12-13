@@ -25,7 +25,10 @@ sources:
 
 ## Settings
 
-Planned: score threshold, action per band (deny, tarpit, slow, challenge), detection rate against bots, and false-positive rate against humans.
+- `inspect_time` (Dist, ns): per-request inspection latency.
+- `detect_prob` (f64, `0..=1`): probability a bot identity is flagged.
+- `false_positive_prob` (f64, `0..=1`): probability a human identity is falsely flagged.
+- `action` (tagged union on `kind`): `deny`, `challenge` (`abandon_prob` f64, `solve_time` Dist ns), or `tarpit` (`delay_ms` u32 ms).
 
 ## Failure modes
 

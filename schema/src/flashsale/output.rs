@@ -183,6 +183,8 @@ pub enum AbortReason {
     CasTimeout,
     Fencing,
     ConnectionReset,
+    Unavailable,
+    ConnectionLost,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,4 +194,9 @@ pub enum RejectReason {
     LimitExceeded,
     Error,
     ClientTimeout,
+    Throttled,
+    Blocked,
+    NotSelected,
+    NotStarted,
+    Abandoned,
 }

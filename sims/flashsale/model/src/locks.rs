@@ -116,6 +116,10 @@ impl RowLock {
         Some(txn)
     }
 
+    pub fn holders_count(&self) -> usize {
+        self.holders.len()
+    }
+
     // ponytail: O(queue); timeouts are rare, use an indexed queue if profiling says so.
     pub fn cancel(&mut self, txn: u32) -> bool {
         match self.queue.iter().position(|&(w, _)| w == txn) {

@@ -291,7 +291,7 @@ func (p *progress) line() string {
 }
 
 func newRunCmd(a *app) *cobra.Command {
-	var scenarioArg, seed, faultsPath string
+	var scenarioArg, seed string
 	var durationMS uint64
 	var maxLag time.Duration
 	var asJSON bool
@@ -319,12 +319,6 @@ func newRunCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var fs []faults.Fault
-			if faultsPath != "" {
-				if fs, err = faults.Load(faultsPath); err != nil {
-					return err
-				}
-			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM) // faults are undone on either
 			defer stop()
 			deps, st, closeDB, err := a.deps(ctx, sim)
@@ -336,27 +330,7 @@ func newRunCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := deps.Engine.Validate(ctx, request); err != nil {
-				return err
-			}
-			targets := faults.TargetsFor(deps.Design, st.OwnPostgres != "")
-			if deps.Faults != nil { // what this target can act on (no containers on Kubernetes)
-				targets = deps.Faults.Targets
-			}
-			if err := faults.Validate(fs, targets); err != nil {
-				return err
-			}
-			sched, err := deps.Engine.Schedule(ctx, request)
-			if err != nil {
-				return err
-			}
 			pr := &progress{buyersBox: deps.Design.IDsOfKind("buyers")[0]}
-			for _, p := range sched.Plans {
-				pr.planned++
-				if p.DoubleClickNs != nil {
-					pr.planned++
-				}
-			}
 			done := make(chan struct{})
 			var tickers sync.WaitGroup
 			tickers.Go(func() {
@@ -371,7 +345,16 @@ func newRunCmd(a *app) *cobra.Command {
 					}
 				}
 			})
-			rf, ledger, err := realrun.Execute(ctx, deps, realrun.Options{Request: request, Gen: loadgen.Config{MaxLag: maxLag}, Faults: fs}, pr.publish)
+			opts := realrun.Options{
+				Request: request,
+				Gen:     loadgen.Config{MaxLag: maxLag},
+				OnPlanned: func(count int) {
+					pr.mu.Lock()
+					defer pr.mu.Unlock()
+					pr.planned = uint64(count) //nolint:gosec // count is derived from the schedule length
+				},
+			}
+			rf, ledger, err := realrun.Execute(ctx, deps, opts, pr.publish)
 			close(done)
 			tickers.Wait()
 			if errors.Is(err, loadgen.ErrBehind) || errors.Is(err, loadgen.ErrOverload) {
@@ -401,7 +384,6 @@ func newRunCmd(a *app) *cobra.Command {
 	cmd.Flags().StringVar(&seed, "seed", "2a", "seed, up to 16 hex digits")
 	cmd.Flags().Uint64Var(&durationMS, "duration-ms", 10000, "how long buyers keep arriving, in milliseconds")
 	cmd.Flags().DurationVar(&maxLag, "max-lag", 50*time.Millisecond, "fail the run when the generator sends a request later than this")
-	cmd.Flags().StringVar(&faultsPath, "faults", "", "path of a JSON file with the faults to inject (at_ms, role, kind, ...)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the run file as JSON on stdout")
 	return cmd
 }

@@ -23,7 +23,15 @@ sources:
 
 ## Settings
 
-Planned: expect a bot share of total traffic and an adaptation behaviour. The scenario-level bot share is listed under cross-cutting controls (spec 7.4). No field names are defined yet.
+The bots box carries no fields of its own. Bot traffic lives in the scenario, in `BotsSpec`:
+
+- `count` (u32): number of automated bot actors (`buyers.count + count × accounts_per_bot <= 5_000_000`).
+- `accounts_per_bot` (u32, `1..=1000`): identity accounts owned by each bot actor.
+- `arrival` (`Arrival`): bot actor start-time distribution (`spike`, `uniform`, `waves` in ms).
+- `attempts_per_account` (u32, `1..=10`): retries per account before rotating.
+- `gap` (Dist, ns): delay between consecutive requests from a bot actor.
+- `solve_prob` (f64, `0..=1`): probability a bot clears a `bot_filter` challenge.
+- `adapt` (bool): rotate to the next account immediately upon `blocked`.
 
 ## Failure modes
 

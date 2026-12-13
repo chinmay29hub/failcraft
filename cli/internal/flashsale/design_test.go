@@ -116,8 +116,11 @@ func TestListPresetsAndIDsOfKind(t *testing.T) {
 	}
 	// Later plans append presets: pin the P2a four, then require strictly ascending numbers.
 	p2a := []string{"01-naive-rmw", "02-select-for-update", "03-optimistic-retry", "04-conditional-update"}
-	if len(ps) < len(p2a) {
-		t.Fatalf("presets = %+v", ps)
+	if len(ps) != 17 {
+		t.Fatalf("len(presets) = %d, want 17 (%+v)", len(ps), ps)
+	}
+	if ps[8].ID != "09-waiting-room" || ps[9].ID != "10-lottery" {
+		t.Fatalf("edge presets = %s, %s", ps[8].ID, ps[9].ID)
 	}
 	for i, id := range p2a {
 		if ps[i].ID != id || ps[i].Number != i+1 {
@@ -152,9 +155,9 @@ func TestResolveDesign(t *testing.T) {
 	if id, raw, err := ResolveDesign(simFS(), custom); err != nil || id != "custom" || !json.Valid(raw) {
 		t.Errorf("path → %q, %v", id, err)
 	}
-	_, _, err := ResolveDesign(simFS(), "9")
+	_, _, err := ResolveDesign(simFS(), "99")
 	if err == nil || !strings.Contains(err.Error(), "01-naive-rmw") || !strings.Contains(err.Error(), "04-conditional-update") {
-		t.Errorf("9 → %v, want the available ids", err)
+		t.Errorf("99 → %v, want the available ids", err)
 	}
 	huge := filepath.Join(dir, "huge.json")
 	if err := os.WriteFile(huge, []byte(`{"x":"`+strings.Repeat("a", 1<<20)+`"}`), 0o600); err != nil {
@@ -210,5 +213,22 @@ func TestUnsupportedCheckoutSimulationKnobs(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("Unsupported() = %q, missing %q", got, want)
 		}
+	}
+}
+
+func TestEdgePresetsAreSimulationOnly(t *testing.T) {
+	p9 := strings.Join(mustDesign(t, presetRaw(t, 9)).Unsupported(), "\n")
+	for _, want := range []string{
+		"box cdn: kind cdn has no real-mode implementation yet (simulation only)",
+		"box room: kind waiting_room has no real-mode implementation yet (simulation only)",
+	} {
+		if !strings.Contains(p9, want) {
+			t.Errorf("preset 09 Unsupported() = %q, missing %q", p9, want)
+		}
+	}
+	p10 := strings.Join(mustDesign(t, presetRaw(t, 10)).Unsupported(), "\n")
+	want10 := "box bots: kind bots has no real-mode implementation yet (simulation only)"
+	if !strings.Contains(p10, want10) {
+		t.Errorf("preset 10 Unsupported() = %q, missing %q", p10, want10)
 	}
 }

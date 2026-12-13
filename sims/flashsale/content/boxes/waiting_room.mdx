@@ -30,7 +30,14 @@ sources:
 
 ## Settings
 
-Planned: fairness mode, admission rate, maximum active users, session lifetime, pre-queue window, and how stale the shared admission state may be.
+- `mode` (`fifo`, `random`, `fair_timestamp`, `shuffled_prequeue`): queue and admission fairness mode (`shuffled_prequeue` requires `scenario.sale`).
+- `outflow_per_s` (u32, users/s, `1..=1_000_000`): admission outflow budget per second.
+- `max_active` (optional u32, `> 0`): concurrent active-session cap inside checkout.
+- `session_ms` (u32, ms, `> 0`): admitted session TTL before re-queueing.
+- `poll_ms` (u32, ms, `>= 100`): client polling interval in `fair_timestamp` and `random`.
+- `datacenters` (u32, `1..=64`): regional admission nodes with per-DC `max_active` views.
+- `sync_ms` (u32, ms, `> 0`): global active-session sync interval across datacenters.
+- `verify_at_checkout` (bool): checkout rejects requests lacking a valid room session.
 
 ## Failure modes
 

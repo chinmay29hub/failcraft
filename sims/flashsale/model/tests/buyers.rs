@@ -1,6 +1,8 @@
 mod common;
 use common::*;
-use failcraft_sim_flashsale::{OutcomeCounts, buyer_schedule};
+use failcraft_engine_core::{Xoshiro256PlusPlus, rand_core::SeedableRng};
+use failcraft_schema::{Backoff, CheckId, CheckStatus, Seed};
+use failcraft_sim_flashsale::{OutcomeCounts, backoff_ns, buyer_schedule};
 use serde_json::{Value, json};
 
 fn slow_design(idempotency: bool, check: &str) -> Value {
@@ -230,4 +232,176 @@ fn buyer_schedule_drives_the_model() {
     assert_eq!(model.model().arrival_order(), order);
     assert!(plans.iter().any(|p| p.double_click) && plans.iter().any(|p| !p.double_click));
     assert!(plans.iter().all(|p| p.retry_backoff_ns.len() == 2));
+}
+
+#[test]
+fn decorrelated_jitter_stays_in_bounds_and_grows() {
+    let b = Backoff::DecorrelatedJitter {
+        base_ms: 10,
+        cap_ms: 1000,
+    };
+    let mut r = Xoshiro256PlusPlus::seed_from_u64(42);
+    let mut prev = 10_000_000u64;
+    let mut max_s = 0u64;
+    for n in 1..=200 {
+        let s = backoff_ns(&b, n, prev, &mut r);
+        assert!(
+            s >= 10_000_000 && s <= 1_000_000_000u64.min(prev.saturating_mul(3)),
+            "draw {n}: s={s}, prev={prev}"
+        );
+        max_s = max_s.max(s);
+        prev = s;
+    }
+    assert!(max_s > 100_000_000, "max_s={max_s}");
+    assert_eq!(
+        backoff_ns(&Backoff::Fixed { ms: 5 }, 1, 999, &mut r),
+        5_000_000
+    );
+}
+
+#[test]
+fn skew_moves_sends_not_ranks() {
+    let seed = Seed(0x2a);
+    let base = scenario(2000, 100, 10_000);
+    let mut no_skew = base.clone();
+    no_skew["sale"] = json!({"start_ms": 10_000, "clock_skew_max_ms": 0});
+    let mut with_skew = base.clone();
+    with_skew["sale"] = json!({"start_ms": 10_000, "clock_skew_max_ms": 3000});
+
+    let p0 = buyer_schedule(&serde_json::from_value(no_skew).unwrap(), seed);
+    let p1 = buyer_schedule(&serde_json::from_value(with_skew).unwrap(), seed);
+    assert_eq!(
+        p0.iter().map(|p| p.rank).collect::<Vec<_>>(),
+        p1.iter().map(|p| p.rank).collect::<Vec<_>>()
+    );
+    assert!(p1.iter().any(|p| p.send_ns < 10_000_000_000));
+    for (a, b) in p0.iter().zip(&p1) {
+        assert!(
+            b.send_ns.abs_diff(a.send_ns) <= 3_000_000_000,
+            "diff too large: {} vs {}",
+            b.send_ns,
+            a.send_ns
+        );
+    }
+}
+
+#[test]
+fn skew_clamps_at_zero_and_zero_skew_keeps_ranks() {
+    let seed = Seed(0x2a);
+    let base = scenario(200, 50, 1000);
+    let mut huge = base.clone();
+    huge["sale"] = json!({"start_ms": 1000, "clock_skew_max_ms": 3_600_000});
+    let r = run(&request(
+        tiny(json!({"kind":"conditional_update"}), "read_committed"),
+        huge,
+        "000000000000002a",
+        60_000,
+    ));
+    assert!(!r.summary.truncated);
+
+    let mut zero = base.clone();
+    zero["sale"] = json!({"start_ms": 0, "clock_skew_max_ms": 0});
+    assert_eq!(
+        buyer_schedule(&serde_json::from_value(zero).unwrap(), seed),
+        buyer_schedule(&serde_json::from_value(base).unwrap(), seed)
+    );
+}
+
+#[test]
+fn trusted_clocks_sell_before_start() {
+    let mut d = preset("04-conditional-update");
+    let mut s = scenario(200, 50, 1000);
+    set(&mut s, "/skus/0/per_user_limit", json!(1));
+    s["sale"] = json!({"start_ms": 10_000, "clock_skew_max_ms": 3000});
+
+    let r1 = run(&request(d.clone(), s.clone(), "000000000000002a", 60_000));
+    assert!(
+        r1.engine.model().first_order_ns() < Some(10_000_000_000),
+        "expected early order, got {:?}",
+        r1.engine.model().first_order_ns()
+    );
+
+    set(&mut d, "/boxes/2/reject_before_start", json!(true));
+    let r2 = run(&request(d, s, "000000000000002a", 60_000));
+    assert!(
+        r2.engine.model().first_order_ns() >= Some(10_000_000_000),
+        "expected order >= start, got {:?}",
+        r2.engine.model().first_order_ns()
+    );
+    assert!(
+        counter(
+            &r2,
+            r#"requests_total{box="checkout",outcome="not_started"}"#
+        ) > 0
+    );
+}
+
+#[test]
+fn refresh_storm_is_bounded() {
+    let run_case = |idem: bool| {
+        let mut d = slow_design(idem, "none");
+        set(&mut d, "/boxes/1/threads_per_replica", json!(1000));
+        set(&mut d, "/boxes/1/pool_size", json!(1000));
+        set(&mut d, "/boxes/2/max_connections", json!(1000));
+        let mut s = scenario(200, 1000, 1000);
+        set(&mut s, "/buyers/timeout_ms", json!(10_000));
+        set(
+            &mut s,
+            "/buyers/refresh",
+            json!({"after_ms": 500, "max": 3}),
+        );
+        set(&mut s, "/skus/0/per_user_limit", json!(1));
+        run(&request(d, s, "000000000000002a", 60_000))
+    };
+
+    let r_off = run_case(false);
+    assert_eq!(counter(&r_off, r#"refreshes_total{box="buyers"}"#), 600);
+    assert_eq!(
+        summary(&r_off)
+            .checks
+            .iter()
+            .find(|c| c.id == CheckId::DuplicateOrders)
+            .unwrap()
+            .status,
+        CheckStatus::Fail
+    );
+    assert!(!r_off.summary.truncated);
+    assert_eq!(r_off.engine.model().outcome_counts().unresolved_attempts, 0);
+
+    let r_on = run_case(true);
+    assert_eq!(
+        summary(&r_on)
+            .checks
+            .iter()
+            .find(|c| c.id == CheckId::DuplicateOrders)
+            .unwrap()
+            .status,
+        CheckStatus::Pass
+    );
+}
+
+#[test]
+fn patience_ends_retries() {
+    let mut d = tiny(json!({"kind":"conditional_update"}), "read_committed");
+    set(&mut d, "/boxes/1/db_timeout_ms", json!(1));
+    set(&mut d, "/boxes/1/pool_size", json!(1));
+    set(
+        &mut d,
+        "/boxes/1/app_time",
+        json!({"kind":"constant","ns":50_000_000}),
+    );
+    let mut s = scenario(50, 50, 100);
+    set(
+        &mut s,
+        "/buyers/retry",
+        json!({"max_attempts": 5, "backoff": {"kind": "fixed", "ms": 200}}),
+    );
+    set(&mut s, "/buyers/patience_ms", json!(100));
+
+    let r = run(&request(d, s, "000000000000002a", 60_000));
+    let o = r.engine.model().outcome_counts();
+    assert!(o.error > 0);
+    assert_eq!(o.abandoned, o.error);
+    assert_eq!(o.buyer_retries, 0);
+    assert_eq!(counter(&r, r#"abandoned_total{box="buyers"}"#), o.abandoned);
 }

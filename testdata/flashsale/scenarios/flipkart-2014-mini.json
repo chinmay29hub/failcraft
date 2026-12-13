@@ -1,0 +1,17 @@
+{
+  "skus": [{ "id": "sku-0", "stock": 100, "per_user_limit": 1 }],
+  "buyers": {
+    "count": 2000,
+    "arrival": { "kind": "uniform", "window_ms": 10000 },
+    "double_click_prob": 0.05,
+    "double_click_delay": { "kind": "uniform", "min_ns": 50000000, "max_ns": 300000000 },
+    "think_time": { "kind": "constant", "ns": 0 },
+    "retry": {
+      "max_attempts": 3,
+      "backoff": { "kind": "full_jitter", "base_ms": 200, "cap_ms": 2000 }
+    },
+    "timeout_ms": 10000
+  },
+  "sale": { "start_ms": 10000, "clock_skew_max_ms": 3000 },
+  "payment_window_ms": 900000
+}

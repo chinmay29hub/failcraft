@@ -63,7 +63,7 @@ func TestProgressLine(t *testing.T) {
 	}
 }
 
-// A `failcraft run --faults` killed mid-pause leaves Postgres frozen; connecting to it would hang. The next
+// A fault run killed mid-pause leaves Postgres frozen; connecting to it would hang. The next
 // run's stackDeps sees the paused target and undoes the faults before it connects.
 func TestStackDepsUndoesALeftoverPauseBeforeConnecting(t *testing.T) {
 	home := t.TempDir()

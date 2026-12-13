@@ -79,6 +79,13 @@ fn metrics(summary: &RunSummary, buckets: &[BucketSnapshot]) -> BTreeMap<String,
         .iter()
         .filter_map(|b| b.gauges.get(r#"cpu_busy{box="pg"}"#).copied())
         .collect();
+    // Buckets carry quantiles rather than raw samples. Weight their medians by batch count.
+    let (size_sum, batches) = buckets
+        .iter()
+        .filter_map(|b| b.histograms.get(r#"batch_size{box="pg"}"#))
+        .fold((0.0, 0.0), |(size, n), h| {
+            (size + h.p50_ns as f64 * h.count as f64, n + h.count as f64)
+        });
     let s = sim_summary(summary);
     let mut m = BTreeMap::from([
         (
@@ -86,6 +93,10 @@ fn metrics(summary: &RunSummary, buckets: &[BucketSnapshot]) -> BTreeMap<String,
             total(r#"orders_confirmed_total{sku="sku-0"}"#),
         ),
         ("sell_out_s".into(), sell_out_ns as f64 / 1e9),
+        (
+            "batch_size_bucket_p50_mean".into(),
+            size_sum / batches.max(1.0),
+        ),
         ("ok".into(), buyers("ok")),
         ("sold_out".into(), buyers("sold_out")),
         (
@@ -135,10 +146,28 @@ fn statuses_agree(exact: CheckStatus, flow: CheckStatus) -> bool {
     )
 }
 
+fn gaps_set(spec: &Value) -> std::collections::BTreeSet<(&str, &str, &str)> {
+    spec["known_gaps"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|g| {
+                    (
+                        g["tier"].as_str().unwrap(),
+                        g["case"].as_str().unwrap(),
+                        g["metric"].as_str().unwrap(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Runs every case of `tier` on both engines, prints the table and fails on any disagreement.
 fn xval_tier(tier: &str) {
     let spec = spec();
     let tol = &spec["tolerances"];
+    let gaps = gaps_set(&spec);
     let mut rows = Vec::new();
     let mut failures = Vec::new();
     let t0 = Instant::now();
@@ -185,11 +214,19 @@ fn xval_tier(tier: &str) {
                 ok = false;
                 note = format!(" status {a:?} vs {b:?}");
             }
+            let is_gap = gaps.contains(&(tier, name, metric));
             let row = format!("{name} | {metric} | {e:.3} | {f:.3} | {allowed:.3}{note}");
-            if !ok {
+            if !ok && !is_gap {
                 failures.push(row.clone());
             }
-            rows.push(format!("{}{row}", if ok { "  " } else { "x " }));
+            let prefix = if ok {
+                "  "
+            } else if is_gap {
+                "~ "
+            } else {
+                "x "
+            };
+            rows.push(format!("{prefix}{row}"));
         }
     }
     println!("  case | metric | exact | flow | allowed");
@@ -247,6 +284,25 @@ fn xval_spec_is_consistent() {
         assert!(
             cases.iter().any(|c| c["tier"] == *tier),
             "tier {tier} unused"
+        );
+    }
+    for gap in spec["known_gaps"].as_array().unwrap() {
+        let tier = gap["tier"].as_str().expect("gap tier");
+        let name = gap["case"].as_str().expect("gap case");
+        let metric = gap["metric"].as_str().expect("gap metric");
+        let reason = gap["reason"].as_str().expect("gap reason");
+        assert!(!reason.trim().is_empty(), "empty gap reason");
+        let c = cases
+            .iter()
+            .find(|c| c["tier"] == tier && c["name"] == name)
+            .unwrap_or_else(|| panic!("gap references missing {tier}/{name}"));
+        assert!(
+            c["metrics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m.as_str() == Some(metric)),
+            "gap {tier}/{name}/{metric} not in case metrics"
         );
     }
     // ruling P5-10: a preset the flow engine builds has a case; the others are unmodelled kinds

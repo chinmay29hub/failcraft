@@ -2,6 +2,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::BoxId;
+use super::edge::{
+    BotFilterConfig, CdnConfig, LotteryConfig, RateLimiterConfig, WaitingRoomConfig,
+};
 use super::k8s::{
     AutoscalerConfig, ChaosConfig, ClusterConfig, DeploymentConfig, GatewayConfig,
     HealthProbesConfig, ServiceMeshConfig,
@@ -49,6 +52,12 @@ pub enum BoxConfig {
     Gateway(GatewayConfig),
     ServiceMesh(ServiceMeshConfig),
     Chaos(ChaosConfig),
+    Bots {},
+    Cdn(CdnConfig),
+    BotFilter(BotFilterConfig),
+    RateLimiter(RateLimiterConfig),
+    WaitingRoom(WaitingRoomConfig),
+    Lottery(LotteryConfig),
 }
 
 pub(crate) fn is_default<T: Default + PartialEq>(t: &T) -> bool {
@@ -92,6 +101,8 @@ pub struct CheckoutConfig {
     pub stock_check: StockCheck,
     #[serde(default = "no_retry", skip_serializing_if = "is_no_retry")]
     pub payment_retry: RetryPolicy,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub reject_before_start: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -292,6 +303,7 @@ pub enum Role {
     Scales,
     Probes,
     Sidecar,
+    RatelimitBackend,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -308,6 +320,7 @@ pub enum Backoff {
     Fixed { ms: u32 },
     Exponential { base_ms: u32, cap_ms: u32 },
     FullJitter { base_ms: u32, cap_ms: u32 },
+    DecorrelatedJitter { base_ms: u32, cap_ms: u32 },
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -496,6 +509,8 @@ pub struct WorkerConfig {
     pub poison_prob: f64,
     #[serde(default = "no_retry", skip_serializing_if = "is_no_retry")]
     pub payment_retry: RetryPolicy,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub reject_before_start: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]

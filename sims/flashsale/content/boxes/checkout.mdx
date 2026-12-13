@@ -44,6 +44,7 @@ sources:
   - `pauses`: pauses with probability `prob` (f64, 0 to 1) for `duration` (`Dist`, ns)
 - `stock_check`: optional pre-transaction stock check against `none`, `primary`, or `replica` before acquiring a pool connection (defaults to `none`)
 - `payment_retry`: optional retry policy for payment `500` errors, `429` rate limits, and unknown outcomes (`RetryPolicy`, defaults to 1 attempt with `none` backoff)
+- `reject_before_start`: rejects requests arriving before `sale.start_ms` when `true` (bool, defaults to `false`)
 
 Rules: each checkout has one `stock_store` link, at most one `payment_provider` link, and optional `order_store`, `queue_producer`, or `lock_backend` links as required by the stock store and async path; `replicas` times `pool_size` must not exceed 100,000. The strategy itself is set on the store box, not here.
 

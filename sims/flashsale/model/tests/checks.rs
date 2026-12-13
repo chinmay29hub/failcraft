@@ -235,6 +235,7 @@ fn facts(stock: u64, limit: Option<u32>, orders: Vec<OrderFacts>) -> CheckFacts 
         }],
         orders,
         ranks: (0..10).collect(),
+        owners: vec![],
         lost_updates: vec![],
         undersold: checks::Undersold::Exact {
             count: 0,

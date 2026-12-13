@@ -11,6 +11,8 @@ export interface Issue {
 const MAX_LB_CHAIN = 4;
 const IDENT = /^[a-z][a-z0-9-]{0,31}$/;
 
+const EDGE_KINDS: BoxKind[] = ["cdn", "bot_filter", "rate_limiter", "waiting_room", "lottery"];
+const EDGE_SET = new Set<BoxKind>(EDGE_KINDS);
 const STORE_KINDS = new Set<BoxKind>(["postgres", "mysql", "distributed_sql", "nosql", "cache_kv"]);
 
 function capName(b: BoxSpec): string {
@@ -101,6 +103,23 @@ export function validateDesign(d: Design): Issue[] {
   for (const b of buyers) {
     if (to(b.id, "http").length !== 1) boxIssue(b.id, "needs exactly one http link");
   }
+  const bots = d.boxes.filter((b) => b.kind === "bots");
+  if (bots.length > 1) issues.push({ message: "design: at most one bots box" });
+  for (const b of bots) {
+    if (to(b.id, "http").length !== 1) boxIssue(b.id, "needs exactly one http link");
+  }
+  for (const b of d.boxes) {
+    if (!EDGE_SET.has(b.kind)) continue;
+    if (to(b.id, "http").length !== 1) boxIssue(b.id, "needs exactly one http link");
+    if (b.kind === "rate_limiter" && to(b.id, "ratelimit_backend").length > 1) {
+      boxIssue(b.id, "at most one ratelimit_backend link");
+    }
+  }
+  for (const k of EDGE_KINDS) {
+    if (d.boxes.filter((b) => b.kind === k).length > 1) {
+      issues.push({ message: `design: at most one ${k} box` });
+    }
+  }
   for (const b of d.boxes) {
     if ((b.kind === "load_balancer" || b.kind === "gateway") && to(b.id, "http").length === 0) {
       boxIssue(b.id, "needs at least one http target");
@@ -108,11 +127,33 @@ export function validateDesign(d: Design): Issue[] {
   }
 
   const cycleAt = findCycle([...kinds.keys()], (id) => to(id, "http"));
+  const chainCore = (id: string): string => {
+    let cur = id;
+    for (;;) {
+      const k = kinds.get(cur);
+      if (!k || !EDGE_SET.has(k)) return cur;
+      const nextHop = to(cur, "http")[0];
+      if (!nextHop) return cur;
+      cur = nextHop;
+    }
+  };
   if (cycleAt !== undefined) boxIssue(cycleAt, "http links form a cycle");
   else if (buyers.length === 1) {
     const [front] = to(buyers[0].id, "http");
-    if (front !== undefined && lbDepth(front, kinds, (id) => to(id, "http")) > MAX_LB_CHAIN) {
-      boxIssue(front, `more than ${MAX_LB_CHAIN} load balancers in a chain`);
+    if (front !== undefined) {
+      const core = chainCore(front);
+      if (lbDepth(core, kinds, (id) => to(id, "http")) > MAX_LB_CHAIN) {
+        boxIssue(core, `more than ${MAX_LB_CHAIN} load balancers in a chain`);
+      }
+    }
+    if (bots.length === 1) {
+      const [botsFront] = to(bots[0].id, "http");
+      if (botsFront !== undefined) {
+        const core = chainCore(botsFront);
+        if (lbDepth(core, kinds, (id) => to(id, "http")) > MAX_LB_CHAIN) {
+          boxIssue(core, `more than ${MAX_LB_CHAIN} load balancers in a chain`);
+        }
+      }
     }
   }
 
@@ -122,6 +163,18 @@ export function validateDesign(d: Design): Issue[] {
     if (reached.has(v)) continue;
     reached.add(v);
     stack.push(...to(v, "http"));
+  }
+  const edgeReached = new Set<string>(reached);
+  const botStack = bots.map((b) => b.id);
+  for (let v = botStack.pop(); v !== undefined; v = botStack.pop()) {
+    if (edgeReached.has(v)) continue;
+    edgeReached.add(v);
+    botStack.push(...to(v, "http"));
+  }
+  for (const b of d.boxes) {
+    if (EDGE_SET.has(b.kind) && !edgeReached.has(b.id)) {
+      boxIssue(b.id, "not reachable from buyers or bots");
+    }
   }
   for (const b of d.boxes) {
     if (b.kind === "checkout") {

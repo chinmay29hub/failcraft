@@ -172,11 +172,16 @@ test("scenario panel edits buyers and clears the per-user limit", async () => {
   await user.paste("5000");
   expect(scenario().buyers.count).toBe(5000);
   const limit = screen.getByLabelText("Per-user limit");
+  const limitField = limit.closest(".min-h-9")?.parentElement;
+  if (!limitField) throw new Error("missing Per-user limit container");
+  const limitCheckbox = within(limitField).getByRole("checkbox", {
+    name: "No limit",
+  });
   expect(limit).toHaveValue("1");
-  await user.click(screen.getByRole("checkbox", { name: "No limit" }));
+  await user.click(limitCheckbox);
   expect(scenario().skus[0].per_user_limit).toBeNull();
   expect(limit).toBeDisabled();
-  await user.click(screen.getByRole("checkbox", { name: "No limit" }));
+  await user.click(limitCheckbox);
   expect(scenario().skus[0].per_user_limit).toBe(1);
   await user.click(screen.getByRole("radio", { name: "Waves" }));
   expect(scenario().buyers.arrival).toEqual({

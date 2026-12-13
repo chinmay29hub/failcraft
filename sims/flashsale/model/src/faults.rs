@@ -1,33 +1,238 @@
-//! D21: scenario faults, the P2b subset. A `failover` at `at_ms` hits every box that plays the
-//! fault's target role; validation admits only `cache_kv` stores with async replication.
+//! D21 / D13: scenario fault timeline (`failover`, `latency`, `down`, `pause`, `kill`, `restart`).
 
-use failcraft_engine_core::{Ctx, SimTime};
-use failcraft_schema::FaultKind;
+use failcraft_engine_core::rand_core::Rng;
+use failcraft_engine_core::{Ctx, SimTime, Xoshiro256PlusPlus};
+use failcraft_schema::{AbortReason, FaultKind, Role};
 
-use crate::model::{Event, FlashSale};
+use crate::model::{Event, FlashSale, MS};
 use crate::validate::FaultTopo;
 
-/// One `FaultFire` per fault at its time. A fault after the run end never fires: the engine
-/// stops at `duration_ms` first.
+#[derive(Clone, Copy, Default)]
+struct BoxFault {
+    latency: Option<(usize, u64, u64)>,
+    down: bool,
+    pause: Option<(u64, u64)>,
+    last_kill_ns: Option<u64>,
+}
+
+pub(crate) struct Faults {
+    boxes: Vec<BoxFault>,
+    streams: Vec<Option<Xoshiro256PlusPlus>>,
+}
+
+impl Faults {
+    pub fn new(box_count: usize, fault_count: usize) -> Self {
+        Faults {
+            boxes: vec![BoxFault::default(); box_count],
+            streams: vec![None; fault_count],
+        }
+    }
+
+    pub fn init(&mut self, ctx: &mut Ctx<Event>, faults: &[FaultTopo]) {
+        for (i, ft) in faults.iter().enumerate() {
+            if let FaultKind::Latency { jitter_ms, .. } = ft.kind
+                && jitter_ms.unwrap_or(0) > 0
+            {
+                self.streams[i] = Some(ctx.stream(&format!("fault/{i}")));
+            }
+        }
+    }
+
+    pub fn extra_ns(&mut self, box_ix: usize, now_ns: u64) -> u64 {
+        let bf = self.boxes[box_ix];
+        let pause = match bf.pause {
+            Some((_, end)) if now_ns < end => end - now_ns,
+            _ => 0,
+        };
+        let lat = match bf.latency {
+            Some((ix, lat_ns, jit_ns)) => {
+                if jit_ns == 0 {
+                    lat_ns
+                } else {
+                    let rng = self.streams[ix].as_mut().expect("fault jitter stream");
+                    let span = 2 * jit_ns + 1;
+                    let jit = (rng.next_u64() % span) as i64 - jit_ns as i64;
+                    ((lat_ns as i64).saturating_add(jit)).max(0) as u64
+                }
+            }
+            None => 0,
+        };
+        pause.saturating_add(lat)
+    }
+
+    pub fn is_down(&self, box_ix: usize) -> bool {
+        self.boxes[box_ix].down
+    }
+
+    pub fn pause_len(&self, box_ix: usize, now_ns: u64) -> Option<u64> {
+        self.boxes[box_ix]
+            .pause
+            .and_then(|(start, end)| (start <= now_ns && now_ns < end).then_some(end - start))
+    }
+
+    pub fn killed_since(&self, box_ix: usize, t_ns: u64) -> bool {
+        self.boxes[box_ix].last_kill_ns.is_some_and(|k| k > t_ns)
+    }
+}
+
+/// Schedules every scenario fault. `Failover` preserves P2b's `FaultFire` trace key.
 pub(crate) fn schedule(ctx: &mut Ctx<Event>, faults: &[FaultTopo]) {
-    // ponytail: `FaultFire.ix` is a u16, so faults past the 65 536th are dropped; add a
-    // validation cap if share links ever carry that many.
     for (ix, f) in faults.iter().enumerate().take(usize::from(u16::MAX) + 1) {
-        let ix = ix as u16;
-        ctx.schedule_at(SimTime(f.at_ns), Event::FaultFire { ix });
+        let fault = ix as u16;
+        match f.kind {
+            FaultKind::Failover {} => {
+                ctx.schedule_at(SimTime(f.at_ns), Event::FaultFire { ix: fault })
+            }
+            FaultKind::Latency { duration_ms, .. }
+            | FaultKind::Down { duration_ms }
+            | FaultKind::Pause { duration_ms } => {
+                ctx.schedule_at(SimTime(f.at_ns), Event::FaultStart { fault });
+                ctx.schedule_at(
+                    SimTime(f.at_ns + u64::from(duration_ms) * MS),
+                    Event::FaultEnd { fault },
+                );
+            }
+            FaultKind::Kill { duration_ms } => {
+                ctx.schedule_at(SimTime(f.at_ns), Event::FaultStart { fault });
+                if let Some(d) = duration_ms {
+                    ctx.schedule_at(
+                        SimTime(f.at_ns + u64::from(d) * MS),
+                        Event::FaultEnd { fault },
+                    );
+                }
+            }
+            FaultKind::Restart { duration_ms } => {
+                ctx.schedule_at(SimTime(f.at_ns), Event::FaultStart { fault });
+                ctx.schedule_at(
+                    SimTime(f.at_ns + u64::from(duration_ms.unwrap_or(0)) * MS),
+                    Event::FaultEnd { fault },
+                );
+            }
+        }
     }
 }
 
 impl FlashSale {
-    /// Fault `ix` hits each of its stores.
+    /// P2b failover fault.
     pub(crate) fn fire_fault(&mut self, ctx: &mut Ctx<Event>, ix: usize) {
-        match self.topo.faults[ix].kind {
-            FaultKind::Failover {} => {
-                for j in 0..self.topo.faults[ix].stores.len() {
-                    let kv = self.topo.faults[ix].stores[j];
-                    self.kv_failover(ctx, kv);
+        if let FaultKind::Failover {} = self.topo.faults[ix].kind {
+            for j in 0..self.topo.faults[ix].stores.len() {
+                let kv = self.topo.faults[ix].stores[j];
+                self.kv_failover(ctx, kv);
+            }
+        }
+    }
+
+    pub(crate) fn fault_start(&mut self, ctx: &mut Ctx<Event>, ix: usize) {
+        if let Some(g) = self.hd().faults[ix] {
+            ctx.metrics.set_gauge(g, 1.0);
+        }
+        let now = ctx.now().as_ns();
+        let (targets, stores, at_ns, role, kind) = {
+            let f = &self.topo.faults[ix];
+            (
+                f.targets.clone(),
+                f.stores.clone(),
+                f.at_ns,
+                f.fault.target,
+                f.kind.clone(),
+            )
+        };
+        match kind {
+            FaultKind::Latency {
+                latency_ms,
+                jitter_ms,
+                ..
+            } => {
+                for b in targets {
+                    self.faults.boxes[b].latency = Some((
+                        ix,
+                        u64::from(latency_ms) * MS,
+                        u64::from(jitter_ms.unwrap_or(0)) * MS,
+                    ));
                 }
             }
+            FaultKind::Pause { duration_ms } => {
+                let end = at_ns + u64::from(duration_ms) * MS;
+                for b in targets {
+                    self.faults.boxes[b].pause = Some((at_ns, end));
+                }
+            }
+            FaultKind::Down { .. } | FaultKind::Kill { .. } => {
+                for b in targets {
+                    self.faults.boxes[b].down = true;
+                    self.faults.boxes[b].last_kill_ns = Some(now);
+                }
+                for s in stores {
+                    self.kill_store(ctx, s, AbortReason::ConnectionLost);
+                }
+            }
+            FaultKind::Restart { duration_ms } => {
+                let stays_down = duration_ms.is_some_and(|d| d > 0);
+                for &b in &targets {
+                    if stays_down {
+                        self.faults.boxes[b].down = true;
+                    }
+                    self.faults.boxes[b].last_kill_ns = Some(now);
+                }
+                for s in stores {
+                    self.kill_store(ctx, s, AbortReason::ConnectionLost);
+                }
+                if role == Role::QueueConsumer {
+                    for b in targets {
+                        let Some(q_ix) = self.topo.queues.iter().position(|q| q.box_ix == b) else {
+                            continue;
+                        };
+                        let workers: Vec<(usize, u32)> = self
+                            .topo
+                            .workers
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, w)| w.queue == q_ix)
+                            .map(|(w, wt)| (w, wt.cfg.replicas))
+                            .collect();
+                        for (w, reps) in workers {
+                            for r in 0..reps as usize {
+                                self.worker_crash(ctx, w, r);
+                            }
+                        }
+                    }
+                }
+            }
+            FaultKind::Failover {} => {}
+        }
+    }
+
+    pub(crate) fn fault_end(&mut self, ctx: &mut Ctx<Event>, ix: usize) {
+        if let Some(g) = self.hd().faults[ix] {
+            ctx.metrics.set_gauge(g, 0.0);
+        }
+        let f = &self.topo.faults[ix];
+        let at_ns = f.at_ns;
+        match f.kind {
+            FaultKind::Latency { .. } => {
+                for &b in &f.targets {
+                    if self.faults.boxes[b]
+                        .latency
+                        .is_some_and(|(fi, _, _)| fi == ix)
+                    {
+                        self.faults.boxes[b].latency = None;
+                    }
+                }
+            }
+            FaultKind::Pause { .. } => {
+                for &b in &f.targets {
+                    if self.faults.boxes[b].pause.is_some_and(|(s, _)| s == at_ns) {
+                        self.faults.boxes[b].pause = None;
+                    }
+                }
+            }
+            FaultKind::Down { .. } | FaultKind::Kill { .. } | FaultKind::Restart { .. } => {
+                for &b in &f.targets {
+                    self.faults.boxes[b].down = false;
+                }
+            }
+            FaultKind::Failover {} => {}
         }
     }
 }

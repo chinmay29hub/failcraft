@@ -230,18 +230,28 @@ func TestCancelledRunReleasesLock(t *testing.T) {
 
 func nsDur(v uint64) time.Duration { return time.Duration(v) } //nolint:gosec // test values are small
 
-func TestPauseStockStoreDuringRun(t *testing.T) {
-	a, out, errOut, home := upPreset04(t)
-	faultsFile := filepath.Join(t.TempDir(), "faults.json")
-	if err := os.WriteFile(faultsFile, []byte(`[{"at_ms":500,"role":"stock_store","kind":"pause","duration_ms":1000}]`), 0o600); err != nil {
+func faultScenario(t *testing.T, timeline string) string {
+	t.Helper()
+	simFS, err := assets.Sim("flashsale")
+	if err != nil {
 		t.Fatal(err)
 	}
-	out.Reset()
-	errOut.Reset()
-	args := []string{"run", "--json", "--duration-ms", "3000", "--seed", "2a", "--max-lag", "500ms", "--faults", faultsFile}
-	if code := run(args, a); code != 0 {
-		t.Fatalf("run: exit %d\nstderr:\n%s", code, errOut)
+	base, err := flashsale.ResolveScenario(simFS, "")
+	if err != nil {
+		t.Fatal(err)
 	}
+	file := filepath.Join(t.TempDir(), "scenario.json")
+	raw := patchJSON(t, base, map[string]any{"faults": json.RawMessage(timeline)})
+	if err := os.WriteFile(file, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+func TestPauseStockStoreDuringRun(t *testing.T) {
+	a, out, errOut, home := upPreset04(t)
+	scenario := faultScenario(t, `[{"at_ms":500,"target":"stock_store","kind":{"kind":"pause","duration_ms":1000}}]`)
+	runJSON(t, a, out, errOut, "--scenario", scenario)
 	var rf struct {
 		LedgerSummary struct {
 			Faults []struct {
@@ -323,17 +333,15 @@ func TestKillAndRestartStockStoreDuringRun(t *testing.T) {
 		name, fault string
 		kinds       []string
 	}{
-		{"kill_with_duration", `{"at_ms":500,"role":"stock_store","kind":"kill","duration_ms":1000}`, []string{"kill", "start"}},
-		{"restart", `{"at_ms":500,"role":"stock_store","kind":"restart"}`, []string{"restart"}},
+		{"kill_with_duration", `{"at_ms":500,"target":"stock_store","kind":{"kind":"kill","duration_ms":1000}}`, []string{"kill", "start"}},
+		{"restart", `{"at_ms":500,"target":"stock_store","kind":{"kind":"restart"}}`, []string{"restart"}},
+		{"restart_with_duration", `{"at_ms":500,"target":"stock_store","kind":{"kind":"restart","duration_ms":1000}}`, []string{"restart", "start"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			a, out, errOut, home := upPreset04(t)
-			faultsFile := filepath.Join(t.TempDir(), "faults.json")
-			if err := os.WriteFile(faultsFile, []byte("["+tc.fault+"]"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			rf := runJSON(t, a, out, errOut, "--faults", faultsFile)
+			scenario := faultScenario(t, "["+tc.fault+"]")
+			rf := runJSON(t, a, out, errOut, "--scenario", scenario)
 			var raw struct {
 				LedgerSummary struct {
 					Faults []struct{ Kind, Error string } `json:"faults"`
@@ -375,6 +383,48 @@ func TestKillAndRestartStockStoreDuringRun(t *testing.T) {
 
 // patchJSON sets top-level-or-nested object fields of a JSON document: set maps a path of keys and array
 // indexes ("boxes", 2, "replicas") to a value.
+func TestRefusedFaultTouchesNothing(t *testing.T) {
+	a, out, errOut, home := upPreset04(t)
+	runJSON(t, a, out, errOut)
+
+	deps, _, closeDB, err := a.deps(t.Context(), "flashsale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeDB()
+	orderCount := func() (n int64) {
+		t.Helper()
+		if err := deps.DB.QueryRow(t.Context(), "SELECT count(*) FROM orders").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := orderCount()
+	if before == 0 {
+		t.Fatal("previous run left no orders to preserve")
+	}
+
+	runsDir := filepath.Join(home, "runs")
+	runs, err := os.ReadDir(runsDir)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("previous run: %v, %v", runs, err)
+	}
+	scenario := faultScenario(t, `[{"at_ms":100,"target":"stock_store","kind":{"kind":"failover"}}]`)
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"run", "--scenario", scenario}, a); code != 1 ||
+		!strings.Contains(errOut.String(), "fault 0: kind failover is simulation only") {
+		t.Fatalf("refused run: exit %d, stderr %s", code, errOut)
+	}
+	if after := orderCount(); after != before {
+		t.Errorf("orders changed from %d to %d", before, after)
+	}
+	after, err := os.ReadDir(runsDir)
+	if err != nil || len(after) != 1 || after[0].Name() != runs[0].Name() {
+		t.Errorf("refused run changed saved runs: %v, %v", after, err)
+	}
+}
+
 func patchJSON(t *testing.T, doc []byte, set map[string]any, at ...any) []byte {
 	t.Helper()
 	var root any

@@ -1,5 +1,6 @@
 //! Entities, compact events and the id-addressed slab. Everything is addressed by `u32` ids.
 
+use failcraft_engine_core::Xoshiro256PlusPlus;
 use failcraft_schema::{AbortReason, PaymentEvent, RejectReason};
 
 use crate::payment::Caller;
@@ -160,6 +161,13 @@ pub enum Outcome {
     Error,
     /// D15: the payment is pending; a business outcome (stored by idempotency, never retried).
     Pending,
+    Throttled {
+        retry_after_ms: u32,
+    },
+    Blocked,
+    NotSelected,
+    NotStarted,
+    Entered,
 }
 
 pub enum Idem {
@@ -180,14 +188,33 @@ pub struct Buyer {
     pub dc_delay_ns: u64,
     pub tries: u32,
     pub primary: u32,
+    pub first_send_ns: u64,
+    pub refreshes: u32,
+    /// D2: owning identity (`i` for human `i`, first account for every account of a bot).
+    pub owner: u32,
+    /// D7: index into `FlashSale::bots`, or `NONE` for humans.
+    pub bot: u32,
     /// Head of an intrusive list through `Order.next_for_buyer`.
     pub first_order: u32,
     pub idem: Idem,
 }
 
+pub struct Bot {
+    pub first_account: u32,
+    pub account_count: u32,
+    pub next_account: u32,
+    pub account_tries: u32,
+    pub done: bool,
+    pub stream: Xoshiro256PlusPlus,
+}
+
 pub struct Attempt {
     pub buyer: u32,
     pub sent_ns: u64,
+    pub tgen: u32,
+    pub last_backoff_ns: u64,
+    pub chain: u8,
+    pub edge_hop: u8,
     pub replica: u32,
     /// Up to 4 LB hops for least-conn bookkeeping (validation rejects deeper chains).
     pub lb_path: [u16; 4],
@@ -207,6 +234,8 @@ pub struct Attempt {
     /// The payment call's draw: whether the provider declines. For a system attempt: its
     /// webhook or status check says declined (else captured).
     pub pay_failed: bool,
+    /// D15: time the current in-flight payment call started.
+    pub pay_started_ns: u64,
     /// D13: it holds a kv stock claim its order has not committed yet (released on give-up).
     pub kv_claimed: bool,
     /// D15: a webhook or status-check handler on a checkout thread: no client, no LB hop, no

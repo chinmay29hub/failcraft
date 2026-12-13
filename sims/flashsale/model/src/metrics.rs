@@ -1,14 +1,14 @@
 //! Metric handles, registered once in `init`. This is the only place metric IDs are formatted.
 
 use failcraft_engine_core::{CounterId, GaugeId, HistId, Metrics, metric_id};
-use failcraft_schema::{Broker, Ident, OutboxMode, Replication};
+use failcraft_schema::{Broker, FaultKind, Ident, OutboxMode, Replication, Role};
 
 use crate::entities::Outcome;
 use crate::k8s::K8sHandles;
-use crate::validate::{StoreCfg, Topology};
+use crate::validate::{EdgeCfg, StoreCfg, Topology};
 
-/// Client outcomes; checkouts use the first five (ruling P2b-11: `pending` is buyers only).
-const OUTCOMES: [&str; 7] = [
+/// Client outcomes; checkouts use the first 5 plus `blocked`/`not_started` (ruling P2b-11).
+const OUTCOMES: [&str; 12] = [
     "ok",
     "sold_out",
     "payment_failed",
@@ -16,10 +16,15 @@ const OUTCOMES: [&str; 7] = [
     "error",
     "timeout",
     "pending",
+    "throttled",
+    "blocked",
+    "not_selected",
+    "not_started",
+    "entered",
 ];
 /// Index of `timeout` in `OUTCOMES`: a client timeout, buyers only (no `Outcome` variant).
 pub(crate) const TIMEOUT: usize = 5;
-const ERROR_CODES: [&str; 12] = [
+const ERROR_CODES: [&str; 13] = [
     "40001",
     "timeout",
     "too_many_clients",
@@ -32,6 +37,7 @@ const ERROR_CODES: [&str; 12] = [
     "reset",
     "overflow",
     "gateway_timeout",
+    "unavailable",
 ];
 /// Indexes into `ERROR_CODES`.
 pub(crate) const SERIALIZATION: usize = 0;
@@ -52,6 +58,7 @@ pub(crate) const RESET: usize = 9;
 pub(crate) const OVERFLOW: usize = 10;
 #[allow(dead_code)]
 pub(crate) const GATEWAY_TIMEOUT: usize = 11;
+pub(crate) const UNAVAILABLE: usize = 12;
 /// Payment-box outcomes. `captured` and `failed` count every capture and decline the provider
 /// makes (settles, late authorizations and delayed captures included); `timeout` counts callers
 /// giving up on a reply; D15 adds a stored 500 (`error`), a 429, a dropped reply, a 202, a
@@ -86,15 +93,33 @@ pub(crate) fn outcome_ix(o: Outcome) -> usize {
         Outcome::LimitExceeded => 3,
         Outcome::Error => 4,
         Outcome::Pending => 6,
+        Outcome::Throttled { .. } => 7,
+        Outcome::Blocked => 8,
+        Outcome::NotSelected => 9,
+        Outcome::NotStarted => 10,
+        Outcome::Entered => 11,
     }
 }
 
 pub(crate) struct CheckoutHandles {
-    pub requests: [CounterId; 5],
-    pub errors: [CounterId; 12],
+    pub requests: [CounterId; 7],
+    pub errors: [CounterId; 13],
     pub retries: CounterId,
     pub queue_depth: GaugeId,
     pub pool_wait: HistId,
+}
+
+pub(crate) fn checkout_outcome_ix(o: Outcome) -> Option<usize> {
+    match o {
+        Outcome::Ok => Some(0),
+        Outcome::SoldOut => Some(1),
+        Outcome::PaymentFailed => Some(2),
+        Outcome::LimitExceeded => Some(3),
+        Outcome::Error => Some(4),
+        Outcome::Blocked => Some(5),
+        Outcome::NotStarted => Some(6),
+        _ => None,
+    }
 }
 
 pub(crate) struct StoreHandles {
@@ -133,6 +158,7 @@ pub(crate) struct PoolerHandles {
 
 pub(crate) struct SkuHandles {
     pub confirmed: CounterId,
+    pub bot_confirmed: CounterId,
     pub stock_remaining: GaugeId,
     pub stock_true: GaugeId,
     pub oversold: GaugeId,
@@ -166,7 +192,7 @@ pub(crate) struct QueueHandles {
 /// D18/D23: worker counters and latency histogram, registered only for worker boxes.
 pub(crate) struct WorkerHandles {
     pub requests: [CounterId; 4],
-    pub errors: [CounterId; 12],
+    pub errors: [CounterId; 13],
     pub crashes: CounterId,
     pub latency: HistId,
 }
@@ -180,10 +206,66 @@ pub(crate) struct RelayHandles {
 
 /// Per-box handles, indexed by buyers / LB / checkout / store / payment / queue / worker / relay
 /// index in the topology.
+#[derive(Clone, Copy)]
+pub(crate) struct BotFilterHandles {
+    pub requests: [CounterId; 4],
+    pub blocked_human: CounterId,
+    pub blocked_bot: CounterId,
+    pub abandoned: CounterId,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RateLimiterHandles {
+    pub allowed: CounterId,
+    pub delayed: CounterId,
+    pub throttled: CounterId,
+    pub backend_errors: CounterId,
+    pub delay_ns: HistId,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct WaitingRoomHandles {
+    pub queue_depth: GaugeId,
+    pub active_sessions: GaugeId,
+    pub overshoot: GaugeId,
+    pub admitted: CounterId,
+    pub sessions_expired: CounterId,
+    pub wait_ns: HistId,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LotteryHandles {
+    pub requests: [CounterId; 4], // entered, pass, not_selected, token_expired
+    pub entries: CounterId,
+    pub issued_human: CounterId,
+    pub issued_bot: CounterId,
+    pub losers: CounterId,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CdnHandles {
+    pub requests: [CounterId; 5], // hit, stale, miss, collapsed, pass
+    pub origin_fetches: CounterId,
+    pub queue_depth: GaugeId,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum EdgeHandles {
+    Cdn(CdnHandles),
+    BotFilter(BotFilterHandles),
+    RateLimiter(RateLimiterHandles),
+    WaitingRoom(WaitingRoomHandles),
+    Lottery(LotteryHandles),
+}
+
 pub(crate) struct Handles {
-    pub buyers: [CounterId; 7],
+    pub buyers: [CounterId; 12],
+    pub bots: Option<[CounterId; 12]>,
     pub buyer_retries: CounterId,
+    pub buyer_abandoned: CounterId,
+    pub buyer_refreshes: CounterId,
     pub buyer_latency: HistId,
+    pub edges: Vec<EdgeHandles>,
     pub lb_forwarded: Vec<CounterId>,
     pub checkouts: Vec<CheckoutHandles>,
     pub stores: Vec<StoreHandles>,
@@ -199,6 +281,7 @@ pub(crate) struct Handles {
     /// D13/D20: `reconciled_total{box=<reconciler>,kind=stock|confirm|cancel|refund}`.
     pub reconcilers: Vec<[CounterId; 4]>,
     pub k8s: Option<K8sHandles>,
+    pub faults: Vec<Option<GaugeId>>,
     pub skus: Vec<SkuHandles>,
 }
 
@@ -214,8 +297,111 @@ impl Handles {
         };
         let b = id(topo.buyers);
         let buyers = counters(m, b, &OUTCOMES);
+        let bots = topo.bots.map(|bot_ix| {
+            counters(m, id(bot_ix), &OUTCOMES)
+                .try_into()
+                .expect("12 outcomes")
+        });
         let buyer_retries = m.counter(&metric_id("retries_total", &[("box", b)]));
+        let buyer_abandoned = m.counter(&metric_id("abandoned_total", &[("box", b)]));
+        let buyer_refreshes = m.counter(&metric_id("refreshes_total", &[("box", b)]));
         let buyer_latency = m.histogram(&metric_id("latency_ns", &[("box", b)]));
+        let edges = topo
+            .edges
+            .iter()
+            .map(|e| {
+                let b = id(e.box_ix);
+                match &e.cfg {
+                    EdgeCfg::Cdn(_) => {
+                        let [hit, stale, miss, collapsed, pass] =
+                            counters(m, b, &["hit", "stale", "miss", "collapsed", "pass"])[..]
+                        else {
+                            unreachable!("five cdn outcomes")
+                        };
+                        let queue_depth = m.gauge(&metric_id("queue_depth", &[("box", b)]));
+                        m.set_gauge(queue_depth, 0.0);
+                        EdgeHandles::Cdn(CdnHandles {
+                            requests: [hit, stale, miss, collapsed, pass],
+                            origin_fetches: m
+                                .counter(&metric_id("origin_fetches_total", &[("box", b)])),
+                            queue_depth,
+                        })
+                    }
+                    EdgeCfg::BotFilter(_) => {
+                        let [pass, deny, challenge, tarpit] =
+                            counters(m, b, &["pass", "deny", "challenge", "tarpit"])[..]
+                        else {
+                            unreachable!("four bot filter outcomes")
+                        };
+                        EdgeHandles::BotFilter(BotFilterHandles {
+                            requests: [pass, deny, challenge, tarpit],
+                            blocked_human: m.counter(&metric_id(
+                                "blocked_total",
+                                &[("box", b), ("who", "human")],
+                            )),
+                            blocked_bot: m.counter(&metric_id(
+                                "blocked_total",
+                                &[("box", b), ("who", "bot")],
+                            )),
+                            abandoned: m.counter(&metric_id("abandoned_total", &[("box", b)])),
+                        })
+                    }
+                    EdgeCfg::RateLimiter(_) => {
+                        let [allowed, delayed, throttled] =
+                            counters(m, b, &["allowed", "delayed", "throttled"])[..]
+                        else {
+                            unreachable!("three rate limiter outcomes")
+                        };
+                        EdgeHandles::RateLimiter(RateLimiterHandles {
+                            allowed,
+                            delayed,
+                            throttled,
+                            backend_errors: m
+                                .counter(&metric_id("backend_errors_total", &[("box", b)])),
+                            delay_ns: m.histogram(&metric_id("delay_ns", &[("box", b)])),
+                        })
+                    }
+                    EdgeCfg::WaitingRoom(_) => {
+                        let mut gauge = |name: &str| {
+                            let g = m.gauge(&metric_id(name, &[("box", b)]));
+                            m.set_gauge(g, 0.0);
+                            g
+                        };
+                        EdgeHandles::WaitingRoom(WaitingRoomHandles {
+                            queue_depth: gauge("queue_depth"),
+                            active_sessions: gauge("active_sessions"),
+                            overshoot: gauge("overshoot"),
+                            admitted: m.counter(&metric_id("admitted_total", &[("box", b)])),
+                            sessions_expired: m
+                                .counter(&metric_id("sessions_expired_total", &[("box", b)])),
+                            wait_ns: m.histogram(&metric_id("wait_ns", &[("box", b)])),
+                        })
+                    }
+                    EdgeCfg::Lottery(_) => {
+                        let [entered, pass, not_selected, token_expired] = counters(
+                            m,
+                            b,
+                            &["entered", "pass", "not_selected", "token_expired"],
+                        )[..] else {
+                            unreachable!("four lottery outcomes")
+                        };
+                        EdgeHandles::Lottery(LotteryHandles {
+                            requests: [entered, pass, not_selected, token_expired],
+                            entries: m.counter(&metric_id("entries_total", &[("box", b)])),
+                            issued_human: m.counter(&metric_id(
+                                "tokens_issued_total",
+                                &[("box", b), ("who", "human")],
+                            )),
+                            issued_bot: m.counter(&metric_id(
+                                "tokens_issued_total",
+                                &[("box", b), ("who", "bot")],
+                            )),
+                            losers: m.counter(&metric_id("losers_total", &[("box", b)])),
+                        })
+                    }
+                }
+            })
+            .collect();
         let lb_forwarded = topo
             .lbs
             .iter()
@@ -232,9 +418,21 @@ impl Handles {
                 let queue_depth = m.gauge(&metric_id("queue_depth", &[("box", b)]));
                 m.set_gauge(queue_depth, 0.0);
                 CheckoutHandles {
-                    requests: counters(m, b, &OUTCOMES[..5])
-                        .try_into()
-                        .expect("5 outcomes"),
+                    requests: counters(
+                        m,
+                        b,
+                        &[
+                            "ok",
+                            "sold_out",
+                            "payment_failed",
+                            "limit_exceeded",
+                            "error",
+                            "blocked",
+                            "not_started",
+                        ],
+                    )
+                    .try_into()
+                    .expect("7 outcomes"),
                     errors,
                     retries: m.counter(&metric_id("retries_total", &[("box", b)])),
                     queue_depth,
@@ -408,6 +606,34 @@ impl Handles {
             })
             .collect();
         let k8s = K8sHandles::register(m, topo);
+        let faults = topo
+            .faults
+            .iter()
+            .map(|f| {
+                let kind = match f.kind {
+                    FaultKind::Latency { .. } => "latency",
+                    FaultKind::Down { .. } => "down",
+                    FaultKind::Pause { .. } => "pause",
+                    FaultKind::Kill { .. } => "kill",
+                    FaultKind::Restart { .. } => "restart",
+                    FaultKind::Failover {} => return None,
+                };
+                let role = match f.fault.target {
+                    Role::StockStore => "stock_store",
+                    Role::OrderStore => "order_store",
+                    Role::PaymentProvider => "payment_provider",
+                    Role::RatelimitBackend => "ratelimit_backend",
+                    Role::QueueConsumer => "queue_consumer",
+                    _ => "unknown",
+                };
+                let g = m.gauge(&metric_id(
+                    "fault_active",
+                    &[("kind", kind), ("role", role)],
+                ));
+                m.set_gauge(g, 0.0);
+                Some(g)
+            })
+            .collect();
         let kv_stock = matches!(topo.stores[topo.stock_store].cfg, StoreCfg::CacheKv(_));
         let skus = sku_ids
             .iter()
@@ -415,6 +641,7 @@ impl Handles {
                 let l = [("sku", s.as_str())];
                 SkuHandles {
                     confirmed: m.counter(&metric_id("orders_confirmed_total", &l)),
+                    bot_confirmed: m.counter(&metric_id("bot_orders_confirmed_total", &l)),
                     stock_remaining: m.gauge(&metric_id("stock_remaining", &l)),
                     stock_true: m.gauge(&metric_id("stock_true", &l)),
                     oversold: m.gauge(&metric_id("oversold_units", &l)),
@@ -427,9 +654,13 @@ impl Handles {
             })
             .collect();
         Handles {
-            buyers: buyers.try_into().expect("7 outcomes"),
+            buyers: buyers.try_into().expect("12 outcomes"),
+            bots,
             buyer_retries,
+            buyer_abandoned,
+            buyer_refreshes,
             buyer_latency,
+            edges,
             lb_forwarded,
             checkouts,
             stores,
@@ -442,6 +673,7 @@ impl Handles {
             expiry,
             reconcilers,
             k8s,
+            faults,
             skus,
         }
     }

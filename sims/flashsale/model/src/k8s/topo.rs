@@ -471,8 +471,9 @@ fn check_hop_retry(who: &str, r: &HopRetry) -> Result<(), String> {
     if r.retries > 10 {
         return Err(format!("{who}: retry.retries must be ≤ 10"));
     }
-    if let Backoff::Exponential { base_ms, cap_ms } | Backoff::FullJitter { base_ms, cap_ms } =
-        r.backoff
+    if let Backoff::Exponential { base_ms, cap_ms }
+    | Backoff::FullJitter { base_ms, cap_ms }
+    | Backoff::DecorrelatedJitter { base_ms, cap_ms } = r.backoff
         && base_ms > cap_ms
     {
         return Err(format!("{who}: retry.backoff base_ms must be ≤ cap_ms"));

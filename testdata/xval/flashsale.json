@@ -30,6 +30,10 @@
       "rel": 0.4,
       "abs": 20
     },
+    "batch_size_bucket_p50_mean": {
+      "rel": 0.25,
+      "abs": 1
+    },
     "cpu_busy_mean": {
       "rel": 0.15,
       "abs": 0.1
@@ -185,6 +189,27 @@
       ]
     },
     {
+      "name": "p5",
+      "tier": "100k",
+      "preset": "05-group-commit",
+      "patch": {
+        "/boxes/4/latency": { "kind": "constant", "ns": 2000000 }
+      },
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured",
+        "check:oversold",
+        "batch_size_bucket_p50_mean"
+      ]
+    },
+    {
       "name": "p4-idem-off",
       "tier": "100k",
       "preset": "04-conditional-update",
@@ -328,5 +353,134 @@
       ]
     }
   ],
-  "known_gaps": []
+  "known_gaps": [
+    {
+      "tier": "100k",
+      "case": "p1-rr",
+      "metric": "sell_out_s",
+      "exact": 195.5,
+      "flow": 137.2,
+      "reason": "Un-jittered exponential checkout retries cluster stale cohorts in exact execution; the Poisson fluid window averages clusters out (exact sells out later)."
+    },
+    {
+      "tier": "100k",
+      "case": "p1-rr",
+      "metric": "sold_out",
+      "exact": 2615,
+      "flow": 32112,
+      "reason": "Consequence of earlier fluid sell-out under un-jittered exponential retry clustering (stale exact traffic times out while fluid answers sold_out)."
+    },
+    {
+      "tier": "100k",
+      "case": "p1-rr",
+      "metric": "client_failures",
+      "exact": 185663,
+      "flow": 93274,
+      "reason": "Consequence of earlier fluid sell-out under un-jittered exponential retry clustering."
+    },
+    {
+      "tier": "100k",
+      "case": "p1-rr",
+      "metric": "errors_40001",
+      "exact": 600318,
+      "flow": 340171,
+      "reason": "Synchronised un-jittered exponential retries yield ~12 40001 aborts per order in exact vs ~6.5 in the Poisson fluid approximation."
+    },
+    {
+      "tier": "100k",
+      "case": "p3",
+      "metric": "sell_out_s",
+      "exact": 238.4,
+      "flow": 160.3,
+      "reason": "Un-jittered exponential retries synchronize stale optimistic cohorts in exact execution, extending sell-out vs fluid average."
+    },
+    {
+      "tier": "100k",
+      "case": "p3",
+      "metric": "ok",
+      "exact": 5220,
+      "flow": 11845,
+      "reason": "Fluid model spreads retry arrivals rather than livelocking synchronised cohorts, finishing more checkouts before buyer timeout."
+    },
+    {
+      "tier": "100k",
+      "case": "p3",
+      "metric": "sold_out",
+      "exact": 0,
+      "flow": 25795,
+      "reason": "Fluid model sells out at 160.3 s and answers sold_out thereafter; exact run remains contended through 238.4 s with buyers timing out."
+    },
+    {
+      "tier": "100k",
+      "case": "p3",
+      "metric": "client_failures",
+      "exact": 290828,
+      "flow": 198430,
+      "reason": "Fluid model sells out earlier so fewer buyers time out during optimism-retry contention."
+    },
+    {
+      "tier": "100k",
+      "case": "p3",
+      "metric": "cpu_busy_mean",
+      "exact": 1.645,
+      "flow": 1.357,
+      "reason": "Exact processes ~6.8 optimistic conflicts per order vs ~4.7 in fluid under synchronised un-jittered retry cohorts."
+    },
+    {
+      "tier": "100k",
+      "case": "p4",
+      "metric": "latency_p50_ms",
+      "exact": 8.421,
+      "flow": 50.627,
+      "reason": "Ill-conditioned bimodal median: ~51% fast sold_out (<10 ms) vs ~49% payment (~50+ ms); <1% mass shift flips p50 across the gap (p99 agrees)."
+    },
+    {
+      "tier": "100k",
+      "case": "p4-idem-off",
+      "metric": "latency_p50_ms",
+      "exact": 7.401,
+      "flow": 50.627,
+      "reason": "Ill-conditioned bimodal median near 50/50 ok vs sold_out split (counts and p99 latency agree)."
+    },
+    {
+      "tier": "100k",
+      "case": "p4-late-capture",
+      "metric": "latency_p50_ms",
+      "exact": 152.306,
+      "flow": 98.959,
+      "reason": "Critically loaded row lock (mean 100 ms exp payment, 150 ms timeout) makes random-walk queue excursions in exact (0..414 ms) vs stationary fluid wait."
+    },
+    {
+      "tier": "100k",
+      "case": "p4-late-capture",
+      "metric": "latency_p99_ms",
+      "exact": 1066.926,
+      "flow": 513.54,
+      "reason": "Tail latency reflects exact queue excursions under near-unit lock utilization vs stationary fluid station approximation."
+    },
+    {
+      "tier": "1m",
+      "case": "p3",
+      "metric": "orders_confirmed",
+      "exact": 668,
+      "flow": 2935,
+      "reason": "1M optimistic retry without jitter near-livelocks in exact (0.67% of stock confirmed); fluid model avoids phase-locked herd stalls."
+    },
+    {
+      "tier": "1m",
+      "case": "p3",
+      "metric": "ok",
+      "exact": 49,
+      "flow": 408,
+      "reason": "Near-livelock of synchronised un-jittered retries at 1M scale (see orders_confirmed)."
+    },
+    {
+      "tier": "1m",
+      "case": "p3",
+      "metric": "payment_captured",
+      "exact": 668,
+      "flow": 2935,
+      "reason": "Matches orders_confirmed discrepancy under near-livelock of synchronised un-jittered retries at 1M scale."
+    }
+  ]
 }

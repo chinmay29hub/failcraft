@@ -1,6 +1,7 @@
 //! FlashSale simulation schema: design (boxes + links), scenario, and output types.
 
 mod design;
+mod edge;
 mod k8s;
 mod output;
 mod real;
@@ -20,6 +21,10 @@ pub use design::{
     ReconcilerConfig, Replication, ReservationExpiryConfig, RetryPolicy, Role, StatusCheck,
     StockCheck, StockStrategy, Webhooks, WorkerConfig, no_retry,
 };
+pub use edge::{
+    BackendDown, BotFilterConfig, CdnConfig, FilterAction, LotteryConfig, RateAlgorithm,
+    RateLimiterConfig, RateScope, RoomMode, Swr, WaitingRoomConfig,
+};
 pub use k8s::{
     AutoscalerConfig, ChaosConfig, ChaosFault, ChaosTarget, ClusterConfig, CpuSource,
     DeploymentConfig, GatewayConfig, HealthProbesConfig, HopRetry, NodeAutoscaler, OutlierEjection,
@@ -34,7 +39,9 @@ pub use real::{
     BuyerPlan, BuyerSchedule, DbSnapshot, LedgerEntry, OrderRow, OrderStatus, Outcome,
     PaymentRecord, PaymentStatus, RealRunInput, RequestKind, SkuRow,
 };
-pub use scenario::{Arrival, BuyersSpec, Fault, FaultKind, Scenario, Sku};
+pub use scenario::{
+    Arrival, BotsSpec, BuyersSpec, Fault, FaultKind, Refresh, SaleSpec, Scenario, Sku,
+};
 
 const IDENT_PATTERN: &str = "^[a-z][a-z0-9-]{0,31}$";
 
@@ -629,5 +636,178 @@ mod tests {
             serde_json::to_value(AbortReason::ConnectionReset).unwrap(),
             serde_json::json!("connection_reset")
         );
+    }
+
+    const EDGE_SHAPE: &str = r#"{"design":{"boxes":[
+  {"id":"buyers","kind":"buyers"},
+  {"id":"bots","kind":"bots"},
+  {"id":"cdn","kind":"cdn","edge_time":{"kind":"constant","ns":1000000},"ttl_ms":1000,"stale_ms":500,"swr":"async","collapsing":true,"cacheable":true,"hit_for_miss":false,"origin_time":{"kind":"constant","ns":2000000},"origin_concurrency":4},
+  {"id":"filter","kind":"bot_filter","inspect_time":{"kind":"constant","ns":500000},"detect_prob":0.9,"false_positive_prob":0.01,"action":{"kind":"challenge","abandon_prob":0.2,"solve_time":{"kind":"constant","ns":1000000000}}},
+  {"id":"limiter","kind":"rate_limiter","algorithm":"token_bucket","rate_per_s":1000,"burst":50,"window_ms":1000,"scope":{"kind":"per_instance","instances":2},"on_backend_down":"fail_open","backend_rtt":{"kind":"constant","ns":500000},"retry_after_ms":1000},
+  {"id":"room","kind":"waiting_room","mode":"fair_timestamp","outflow_per_s":500,"max_active":400,"session_ms":60000,"poll_ms":1000,"datacenters":2,"sync_ms":500,"verify_at_checkout":true},
+  {"id":"draw","kind":"lottery","entry_window_ms":5000,"tokens":500,"dedupe":true,"token_ttl_ms":60000,"notify":{"kind":"constant","ns":100000000},"verify_at_checkout":true},
+  {"id":"lb","kind":"load_balancer","algorithm":"round_robin"},
+  {"id":"checkout","kind":"checkout","replicas":2,"threads_per_replica":8,"pool_size":10,"app_time":{"kind":"constant","ns":1000000},"idempotency":true,"per_user_limit_check":"unique_constraint","db_timeout_ms":5000,"retry":{"max_attempts":2,"backoff":{"kind":"decorrelated_jitter","base_ms":100,"cap_ms":1000}},"reject_before_start":true},
+  {"id":"pg","kind":"postgres","isolation":"read_committed","max_connections":100,"cpu_cores":4,"stmt_time":{"kind":"constant","ns":1000000},"commit_time":{"kind":"constant","ns":500000},"strategy":{"kind":"conditional_update"}},
+  {"id":"pay","kind":"payment","latency":{"kind":"constant","ns":1000000},"fail_prob":0.0,"timeout_ms":2000},
+  {"id":"kv","kind":"cache_kv","flavor":"valkey","cmd_time":{"kind":"constant","ns":50000},"script_time":{"kind":"constant","ns":100000},"strategy":{"kind":"lua_reservation"}}],
+ "links":[
+  {"from":"buyers","to":"cdn","role":"http"},
+  {"from":"bots","to":"filter","role":"http"},
+  {"from":"cdn","to":"filter","role":"http"},
+  {"from":"filter","to":"limiter","role":"http"},
+  {"from":"limiter","to":"room","role":"http"},
+  {"from":"limiter","to":"kv","role":"ratelimit_backend"},
+  {"from":"room","to":"draw","role":"http"},
+  {"from":"draw","to":"lb","role":"http"},
+  {"from":"lb","to":"checkout","role":"http"},
+  {"from":"checkout","to":"pg","role":"stock_store"},
+  {"from":"checkout","to":"pay","role":"payment_provider"}]},
+ "scenario":{"skus":[{"id":"sku-0","stock":500}],
+  "buyers":{"count":100,"arrival":{"kind":"spike","window_ms":1000},"double_click_prob":0.0,
+   "double_click_delay":{"kind":"constant","ns":0},"think_time":{"kind":"constant","ns":0},
+   "retry":{"max_attempts":3,"backoff":{"kind":"decorrelated_jitter","base_ms":100,"cap_ms":1000}},"timeout_ms":10000,
+   "refresh":{"after_ms":500,"max":1},"patience_ms":30000},
+  "sale":{"start_ms":1000,"clock_skew_max_ms":50},
+  "bots":{"count":5,"accounts_per_bot":4,"arrival":{"kind":"uniform","window_ms":2000},"attempts_per_account":2,"gap":{"kind":"constant","ns":10000000},"solve_prob":0.1,"adapt":true},
+  "payment_window_ms":900000,
+  "faults":[
+   {"at_ms":500,"target":"stock_store","kind":{"kind":"pause","duration_ms":1000}},
+   {"at_ms":0,"target":"payment_provider","kind":{"kind":"latency","duration_ms":100,"latency_ms":50,"jitter_ms":10}}]}}"#;
+
+    #[test]
+    fn edge_params_round_trip_exactly() {
+        let p: FlashSaleParams = serde_json::from_str(EDGE_SHAPE).unwrap();
+        let v: serde_json::Value = serde_json::from_str(EDGE_SHAPE).unwrap();
+        assert_eq!(serde_json::to_value(&p).unwrap(), v);
+    }
+
+    #[test]
+    fn p2c_defaults_are_omitted_on_p2a() {
+        let p: FlashSaleParams = serde_json::from_str(PRESET_SHAPE).unwrap();
+        let v = serde_json::to_value(&p).unwrap();
+        for (ptr, key) in [
+            ("/scenario", "sale"),
+            ("/scenario", "bots"),
+            ("/scenario", "faults"),
+            ("/scenario/buyers", "refresh"),
+            ("/scenario/buyers", "patience_ms"),
+            ("/design/boxes/2", "reject_before_start"),
+        ] {
+            assert!(
+                v.pointer(ptr).unwrap().get(key).is_none(),
+                "{ptr} has {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn fault_shape_matches_p2b_nested() {
+        let j =
+            r#"{"at_ms":500,"target":"stock_store","kind":{"kind":"pause","duration_ms":1000}}"#;
+        let f: Fault = serde_json::from_str(j).unwrap();
+        assert_eq!(serde_json::to_string(&f).unwrap(), j);
+        for k in [
+            serde_json::json!({"at_ms":1,"target":"stock_store","kind":{"kind":"latency","duration_ms":10,"latency_ms":5}}),
+            serde_json::json!({"at_ms":1,"target":"stock_store","kind":{"kind":"down","duration_ms":10}}),
+            serde_json::json!({"at_ms":1,"target":"stock_store","kind":{"kind":"pause","duration_ms":10}}),
+            serde_json::json!({"at_ms":1,"target":"stock_store","kind":{"kind":"kill"}}),
+            serde_json::json!({"at_ms":1,"target":"stock_store","kind":{"kind":"restart","duration_ms":10}}),
+            serde_json::json!({"at_ms":1,"target":"stock_store","kind":{"kind":"failover"}}),
+        ] {
+            serde_json::from_value::<Fault>(k).unwrap();
+        }
+        assert!(
+            serde_json::from_str::<Fault>(r#"{"at_ms":1,"target":"http","kind":{"kind":"nope"}}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn new_p2c_variant_wire_names() {
+        assert_eq!(
+            serde_json::to_value(RejectReason::NotStarted).unwrap(),
+            serde_json::json!("not_started")
+        );
+        assert_eq!(
+            serde_json::to_value(AbortReason::ConnectionLost).unwrap(),
+            serde_json::json!("connection_lost")
+        );
+        assert_eq!(
+            serde_json::to_value(Backoff::DecorrelatedJitter {
+                base_ms: 1,
+                cap_ms: 2
+            })
+            .unwrap(),
+            serde_json::json!({"kind":"decorrelated_jitter","base_ms":1,"cap_ms":2})
+        );
+        assert_eq!(
+            serde_json::to_value(FilterAction::Deny {}).unwrap(),
+            serde_json::json!({"kind":"deny"})
+        );
+        assert_eq!(
+            serde_json::to_value(RateScope::PerClient {}).unwrap(),
+            serde_json::json!({"kind":"per_client"})
+        );
+    }
+
+    #[test]
+    fn unknown_fields_rejected_in_p2c_types() {
+        let base: serde_json::Value = serde_json::from_str(EDGE_SHAPE).unwrap();
+        for ptr in [
+            "/design/boxes/1",
+            "/design/boxes/2",
+            "/design/boxes/3",
+            "/design/boxes/3/action",
+            "/design/boxes/4",
+            "/design/boxes/4/scope",
+            "/design/boxes/5",
+            "/design/boxes/6",
+            "/scenario/sale",
+            "/scenario/bots",
+            "/scenario/bots/arrival",
+            "/scenario/faults/0",
+            "/scenario/faults/0/kind",
+            "/scenario/faults/1/kind",
+            "/scenario/buyers/refresh",
+            "/scenario/buyers/retry/backoff",
+        ] {
+            let mut v = base.clone();
+            v.pointer_mut(ptr)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert("bogus".into(), 1.into());
+            let e = serde_json::from_value::<FlashSaleParams>(v)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("bogus"), "{ptr}: {e}");
+        }
+        for action in [
+            serde_json::json!({"kind":"deny","bogus":1}),
+            serde_json::json!({"kind":"tarpit","delay_ms":10,"bogus":1}),
+        ] {
+            let mut v = base.clone();
+            *v.pointer_mut("/design/boxes/3/action").unwrap() = action;
+            assert!(
+                serde_json::from_value::<FlashSaleParams>(v)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("bogus")
+            );
+        }
+        for scope in [
+            serde_json::json!({"kind":"global","bogus":1}),
+            serde_json::json!({"kind":"per_client","bogus":1}),
+        ] {
+            let mut v = base.clone();
+            *v.pointer_mut("/design/boxes/4/scope").unwrap() = scope;
+            assert!(
+                serde_json::from_value::<FlashSaleParams>(v)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("bogus")
+            );
+        }
     }
 }

@@ -54,9 +54,9 @@ pub(super) fn backoff_bound_s(b: &Backoff, r: usize) -> f64 {
     let ms = match *b {
         Backoff::None {} => 0,
         Backoff::Fixed { ms } => u64::from(ms),
-        Backoff::Exponential { base_ms, cap_ms } | Backoff::FullJitter { base_ms, cap_ms } => {
-            bound_ms(base_ms, cap_ms)
-        }
+        Backoff::Exponential { base_ms, cap_ms }
+        | Backoff::FullJitter { base_ms, cap_ms }
+        | Backoff::DecorrelatedJitter { base_ms, cap_ms } => bound_ms(base_ms, cap_ms),
     };
     ms as f64 / 1e3
 }
@@ -65,7 +65,9 @@ pub(super) fn backoff_bound_s(b: &Backoff, r: usize) -> f64 {
 pub(super) fn backoff_s(b: &Backoff, r: usize) -> [f64; PROBES] {
     let bound = backoff_bound_s(b, r);
     match b {
-        Backoff::FullJitter { .. } => std::array::from_fn(|j| bound * probe_u(BACKOFF, j)),
+        Backoff::FullJitter { .. } | Backoff::DecorrelatedJitter { .. } => {
+            std::array::from_fn(|j| bound * probe_u(BACKOFF, j))
+        }
         Backoff::None {} | Backoff::Fixed { .. } | Backoff::Exponential { .. } => [bound; PROBES],
     }
 }
@@ -324,7 +326,12 @@ impl Client {
             Outcome::SoldOut
             | Outcome::PaymentFailed
             | Outcome::LimitExceeded
-            | Outcome::Pending => {}
+            | Outcome::Pending
+            | Outcome::Throttled { .. }
+            | Outcome::Blocked
+            | Outcome::NotSelected
+            | Outcome::NotStarted
+            | Outcome::Entered => {}
         }
         if try_ix == 0 && o != Outcome::Error {
             self.mix_acc[ix] += mass;
@@ -463,8 +470,12 @@ mod tests {
     fn handles(m: &mut Metrics) -> Handles {
         Handles {
             buyers: std::array::from_fn(|i| m.counter(&format!("o{i}"))),
+            bots: None,
             buyer_retries: m.counter("retries"),
+            buyer_abandoned: m.counter("abandoned"),
+            buyer_refreshes: m.counter("refreshes"),
             buyer_latency: m.histogram("latency"),
+            edges: Vec::new(),
             lb_forwarded: Vec::new(),
             checkouts: Vec::new(),
             stores: Vec::new(),
@@ -477,6 +488,7 @@ mod tests {
             expiry: None,
             reconcilers: Vec::new(),
             k8s: None,
+            faults: Vec::new(),
             skus: Vec::new(),
         }
     }

@@ -30,7 +30,14 @@ sources:
 
 ## Settings
 
-Planned: algorithm, rate and burst, scope (per client, per instance, global), window type, backend failure policy (open or closed), and whether `Retry-After` is sent.
+- `algorithm` (`token_bucket`, `leaky_bucket`, `fixed_window`, `sliding_window`): rate-limiting rule.
+- `rate_per_s` (u32, req/s, `1..=1_000_000`): sustained admission rate.
+- `burst` (u32): bucket capacity / max leaky delay multiple (`burst × ⌈1s / rate_per_s⌉`).
+- `window_ms` (u32, ms): window duration for `fixed_window` and `sliding_window`.
+- `scope` (tagged union on `kind`): `global`, `per_instance` (`instances` u32, `1..=1024`), or `per_client`.
+- `on_backend_down` (`fail_open`, `fail_closed`): fallback when a linked `ratelimit_backend` is down.
+- `backend_rtt` (Dist, ns): network round-trip per decision when linked to a `ratelimit_backend`.
+- `retry_after_ms` (optional u32, ms, `> 0`): `Retry-After` delay returned on `429`.
 
 ## Failure modes
 

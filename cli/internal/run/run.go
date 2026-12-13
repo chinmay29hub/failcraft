@@ -64,9 +64,9 @@ type Deps struct {
 }
 
 type Options struct {
-	Request []byte
-	Gen     loadgen.Config
-	Faults  []faults.Fault // applied from the start of the run (A11)
+	Request   []byte
+	Gen       loadgen.Config
+	OnPlanned func(int) // optional notification of the number of scheduled requests
 }
 
 // Publisher receives RunUpdate JSON values as the run goes.
@@ -90,6 +90,30 @@ func Execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 }
 
 func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunFile, []engine.LedgerEntry, error) {
+	// Reject invalid fault timelines before connecting or resetting the stack.
+	var req engine.RunRequest
+	if err := json.Unmarshal(o.Request, &req); err != nil {
+		return engine.RunFile{}, nil, fmt.Errorf("run request: %w", err)
+	}
+	var params struct {
+		Scenario json.RawMessage `json:"scenario"`
+	}
+	if err := json.Unmarshal(req.Params, &params); err != nil || len(params.Scenario) == 0 {
+		return engine.RunFile{}, nil, errors.New("run request: params.scenario is missing")
+	}
+	fs, err := faults.FromScenario(params.Scenario)
+	if err != nil {
+		return engine.RunFile{}, nil, err
+	}
+	if len(fs) > 0 {
+		if d.Faults == nil {
+			return engine.RunFile{}, nil, errors.New("faults: this stack has no fault proxy to inject through")
+		}
+		if err := faults.Validate(fs, d.Faults.Targets); err != nil {
+			return engine.RunFile{}, nil, err
+		}
+	}
+
 	// 1. Lock. The lock belongs to the connection, so it dies with the CLI.
 	// A connection this run reopened (the one in Deps was dropped by an earlier run's kill) is closed at the end.
 	var reopened *pgx.Conn
@@ -132,30 +156,21 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 	defer func() { _, _ = d.DB.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", AdvisoryLockID) }()
 
 	// 2. Schedule.
-	var req engine.RunRequest
-	if err := json.Unmarshal(o.Request, &req); err != nil {
-		return engine.RunFile{}, nil, fmt.Errorf("run request: %w", err)
-	}
-	var params struct {
-		Scenario json.RawMessage `json:"scenario"`
-	}
-	if err := json.Unmarshal(req.Params, &params); err != nil || len(params.Scenario) == 0 {
-		return engine.RunFile{}, nil, errors.New("run request: params.scenario is missing")
-	}
-	if len(o.Faults) > 0 {
-		if d.Faults == nil {
-			return engine.RunFile{}, nil, errors.New("faults: this stack has no fault proxy to inject through")
-		}
-		if err := faults.Validate(o.Faults, d.Faults.Targets); err != nil {
-			return engine.RunFile{}, nil, err
-		}
-	}
 	sched, err := d.Engine.Schedule(ctx, o.Request)
 	if err != nil {
 		return engine.RunFile{}, nil, err
 	}
 	if len(sched.Plans) > maxPlans {
 		return engine.RunFile{}, nil, fmt.Errorf("the scenario plans %d buyers; the limit is %d", len(sched.Plans), maxPlans)
+	}
+	if o.OnPlanned != nil {
+		planned := len(sched.Plans)
+		for _, plan := range sched.Plans {
+			if plan.DoubleClickNs != nil {
+				planned++
+			}
+		}
+		o.OnPlanned(planned)
 	}
 	gen := o.Gen
 	if gen.Target == "" {
@@ -256,10 +271,10 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 	// stack back, before the settle and the database snapshot, which need Postgres and Toxiproxy healthy.
 	var applied []engine.AppliedFault
 	finishFaults := func() error { return nil }
-	if len(o.Faults) > 0 {
+	if len(fs) > 0 {
 		faultCtx, stopFaults := context.WithCancel(ctx)
 		var fw sync.WaitGroup
-		fw.Go(func() { applied = d.Faults.Run(faultCtx, t0, o.Faults) })
+		fw.Go(func() { applied = d.Faults.Run(faultCtx, t0, fs) })
 		var once sync.Once
 		var cleanErr error
 		finishFaults = func() error {

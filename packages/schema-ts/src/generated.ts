@@ -13,7 +13,9 @@ export type AbortReason =
   | "throttled"
   | "cas_timeout"
   | "fencing"
-  | "connection_reset";
+  | "connection_reset"
+  | "unavailable"
+  | "connection_lost";
 export type Arrival =
   | {
       kind: "spike";
@@ -29,6 +31,7 @@ export type Arrival =
       kind: "waves";
       window_ms: number;
     };
+export type BackendDown = "fail_open" | "fail_closed";
 export type Backoff =
   | {
       kind: "none";
@@ -46,6 +49,33 @@ export type Backoff =
       base_ms: number;
       cap_ms: number;
       kind: "full_jitter";
+    }
+  | {
+      base_ms: number;
+      cap_ms: number;
+      kind: "decorrelated_jitter";
+    };
+/**
+ * Duration distribution; all values are integer nanoseconds.
+ */
+export type Dist =
+  | {
+      kind: "constant";
+      ns: number;
+    }
+  | {
+      kind: "uniform";
+      max_ns: number;
+      min_ns: number;
+    }
+  | {
+      kind: "exponential";
+      mean_ns: number;
+    }
+  | {
+      kind: "log_normal";
+      median_ns: number;
+      sigma: number;
     };
 export type BoxSpec = {
   id: Ident;
@@ -68,6 +98,7 @@ export type BoxSpec1 =
       payment_retry?: RetryPolicy;
       per_user_limit_check: PerUserLimitCheck;
       pool_size: number;
+      reject_before_start?: boolean;
       replicas: number;
       retry: RetryPolicy;
       stock_check?: StockCheck;
@@ -158,6 +189,7 @@ export type BoxSpec1 =
       poison_prob: number;
       pool_size: number;
       process_time: Dist;
+      reject_before_start?: boolean;
       replicas: number;
       restart_ms: number;
       retry: RetryPolicy;
@@ -226,30 +258,61 @@ export type BoxSpec1 =
       fault: ChaosFault;
       kind: "chaos";
       target: ChaosTarget;
+    }
+  | {
+      kind: "bots";
+    }
+  | {
+      cacheable: boolean;
+      collapsing: boolean;
+      edge_time: Dist;
+      hit_for_miss: boolean;
+      kind: "cdn";
+      origin_concurrency: number;
+      origin_time: Dist;
+      stale_ms: number;
+      swr: Swr;
+      ttl_ms: number;
+    }
+  | {
+      action: FilterAction;
+      detect_prob: number;
+      false_positive_prob: number;
+      inspect_time: Dist;
+      kind: "bot_filter";
+    }
+  | {
+      algorithm: RateAlgorithm;
+      backend_rtt: Dist;
+      burst: number;
+      kind: "rate_limiter";
+      on_backend_down: BackendDown;
+      rate_per_s: number;
+      retry_after_ms?: number | null;
+      scope: RateScope;
+      window_ms: number;
+    }
+  | {
+      datacenters: number;
+      kind: "waiting_room";
+      max_active?: number | null;
+      mode: RoomMode;
+      outflow_per_s: number;
+      poll_ms: number;
+      session_ms: number;
+      sync_ms: number;
+      verify_at_checkout: boolean;
+    }
+  | {
+      dedupe: boolean;
+      entry_window_ms: number;
+      kind: "lottery";
+      notify: Dist;
+      token_ttl_ms: number;
+      tokens: number;
+      verify_at_checkout: boolean;
     };
 export type LbAlgorithm = "round_robin" | "least_conn" | "p2c";
-/**
- * Duration distribution; all values are integer nanoseconds.
- */
-export type Dist =
-  | {
-      kind: "constant";
-      ns: number;
-    }
-  | {
-      kind: "uniform";
-      max_ns: number;
-      min_ns: number;
-    }
-  | {
-      kind: "exponential";
-      mean_ns: number;
-    }
-  | {
-      kind: "log_normal";
-      median_ns: number;
-      sigma: number;
-    };
 export type GcPause =
   | {
       kind: "none";
@@ -484,6 +547,33 @@ export type ChaosFault =
       kind: "partition";
     };
 export type ChaosTarget = "checkout" | "stock_store" | "payment_provider";
+export type Swr = "none" | "naive" | "async";
+export type FilterAction =
+  | {
+      kind: "deny";
+    }
+  | {
+      abandon_prob: number;
+      kind: "challenge";
+      solve_time: Dist;
+    }
+  | {
+      delay_ms: number;
+      kind: "tarpit";
+    };
+export type RateAlgorithm = "token_bucket" | "leaky_bucket" | "fixed_window" | "sliding_window";
+export type RateScope =
+  | {
+      kind: "global";
+    }
+  | {
+      instances: number;
+      kind: "per_instance";
+    }
+  | {
+      kind: "per_client";
+    };
+export type RoomMode = "fifo" | "random" | "fair_timestamp" | "shuffled_prequeue";
 export type CheckId =
   | "oversold"
   | "undersold"
@@ -505,7 +595,8 @@ export type Role =
   | "manages"
   | "scales"
   | "probes"
-  | "sidecar";
+  | "sidecar"
+  | "ratelimit_backend";
 export type EngineKind = "exact" | "flow";
 export type Seed = string;
 export type DomainEventKind =
@@ -607,11 +698,43 @@ export type DomainEventKind =
       sku: Ident;
       type: "lock_expired";
     };
-export type RejectReason = "sold_out" | "limit_exceeded" | "error" | "client_timeout";
+export type RejectReason =
+  | "sold_out"
+  | "limit_exceeded"
+  | "error"
+  | "client_timeout"
+  | "throttled"
+  | "blocked"
+  | "not_selected"
+  | "not_started"
+  | "abandoned";
 export type PaymentEvent = "captured" | "declined" | "refunded";
-export type FaultKind = {
-  kind: "failover";
-};
+export type FaultKind =
+  | {
+      kind: "failover";
+    }
+  | {
+      duration_ms: number;
+      jitter_ms?: number | null;
+      kind: "latency";
+      latency_ms: number;
+    }
+  | {
+      duration_ms: number;
+      kind: "down";
+    }
+  | {
+      duration_ms: number;
+      kind: "pause";
+    }
+  | {
+      duration_ms?: number | null;
+      kind: "kill";
+    }
+  | {
+      duration_ms?: number | null;
+      kind: "restart";
+    };
 export type PodEventKind =
   | "created"
   | "ready"
@@ -648,6 +771,15 @@ export interface AppliedFault {
   error?: string | null;
   kind: string;
   role: string;
+}
+export interface BotsSpec {
+  accounts_per_bot: number;
+  adapt: boolean;
+  arrival: Arrival;
+  attempts_per_account: number;
+  count: number;
+  gap: Dist;
+  solve_prob: number;
 }
 export interface RetryPolicy {
   backoff: Backoff;
@@ -725,9 +857,15 @@ export interface BuyersSpec {
   count: number;
   double_click_delay: Dist;
   double_click_prob: number;
+  patience_ms?: number | null;
+  refresh?: Refresh | null;
   retry: RetryPolicy;
   think_time: Dist;
   timeout_ms: number;
+}
+export interface Refresh {
+  after_ms: number;
+  max: number;
 }
 export interface Check {
   /**
@@ -871,10 +1009,16 @@ export interface FlashSaleParams {
  * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
  */
 export interface Scenario {
+  bots?: BotsSpec | null;
   buyers: BuyersSpec;
   faults?: Fault[];
   payment_window_ms: number;
+  sale?: SaleSpec | null;
   skus: Sku[];
+}
+export interface SaleSpec {
+  clock_skew_max_ms: number;
+  start_ms: number;
 }
 export interface Sku {
   id: Ident;

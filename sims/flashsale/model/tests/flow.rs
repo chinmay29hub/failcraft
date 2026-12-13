@@ -4,8 +4,8 @@
 mod common;
 
 use common::{
-    FlowRun, checkout_box, design, flow_request, pg_box, preset, run_flow, scenario, scenario_file,
-    set, testdata, tiny, try_build_flow,
+    FlowRun, checkout_box, design, flow_request, my_box, pg_box, preset, run, run_flow, scenario,
+    scenario_file, set, testdata, tiny, try_build_flow,
 };
 use failcraft_sim_flashsale::flow::dt_ms;
 use serde_json::json;
@@ -126,15 +126,15 @@ fn every_p2a_box_kind_builds_on_flow() {
 /// Pins the error arm until the flow model of each P2b kind lands (Task 8b).
 #[test]
 fn p2b_kinds_fail_on_flow_with_a_clear_error() {
-    let mut b = testdata("flashsale/box-defaults.json")["mysql"].clone();
+    let mut b = testdata("flashsale/box-defaults.json")["nosql"].clone();
     b["id"] = json!("pg");
-    b["kind"] = json!("mysql");
+    b["kind"] = json!("nosql");
     let mut d = preset("04-conditional-update");
     set(&mut d, "/boxes/3", b);
     let req = flow_request(d, scenario_file("alibaba-2012-mini"), 1_000);
     assert_eq!(
         try_build_flow(&req).err().unwrap(),
-        "pg: no flow model for kind mysql yet"
+        "pg: no flow model for kind nosql yet"
     );
 }
 
@@ -349,13 +349,13 @@ fn flow_lb_shares_round_robin() {
 #[test]
 fn flow_rejects_unmodelled_strategy() {
     let d = tiny(
-        json!({"kind": "group_commit", "max_batch": 8, "max_wait_us": 100}),
+        json!({"kind": "bucketed", "buckets": 8, "probes": 2}),
         "read_committed",
     );
     let req = flow_request(d, scenario(10, 10, 1_000), 1_000);
     assert_eq!(
         try_build_flow(&req).err().unwrap(),
-        "pg: no flow model for strategy group_commit yet"
+        "pg: no flow model for strategy bucketed yet"
     );
 }
 
@@ -368,6 +368,36 @@ fn preset_run(name: &str, iso: Option<&str>) -> FlowRun {
     run_flow(&flow_request(d, scenario_file("alibaba-2012-mini"), 60_000))
 }
 
+#[test]
+fn flow_p5_group_commit_beats_p4_throughput() {
+    let run = |name| {
+        let mut d = preset(name);
+        // Leave enough checkout and connection capacity for the hot row to limit throughput.
+        set(&mut d, "/boxes/2/replicas", json!(128));
+        set(&mut d, "/boxes/3/max_connections", json!(1280));
+        run_flow(&flow_request(d, scenario_file("alibaba-2012-mini"), 60_000))
+    };
+    let p5 = run("05-group-commit");
+    let p4 = run("04-conditional-update");
+    let early = |r: &FlowRun| per_bucket(r, CONFIRMED)[..5].iter().sum::<u64>();
+    assert!(
+        early(&p5) > early(&p4),
+        "p5 {} vs p4 {}",
+        early(&p5),
+        early(&p4)
+    );
+    assert!(
+        p5.buckets
+            .iter()
+            .filter_map(|b| b.histograms.get(r#"batch_size{box="pg"}"#))
+            .any(|h| h.max_ns > 1 && h.max_ns <= 32)
+    );
+    assert_eq!(
+        check(&summary_of(p5), failcraft_schema::CheckId::Oversold).status,
+        failcraft_schema::CheckStatus::Pass
+    );
+}
+
 const STOCK_TRUE: &str = r#"stock_true{sku="sku-0"}"#;
 
 #[test]
@@ -376,6 +406,96 @@ fn flow_naive_rc_oversells() {
     assert!(total(&r, CONFIRMED) > 500, "{}", total(&r, CONFIRMED));
     let last = r.buckets.last().unwrap().gauges[STOCK_TRUE];
     assert!(last < 0.0, "{last}");
+}
+
+#[test]
+fn flow_mysql_rr_naive_loses_updates() {
+    let mut d = preset("01-naive-rmw");
+    set(
+        &mut d,
+        "/boxes/3",
+        my_box("pg", json!({"kind": "naive_rmw"}), "repeatable_read"),
+    );
+    let req = flow_request(d, scenario_file("alibaba-2012-mini"), 60_000);
+    let estimated = run_flow(&req);
+    let exact = run(&failcraft_schema::RunRequest {
+        engine: failcraft_schema::EngineKind::Exact,
+        ..req
+    });
+    let aborts = r#"errors_total{box="checkout",code="40001"}"#;
+    assert_eq!(total(&estimated, aborts), 0);
+    assert_eq!(exact.counters.get(aborts).copied().unwrap_or_default(), 0);
+    let actual: failcraft_schema::FlashSaleSummary =
+        serde_json::from_value(exact.summary.sim_summary).unwrap();
+    for s in [summary_of(estimated), actual] {
+        assert_eq!(
+            check(&s, failcraft_schema::CheckId::Oversold).status,
+            failcraft_schema::CheckStatus::Fail
+        );
+    }
+}
+
+#[test]
+fn flow_mysql_deadlock_detection_caps_the_wait_queue() {
+    let strategy = json!({"kind": "select_for_update"});
+    let mut d = wide(strategy.clone());
+    for field in ["pool_size", "threads_per_replica"] {
+        set(&mut d, &format!("/boxes/1/{field}"), json!(512));
+    }
+    let mut store = my_box("pg", strategy, "repeatable_read");
+    store["max_connections"] = json!(512);
+    store["commit_time"] = json!({"kind": "constant", "ns": 20_000_000});
+    set(&mut d, "/boxes/2", store);
+    let mut s = scenario(5_000, 100_000, 500);
+    set(&mut s, "/buyers/timeout_ms", json!(60_000));
+    let detected = run_flow(&flow_request(d.clone(), s.clone(), 4_000));
+    set(&mut d, "/boxes/2/deadlock_detect", json!(false));
+    let off = run_flow(&flow_request(d, s, 4_000));
+    let deadlock = r#"errors_total{box="checkout",code="deadlock"}"#;
+    assert!(total(&detected, deadlock) > 0);
+    assert_eq!(total(&off, deadlock), 0);
+}
+
+#[test]
+fn flow_yugabyte_raft_delay_reduces_hot_row_throughput() {
+    let mut d = wide(json!({"kind": "select_for_update"}));
+    let mut store = testdata("flashsale/box-defaults.json")["distributed_sql"].clone();
+    store["id"] = json!("pg");
+    store["kind"] = json!("distributed_sql");
+    store["isolation"] = json!("read_committed");
+    store["flavor"]["read_committed_enabled"] = json!(true);
+    store["strategy"] = json!({"kind": "select_for_update"});
+    store["raft_rtt"] = json!({"kind": "constant", "ns": 0});
+    set(&mut d, "/boxes/2", store);
+    let s = scenario(5_000, 100_000, 4_000);
+    let fast = run_flow(&flow_request(d.clone(), s.clone(), 4_000));
+    set(&mut d, "/boxes/2/raft_rtt/ns", json!(20_000_000));
+    let slow = run_flow(&flow_request(d, s, 4_000));
+    assert!(total(&slow, CONFIRMED) > 0);
+    assert!(total(&fast, CONFIRMED) > 2 * total(&slow, CONFIRMED));
+}
+
+#[test]
+fn flow_yugabyte_uses_effective_isolation() {
+    let mut d = preset("01-naive-rmw");
+    let mut store = testdata("flashsale/box-defaults.json")["distributed_sql"].clone();
+    store["id"] = json!("pg");
+    store["kind"] = json!("distributed_sql");
+    store["isolation"] = json!("read_committed");
+    store["strategy"] = json!({"kind": "naive_rmw"});
+    set(&mut d, "/boxes/3", store);
+    let s = scenario_file("alibaba-2012-mini");
+    let rr = run_flow(&flow_request(d.clone(), s.clone(), 60_000));
+    set(
+        &mut d,
+        "/boxes/3/flavor/read_committed_enabled",
+        json!(true),
+    );
+    let rc = run_flow(&flow_request(d, s, 60_000));
+    let aborts = r#"errors_total{box="checkout",code="40001"}"#;
+    assert!(total(&rr, aborts) > 0);
+    assert_eq!(total(&rc, aborts), 0);
+    assert!(rc.engine.model().facts().truth < 0.0);
 }
 
 #[test]

@@ -18,7 +18,6 @@ import (
 
 	"github.com/chinmay29hub/failcraft/cli/internal/assets"
 	"github.com/chinmay29hub/failcraft/cli/internal/docker"
-	"github.com/chinmay29hub/failcraft/cli/internal/faults"
 	"github.com/chinmay29hub/failcraft/cli/internal/flashsale"
 	"github.com/chinmay29hub/failcraft/cli/internal/images"
 	realrun "github.com/chinmay29hub/failcraft/cli/internal/run"
@@ -118,7 +117,7 @@ func (a *app) serveUI(ctx context.Context, sim string, f uiFlags) error {
 	h, err := server.New(server.Options{
 		Port: port, Token: token, CSRF: csrf, Static: static, DevUI: dev, CLIVersion: version, Engine: info,
 		Stack: func(ctx context.Context) (*server.StackView, error) { return a.stackView(ctx, sim) },
-		Run: func(rctx context.Context, request []byte, fs []faults.Fault, pub realrun.Publisher) error {
+		Run: func(rctx context.Context, request []byte, pub realrun.Publisher) error {
 			runMu.Lock()
 			defer runMu.Unlock()
 			if closed {
@@ -127,7 +126,7 @@ func (a *app) serveUI(ctx context.Context, sim string, f uiFlags) error {
 			rctx, cancel := context.WithCancel(rctx)
 			defer cancel()
 			defer context.AfterFunc(ctx, cancel)()
-			err := a.runFromUI(rctx, sim, request, fs, pub)
+			err := a.runFromUI(rctx, sim, request, pub)
 			if err != nil {
 				_, _ = fmt.Fprintln(a.errOut, "run:", err)
 			}
@@ -169,13 +168,13 @@ func (a *app) serveUI(ctx context.Context, sim string, f uiFlags) error {
 }
 
 // runFromUI is one run started from the web UI: fresh connections to the stack, the run, and its saved file.
-func (a *app) runFromUI(ctx context.Context, sim string, request []byte, fs []faults.Fault, pub realrun.Publisher) error {
+func (a *app) runFromUI(ctx context.Context, sim string, request []byte, pub realrun.Publisher) error {
 	deps, st, closeDB, err := a.deps(ctx, sim)
 	if err != nil {
 		return err
 	}
 	defer closeDB()
-	rf, ledger, err := realrun.Execute(ctx, deps, realrun.Options{Request: request, Faults: fs}, pub)
+	rf, ledger, err := realrun.Execute(ctx, deps, realrun.Options{Request: request}, pub)
 	if err != nil {
 		return err
 	}

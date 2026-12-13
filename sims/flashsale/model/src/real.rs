@@ -266,6 +266,7 @@ pub fn real_summary(input: &RealRunInput, engine_version: &str) -> Result<RunSum
             .collect(),
         orders: facts_orders,
         ranks,
+        owners: Vec::new(),
         lost_updates: lost_updates.into_iter().map(|(_, w)| w).collect(),
         undersold: Undersold::Estimate(unsold.min(sold_outs)),
         orphan_captures: orphans,

@@ -32,3 +32,12 @@ test("p2b and p2d catalogue entries", () => {
   });
   expect(CATALOGUE.cluster.single).toBe(true);
 });
+
+test("p2c edge and bots catalogue entries", () => {
+  expect(CATALOGUE.waiting_room).toEqual({
+    label: "Waiting room",
+    icon: "W",
+    category: "Edge",
+    single: true,
+  });
+});

@@ -20,6 +20,9 @@ pub struct CheckFacts {
     pub orders: Vec<OrderFacts>,
     /// Rank per buyer id.
     pub ranks: Vec<u32>,
+    /// D14: owning identity per buyer id (`empty` means every buyer owns itself).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owners: Vec<u32>,
     /// Oversold witnesses, `[read_A, read_B, write_A, write_B]` each, where A's lost write was a
     /// decrement.
     pub lost_updates: Vec<Vec<u64>>,
@@ -124,10 +127,11 @@ pub fn evaluate(f: &CheckFacts) -> Vec<Check> {
     let dupes: Vec<Vec<u64>> = by_key.into_iter().filter(|g| g.len() > 1).collect();
     let duplicates: usize = dupes.iter().map(|g| g.len() - 1).sum();
 
+    let owner_of = |buyer: u32| f.owners.get(buyer as usize).copied().unwrap_or(buyer);
     let mut per_buyer: BTreeMap<(u32, u16), Vec<u64>> = BTreeMap::new();
     for o in confirmed() {
         per_buyer
-            .entry((o.buyer, o.sku))
+            .entry((owner_of(o.buyer), o.sku))
             .or_default()
             .push(o.created);
     }

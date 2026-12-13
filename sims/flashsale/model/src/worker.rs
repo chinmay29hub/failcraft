@@ -470,6 +470,7 @@ impl FlashSale {
             AbortReason::CasTimeout => Some(metrics::CAS_TIMEOUT),
             AbortReason::Fencing => Some(metrics::FENCING),
             AbortReason::ConnectionReset => Some(metrics::RESET),
+            AbortReason::Unavailable | AbortReason::ConnectionLost => Some(metrics::UNAVAILABLE),
             _ => None,
         } {
             ctx.metrics.inc(self.hd().workers[w].errors[code], 1);
@@ -479,8 +480,13 @@ impl FlashSale {
         let job = self.jobs.get_mut(j);
         job.db_tries += 1;
         if system || phase != TxnKind::Purchase || job.db_tries < max {
-            let mut d = backoff_ns(&backoff, job.db_tries, &mut self.workers[w].retry);
-            if reason == AbortReason::TooManyClients {
+            let mut d = backoff_ns(&backoff, job.db_tries, 0, &mut self.workers[w].retry);
+            if matches!(
+                reason,
+                AbortReason::TooManyClients
+                    | AbortReason::Unavailable
+                    | AbortReason::ConnectionLost
+            ) {
                 d = d.max(MS);
             }
             job.wait = JobWait::Backoff;

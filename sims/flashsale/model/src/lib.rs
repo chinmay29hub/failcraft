@@ -2,6 +2,7 @@
 
 mod capabilities;
 pub mod checks;
+mod edge;
 mod entities;
 mod expiry;
 pub mod fakepay;
@@ -23,6 +24,7 @@ mod replica;
 mod resources;
 mod sql;
 mod stock;
+mod traffic;
 mod truth;
 mod validate;
 mod values;
@@ -43,9 +45,11 @@ pub use model::{
 pub use outbox::RelayView;
 pub use pooler::PoolerView;
 pub use queue::QueueView;
+pub use traffic::{PlannedBot, bot_schedule};
 pub use validate::{
-    CheckoutTopo, DepTopo, ExpiryTopo, FaultTopo, GwTopo, K8sTopo, LbTopo, PoolerTopo, QueueTopo,
-    ReconcilerTopo, RelayTopo, StoreCfg, StoreTopo, Target, Topology, WorkerTopo, validate,
+    Chain, CheckoutTopo, DepTopo, EdgeCfg, EdgeTopo, ExpiryTopo, FaultTopo, GwTopo, K8sTopo,
+    LbTopo, PoolerTopo, QueueTopo, ReconcilerTopo, RelayTopo, StoreCfg, StoreTopo, Target,
+    Topology, WorkerTopo, validate,
 };
 
 pub const SIM_ID: &str = "flashsale";
@@ -98,8 +102,7 @@ pub fn build(
     Ok(Engine::new(model, req.seed, SIM_ID, engine_version, opts))
 }
 
-/// Builds the flow engine from a request whose options the registry already validated. After
-/// validation every box must have a flow model (`flow::check_kinds`).
+/// Builds the flow engine from a request whose options the registry already validated.
 pub fn build_flow(
     req: &RunRequest,
     opts: EngineOptions,
@@ -109,7 +112,6 @@ pub fn build_flow(
         return Err("engine must be \"flow\" for build_flow".into());
     }
     let (params, topo) = parse_and_validate(req)?;
-    flow::check_kinds(&params)?;
     let model = flow::FlashSaleFlow::new(topo, params, req.duration_ms);
     Ok(Engine::new(model, req.seed, SIM_ID, engine_version, opts))
 }
@@ -126,6 +128,9 @@ pub fn parse_and_validate(req: &RunRequest) -> Result<(FlashSaleParams, Topology
     name_item_errors(&req.params)?;
     let params: FlashSaleParams =
         serde_json::from_value(req.params.clone()).map_err(|e| format!("invalid params: {e}"))?;
+    if req.engine == EngineKind::Flow {
+        flow::check_kinds(&params)?;
+    }
     let topo = validate(&params, req.engine)?;
     Ok((params, topo))
 }

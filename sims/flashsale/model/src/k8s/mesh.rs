@@ -324,7 +324,7 @@ impl FlashSale {
                 &mut http.meshes[mesh].stream
             }
         };
-        let delay = backoff_ns(&backoff, n, stream);
+        let delay = backoff_ns(&backoff, n, 0, stream);
         http.hops[hop].try_no = n;
         http.hops[hop].waiting = true;
         ctx.schedule_in(delay, Event::K8s(K8sEvent::HopRetry { hop: hop as u32 }));

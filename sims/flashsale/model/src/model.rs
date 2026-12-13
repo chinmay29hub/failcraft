@@ -14,11 +14,12 @@ use failcraft_schema::{
 };
 use hdrhistogram::Histogram;
 
+use crate::edge::{EdgeState, EdgeStep};
 use crate::entities::{
-    Attempt, Buyer, EvKind, Idem, NONE, Order, OrderStatus, Outcome, Slab, TxnKind,
+    Attempt, Bot, Buyer, EvKind, Idem, NONE, Order, OrderStatus, Outcome, Slab, TxnKind,
 };
 use crate::expiry::Expiry;
-use crate::faults;
+use crate::faults::{self, Faults};
 use crate::k8s::chaos::{LinkHop, LinkVerdict};
 use crate::k8s::mesh::HopKind;
 use crate::k8s::{K8sEvent, K8sState};
@@ -32,6 +33,7 @@ use crate::reconciler::Reconciler;
 use crate::replica::Replicas;
 use crate::resources::{Gate, Pool, PoolGrant, Servers};
 use crate::sql::{Db, Effect, End, times};
+use crate::traffic::bot_schedule;
 use crate::truth::{SummaryInput, Truth, build_summary};
 use crate::validate::{StoreCfg, Target, Topology};
 use crate::worker::{Job, Worker};
@@ -52,6 +54,7 @@ pub enum Event {
     },
     ClientTimeout {
         attempt: u32,
+        tgen: u32,
     },
     AppDone {
         attempt: u32,
@@ -217,6 +220,67 @@ pub enum Event {
     },
     /// K1–K15: Kubernetes control-plane and pod lifecycle events.
     K8s(K8sEvent),
+    /// P2c D6/D16: periodic buyer refresh while primary attempt awaits a reply.
+    Refresh {
+        attempt: u32,
+        tgen: u32,
+    },
+    /// P2c D4/D10/D16: buyer patience expired.
+    Abandon {
+        attempt: u32,
+        tgen: u32,
+    },
+    /// P2c D3/D16: continue to next edge hop or core front after edge delay.
+    EdgeNext {
+        attempt: u32,
+    },
+    /// P2c D7/D16: bot's next attempt.
+    BotNext {
+        bot: u32,
+    },
+    /// P2c D10/D16: shuffled prequeue opens and shuffles its pre-start queue.
+    RoomOpen {
+        edge: u16,
+    },
+    /// P2c D10/D16: FIFO / shuffled prequeue waiting-room admission tick.
+    RoomTick {
+        edge: u16,
+    },
+    /// P2c D10/D16: waiting-room client poll (`fair_timestamp` / `random`).
+    RoomPoll {
+        attempt: u32,
+        tgen: u32,
+    },
+    /// P2c D10/D16: waiting-room datacenter active-count sync.
+    RoomSync {
+        edge: u16,
+    },
+    /// P2c D10/D16: waiting-room admitted session expired.
+    SessionExpire {
+        identity: u32,
+        r#gen: u32,
+    },
+    /// P2c D11/D16: lottery entry window closes and winners are drawn.
+    LotteryDraw {
+        edge: u16,
+    },
+    /// P2c D11/D16: lottery winner receives token and starts checkout attempt.
+    TokenNotify {
+        identity: u32,
+    },
+    /// P2c D12/D16: CDN origin fetch completed.
+    OriginDone {
+        edge: u16,
+        fetch: u32,
+    },
+    /// P2c D13/D16: timed scenario fault starts.
+    FaultStart {
+        fault: u16,
+    },
+    /// P2c D13/D16: timed scenario fault ends.
+    FaultEnd {
+        fault: u16,
+    },
 }
 
 /// `(variant index, entity id, seq or gen)`, so swapping which entity wins changes the hash.
@@ -225,7 +289,7 @@ impl Traceable for Event {
         let (kind, id, second): (u64, u32, u32) = match *self {
             Event::NextArrival { cursor } => (0, cursor, 0),
             Event::Send { attempt } => (1, attempt, 0),
-            Event::ClientTimeout { attempt } => (2, attempt, 0),
+            Event::ClientTimeout { attempt, tgen } => (2, attempt, tgen),
             Event::AppDone { attempt, r#gen } => (3, attempt, r#gen),
             Event::StmtDone { txn, seq } => (4, txn, seq),
             Event::WaitTimeout { txn, seq } => (5, txn, seq),
@@ -262,6 +326,20 @@ impl Traceable for Event {
             Event::RelayRestart { relay, r#gen } => (35, u32::from(relay), r#gen),
             Event::ExpiryTick => (36, 0, 0),
             Event::ReconcileTick { reconciler } => (37, u32::from(reconciler), 0),
+            Event::Refresh { attempt, tgen } => (38, attempt, tgen),
+            Event::Abandon { attempt, tgen } => (39, attempt, tgen),
+            Event::EdgeNext { attempt } => (40, attempt, 0),
+            Event::BotNext { bot } => (41, bot, 0),
+            Event::RoomOpen { edge } => (42, u32::from(edge), 0),
+            Event::RoomTick { edge } => (43, u32::from(edge), 0),
+            Event::RoomPoll { attempt, tgen } => (44, attempt, tgen),
+            Event::RoomSync { edge } => (45, u32::from(edge), 0),
+            Event::SessionExpire { identity, r#gen } => (46, identity, r#gen),
+            Event::LotteryDraw { edge } => (47, u32::from(edge), 0),
+            Event::TokenNotify { identity } => (48, identity, 0),
+            Event::OriginDone { edge, fetch } => (49, u32::from(edge), fetch),
+            Event::FaultStart { fault } => (50, u32::from(fault), 0),
+            Event::FaultEnd { fault } => (51, u32::from(fault), 0),
             Event::K8s(e) => e.trace_parts(),
         };
         // nested, so `second` never overlaps the bits of `kind` or `id`
@@ -323,11 +401,31 @@ pub struct OutcomeCounts {
     pub buyer_retries: u64,
     pub lock_waits: u64,
     pub unresolved_attempts: u64,
+    pub throttled: u64,
+    pub blocked: u64,
+    pub not_selected: u64,
+    pub not_started: u64,
+    pub entered: u64,
+    pub abandoned: u64,
+    pub refreshes: u64,
+    pub unavailable: u64,
+    pub connection_lost: u64,
+}
+
+/// P2c D4: `Throttled{retry_after_ms > 0}` overrides planned backoff; otherwise returns `planned_ns`.
+pub(crate) fn retry_delay_ns(o: &Outcome, planned_ns: u64) -> u64 {
+    match *o {
+        Outcome::Throttled { retry_after_ms } if retry_after_ms > 0 => {
+            u64::from(retry_after_ms) * MS
+        }
+        _ => planned_ns,
+    }
 }
 
 /// `min(cap, base · 2^(retry_no − 1))` ms for exponential and full-jitter backoff; `retry_no`
-/// is 1-based. Only full jitter draws from `rng`.
-pub fn backoff_ns(b: &Backoff, retry_no: u32, rng: &mut impl Rng) -> u64 {
+/// is 1-based. Full jitter and decorrelated jitter draw from `rng`; `prev_ns` is only used by
+/// decorrelated jitter.
+pub fn backoff_ns(b: &Backoff, retry_no: u32, prev_ns: u64, rng: &mut impl Rng) -> u64 {
     let bound_ms = |base: u32, cap: u32| {
         let factor = 1u64
             .checked_shl(retry_no.saturating_sub(1))
@@ -341,11 +439,22 @@ pub fn backoff_ns(b: &Backoff, retry_no: u32, rng: &mut impl Rng) -> u64 {
         Backoff::FullJitter { base_ms, cap_ms } => {
             rng.next_u64() % (bound_ms(base_ms, cap_ms) * MS + 1)
         }
+        Backoff::DecorrelatedJitter { base_ms, cap_ms } => {
+            let base = u64::from(base_ms) * MS;
+            let cap = u64::from(cap_ms) * MS;
+            let prev = if prev_ns == 0 { base } else { prev_ns };
+            let hi = base.max(prev.saturating_mul(3)).min(cap);
+            if hi <= base {
+                hi
+            } else {
+                base + (rng.next_u64() % (hi - base + 1))
+            }
+        }
     }
 }
 
 /// D1: arrival time of buyer `i` from its uniform draw `u`, floored to whole ns.
-fn arrival_ns(a: &Arrival, i: u32, u: f64) -> u64 {
+pub(crate) fn arrival_ns(a: &Arrival, i: u32, u: f64) -> u64 {
     let spike = |window_ms: u32| (window_ms as f64 * 1e6 * (1.0 - libm::sqrt(1.0 - u))) as u64;
     match *a {
         Arrival::Spike { window_ms } => spike(window_ms),
@@ -374,6 +483,8 @@ pub struct PlannedBuyer {
     pub double_click_delay_ns: u64,
     /// `max_attempts - 1` entries: the k-th client retry waits `retry_backoff_ns[k - 1]`.
     pub retry_backoff_ns: Vec<u64>,
+    #[doc(hidden)]
+    pub honest_ns: u64,
 }
 
 /// The brief's name for [`PlannedBuyer`] (P6a calls it `PlannedBuyer`).
@@ -396,21 +507,33 @@ pub fn buyer_schedule(scenario: &Scenario, seed: Seed) -> Vec<PlannedBuyer> {
             let double_click = unit_f64(&mut stream) < b.double_click_prob;
             let double_click_delay_ns = b.double_click_delay.sample_ns(&mut stream);
             // validation caps max_attempts, which bounds this per-buyer Vec
+            let mut prev_ns = 0u64;
             let retry_backoff_ns = (1..b.retry.max_attempts)
-                .map(|n| backoff_ns(&b.retry.backoff, n, &mut stream))
+                .map(|n| {
+                    let d = backoff_ns(&b.retry.backoff, n, prev_ns, &mut stream);
+                    prev_ns = d;
+                    d
+                })
                 .collect();
+            let (send_ns, honest_ns) = crate::traffic::skewed_send_and_honest(
+                arrive_ns.saturating_add(think),
+                scenario.sale.as_ref(),
+                seed,
+                i,
+            );
             PlannedBuyer {
                 buyer: i,
                 rank: 0,
                 arrive_ns,
-                send_ns: arrive_ns.saturating_add(think),
+                send_ns,
                 double_click,
                 double_click_delay_ns,
                 retry_backoff_ns,
+                honest_ns,
             }
         })
         .collect();
-    let mut order: Vec<(u64, u32)> = plans.iter().map(|p| (p.send_ns, p.buyer)).collect();
+    let mut order: Vec<(u64, u32)> = plans.iter().map(|p| (p.honest_ns, p.buyer)).collect();
     order.sort_unstable();
     for (rank, &(_, i)) in order.iter().enumerate() {
         plans[i as usize].rank = rank as u32;
@@ -454,8 +577,11 @@ pub struct FlashSale {
     pub(crate) topo: Topology,
     pub(crate) scenario: Scenario,
     /// For `buyer_schedule` in `init`.
-    seed: Seed,
+    pub(crate) seed: Seed,
     pub(crate) buyers: Vec<Buyer>,
+    pub(crate) bots: Vec<Bot>,
+    pub(crate) edge: EdgeState,
+    pub(crate) faults: Faults,
     pub(crate) attempts: Vec<Attempt>,
     pub(crate) orders: Vec<Order>,
     /// `(first_send_ns, buyer)`, sorted: the arrival order and the ranks.
@@ -511,7 +637,16 @@ impl FlashSale {
     pub fn new(topo: Topology, p: FlashSaleParams, seed: Seed) -> FlashSale {
         let scenario = p.scenario;
         let count = u64::from(scenario.buyers.count);
-        let attempts = reserve(count * (u64::from(scenario.buyers.retry.max_attempts) + 1));
+        let bot_accounts = scenario.bots.as_ref().map_or(0u64, |bt| {
+            u64::from(bt.count) * u64::from(bt.accounts_per_bot)
+        });
+        let identities = count + bot_accounts;
+        let bot_attempts = scenario
+            .bots
+            .as_ref()
+            .map_or(0u64, |bt| bot_accounts * u64::from(bt.attempts_per_account));
+        let attempts =
+            reserve(count * (u64::from(scenario.buyers.retry.max_attempts) + 1) + bot_attempts);
         // a client never waits longer than its timeout, so recording never resizes
         let timeout_ns = u64::from(scenario.buyers.timeout_ms) * MS;
         let latency =
@@ -521,14 +656,24 @@ impl FlashSale {
             .iter()
             .map(|c| u64::from(c.cfg.replicas) * u64::from(c.cfg.pool_size))
             .sum();
+        let open_ns = scenario
+            .sale
+            .as_ref()
+            .map_or(0, |s| u64::from(s.start_ms) * MS);
+        let edge = EdgeState::new(&topo, identities as usize, open_ns);
+        let faults = Faults::new(topo.box_ids.len(), topo.faults.len());
+        let bot_vec = Vec::with_capacity(scenario.bots.as_ref().map_or(0, |b| b.count as usize));
         FlashSale {
             db: Db::new(
                 &scenario.skus,
                 topo.stores[topo.stock_store].cfg.strategy(),
                 reserve(conns),
-                reserve(count),
+                reserve(identities),
             ),
-            buyers: Vec::with_capacity(count as usize),
+            buyers: Vec::with_capacity(identities as usize),
+            bots: bot_vec,
+            edge,
+            faults,
             attempts: Vec::with_capacity(attempts),
             orders: Vec::with_capacity(attempts),
             arrivals: Vec::with_capacity(count as usize),
@@ -543,7 +688,7 @@ impl FlashSale {
             payments: Vec::with_capacity(if topo.payments.is_empty() {
                 0
             } else {
-                reserve(count)
+                reserve(identities)
             }),
             queues: Vec::with_capacity(topo.queues.len()),
             workers: Vec::with_capacity(topo.workers.len()),
@@ -553,7 +698,7 @@ impl FlashSale {
             jobs: Slab::with_capacity(if topo.workers.is_empty() {
                 0
             } else {
-                reserve(count)
+                reserve(identities)
             }),
             sku_hashes: scenario
                 .skus
@@ -563,7 +708,7 @@ impl FlashSale {
             effects: VecDeque::with_capacity(16),
             counts: OutcomeCounts::default(),
             pay: PaymentView::default(),
-            truth: Truth::new(count),
+            truth: Truth::new(identities),
             latency,
             h: None,
             k8s: None,
@@ -615,6 +760,19 @@ impl FlashSale {
         &self.arrivals
     }
 
+    pub fn room_admissions(&self) -> Vec<(u64, u32)> {
+        self.edge.room_admissions()
+    }
+
+    pub fn db_locks_held(&self) -> u32 {
+        self.db
+            .stock
+            .locks
+            .iter()
+            .map(|l| l.holders_count() as u32)
+            .sum()
+    }
+
     /// `(rank, double_click, dc_delay_ns)` per buyer, in buyer-id order.
     pub fn buyer_plans(&self) -> Vec<(u32, bool, u64)> {
         self.buyers
@@ -627,6 +785,15 @@ impl FlashSale {
         self.orders_of(buyer)
             .filter(|o| o.status == OrderStatus::Confirmed)
             .count() as u32
+    }
+
+    /// Creation time of the earliest committed order (`Confirmed` or `Pending`), if any.
+    pub fn first_order_ns(&self) -> Option<u64> {
+        self.orders
+            .iter()
+            .filter(|o| matches!(o.status, OrderStatus::Confirmed | OrderStatus::Pending))
+            .map(|o| o.created_ev.t_ns)
+            .min()
     }
 
     /// Walks the buyer's intrusive order list, newest first.
@@ -666,6 +833,7 @@ impl FlashSale {
         let b = &mut self.buyers[buyer as usize];
         b.tries = 1;
         b.primary = a;
+        b.first_send_ns = now;
         let (double_click, delay) = (b.double_click, b.dc_delay_ns);
         self.send(ctx, a);
         if double_click {
@@ -688,41 +856,140 @@ impl FlashSale {
     }
 
     /// The client gave up on `a`; its server-side work carries on (D3).
-    fn client_timeout(&mut self, ctx: &mut Ctx<Event>, a: u32) {
+    fn client_timeout(&mut self, ctx: &mut Ctx<Event>, a: u32, tgen: u32) {
         let at = &mut self.attempts[a as usize];
-        if at.client_done {
+        if at.client_done || at.tgen != tgen {
             return;
         }
         at.client_done = true;
         let buyer = at.buyer;
+        let is_bot = self.buyers[buyer as usize].bot != NONE;
         self.timeout_http_root(a);
         self.counts.client_timeout += 1;
-        let timeout_ns = u64::from(self.scenario.buyers.timeout_ms) * MS;
-        self.latency.saturating_record(timeout_ns); // censored
-        let h = self.hd();
-        let (timeout, latency) = (h.buyers[metrics::TIMEOUT], h.buyer_latency);
-        ctx.metrics.inc(timeout, 1);
-        ctx.metrics.observe_ns(latency, timeout_ns);
-        let (now, buyers_box) = (ctx.now().as_ns(), self.topo.buyers as u16);
+        let now = ctx.now().as_ns();
+        let source_box = if is_bot {
+            self.topo.bots.expect("bot needs bots box") as u16
+        } else {
+            self.topo.buyers as u16
+        };
+        if !is_bot {
+            let timeout_ns = u64::from(self.scenario.buyers.timeout_ms) * MS;
+            self.latency.saturating_record(timeout_ns); // censored
+            let h = self.hd();
+            let (timeout, latency) = (h.buyers[metrics::TIMEOUT], h.buyer_latency);
+            ctx.metrics.inc(timeout, 1);
+            ctx.metrics.observe_ns(latency, timeout_ns);
+        } else if let Some(bots_h) = self.hd().bots {
+            ctx.metrics.inc(bots_h[metrics::TIMEOUT], 1);
+        }
         let kind = EvKind::Rejected(RejectReason::ClientTimeout);
-        self.truth.emit(now, buyers_box, buyer, a, kind);
-        self.next_try(ctx, a, true);
+        self.truth.emit(now, source_box, buyer, a, kind);
+        if is_bot {
+            self.bot_next(ctx, buyer, None);
+        } else {
+            self.next_try(ctx, a, None);
+        }
     }
 
-    /// D7: after a client-side result of the primary attempt, retry it (`retryable` and tries
-    /// left) or end the buyer. A double-click attempt is a one-shot and never gets here.
-    fn next_try(&mut self, ctx: &mut Ctx<Event>, a: u32, retryable: bool) {
+    /// D4/D7: after a client-side result of the primary attempt (`None` = client timeout),
+    /// retry when retryable and tries remain, or abandon past `patience_ms`.
+    fn next_try(&mut self, ctx: &mut Ctx<Event>, a: u32, o: Option<Outcome>) {
+        let retryable = matches!(
+            o,
+            None | Some(Outcome::Error | Outcome::NotStarted | Outcome::Throttled { .. })
+        );
         let buyer = self.attempts[a as usize].buyer;
-        let retry_counter = self.hd().buyer_retries;
+        let (retry_counter, abandoned_counter) =
+            (self.hd().buyer_retries, self.hd().buyer_abandoned);
+        let max_attempts = self.scenario.buyers.retry.max_attempts;
+        let patience = self.scenario.buyers.patience_ms;
         let b = &mut self.buyers[buyer as usize];
         if b.primary != a {
             return;
         }
-        if retryable && b.tries < self.scenario.buyers.retry.max_attempts {
+        if retryable && b.tries < max_attempts {
+            let planned = b.retry_backoff_ns[(b.tries - 1) as usize];
+            let d = match o.as_ref() {
+                Some(out) => retry_delay_ns(out, planned),
+                None => planned,
+            };
+            if let Some(p_ms) = patience {
+                let deadline = b.first_send_ns.saturating_add(u64::from(p_ms) * MS);
+                if ctx.now().as_ns().saturating_add(d) > deadline {
+                    self.counts.abandoned += 1;
+                    ctx.metrics.inc(abandoned_counter, 1);
+                    let (now, buyers_box) = (ctx.now().as_ns(), self.topo.buyers as u16);
+                    let kind = EvKind::Rejected(RejectReason::Abandoned);
+                    self.truth.emit(now, buyers_box, buyer, a, kind);
+                    self.end_room_session(ctx, buyer);
+                    return;
+                }
+            }
             self.counts.buyer_retries += 1;
             ctx.metrics.inc(retry_counter, 1);
-            let d = b.retry_backoff_ns[(b.tries - 1) as usize];
             ctx.schedule_in(d, Event::ClientRetry { buyer });
+        } else if !matches!(o, Some(Outcome::Entered)) {
+            self.end_room_session(ctx, buyer);
+        }
+    }
+
+    fn refresh_fired(&mut self, ctx: &mut Ctx<Event>, a: u32, tgen: u32) {
+        let Some(ref r) = self.scenario.buyers.refresh else {
+            return;
+        };
+        let (after_ms, max_r) = (r.after_ms, r.max);
+        let (done, cur_tgen, buyer) = {
+            let at = &self.attempts[a as usize];
+            (at.client_done, at.tgen, at.buyer)
+        };
+        if done || cur_tgen != tgen || self.buyers[buyer as usize].primary != a {
+            return;
+        }
+        if self.buyers[buyer as usize].refreshes >= max_r {
+            return;
+        }
+        self.buyers[buyer as usize].refreshes += 1;
+        self.counts.refreshes += 1;
+        ctx.metrics.inc(self.hd().buyer_refreshes, 1);
+        let r_att = self.new_attempt(buyer);
+        self.send(ctx, r_att);
+        if self.buyers[buyer as usize].refreshes < max_r {
+            ctx.schedule_in(
+                u64::from(after_ms) * MS,
+                Event::Refresh { attempt: a, tgen },
+            );
+        }
+    }
+
+    fn abandon_fired(&mut self, ctx: &mut Ctx<Event>, a: u32, tgen: u32) {
+        let (done, cur_tgen, buyer) = {
+            let at = &self.attempts[a as usize];
+            (at.client_done, at.tgen, at.buyer)
+        };
+        if done || cur_tgen != tgen {
+            return;
+        }
+        self.attempts[a as usize].client_done = true;
+        self.counts.abandoned += 1;
+        ctx.metrics.inc(self.hd().buyer_abandoned, 1);
+        let (now, buyers_box) = (ctx.now().as_ns(), self.topo.buyers as u16);
+        self.truth.emit(
+            now,
+            buyers_box,
+            buyer,
+            a,
+            EvKind::Rejected(RejectReason::Abandoned),
+        );
+        self.truth.respond(
+            now,
+            buyers_box,
+            buyer,
+            a,
+            failcraft_engine_core::TokenStatus::Failed,
+        );
+        self.room_on_abandon(ctx, buyer);
+        if self.buyers[buyer as usize].primary == a {
+            self.end_room_session(ctx, buyer);
         }
     }
 
@@ -731,6 +998,10 @@ impl FlashSale {
         self.attempts.push(Attempt {
             buyer,
             sent_ns: 0,
+            tgen: 0,
+            last_backoff_ns: 0,
+            chain: u8::from(buyer != NONE && self.buyers[buyer as usize].bot != NONE),
+            edge_hop: 0,
             replica: 0,
             lb_path: [NO_HOP; 4],
             txn: NONE,
@@ -747,6 +1018,7 @@ impl FlashSale {
             kv_claimed: false,
             system: false,
             claim_row: 0,
+            pay_started_ns: 0,
             server_done: false,
             hop: None,
             hop_try: 0,
@@ -814,13 +1086,195 @@ impl FlashSale {
         });
     }
 
-    /// D5 step 1: route through the front, then queue for a checkout thread. The client waits
+    /// D5 step 1: route through the edge chain then core front. The client waits
     /// `timeout_ms` for the answer.
     fn send(&mut self, ctx: &mut Ctx<Event>, a: u32) {
-        self.attempts[a as usize].sent_ns = ctx.now().as_ns();
+        let (tgen, buyer) = {
+            let at = &mut self.attempts[a as usize];
+            at.sent_ns = ctx.now().as_ns();
+            at.edge_hop = 0;
+            (at.tgen, at.buyer)
+        };
+        let is_bot = self.buyers[buyer as usize].bot != NONE;
+        self.attempts[a as usize].chain = u8::from(is_bot);
         let timeout = u64::from(self.scenario.buyers.timeout_ms) * MS;
-        ctx.schedule_in(timeout, Event::ClientTimeout { attempt: a });
-        self.send_to(ctx, a, self.topo.front, false);
+        ctx.schedule_in(timeout, Event::ClientTimeout { attempt: a, tgen });
+        if !is_bot
+            && let Some(ref r) = self.scenario.buyers.refresh
+            && self.buyers[buyer as usize].primary == a
+            && self.buyers[buyer as usize].refreshes < r.max
+        {
+            ctx.schedule_in(
+                u64::from(r.after_ms) * MS,
+                Event::Refresh { attempt: a, tgen },
+            );
+        }
+        self.edge_next(ctx, a);
+    }
+
+    fn edge_next(&mut self, ctx: &mut Ctx<Event>, a: u32) {
+        let (chain, hop_ix) = {
+            let at = &self.attempts[a as usize];
+            (usize::from(at.chain), usize::from(at.edge_hop))
+        };
+        if let Some(&edge_ix) = self.topo.chains[chain].hops.get(hop_ix) {
+            match self.step_edge(ctx, edge_ix, a) {
+                EdgeStep::Pass { after_ns } => {
+                    self.attempts[a as usize].edge_hop += 1;
+                    if after_ns == 0 {
+                        self.edge_next(ctx, a);
+                    } else {
+                        ctx.schedule_in(after_ns, Event::EdgeNext { attempt: a });
+                    }
+                }
+                EdgeStep::Held => {
+                    let at = &mut self.attempts[a as usize];
+                    at.tgen = at.tgen.wrapping_add(1);
+                }
+                EdgeStep::Reject(o) => self.edge_reject(ctx, edge_ix, a, o),
+            }
+        } else {
+            let target = self.topo.chains[chain].core;
+            self.send_to(ctx, a, target, false);
+        }
+    }
+
+    pub(crate) fn release(&mut self, ctx: &mut Ctx<Event>, a: u32) {
+        self.release_inner(ctx, a, true, 0);
+    }
+
+    pub(crate) fn release_after(&mut self, ctx: &mut Ctx<Event>, a: u32, after_ns: u64) {
+        self.release_inner(ctx, a, false, after_ns);
+    }
+
+    fn release_inner(&mut self, ctx: &mut Ctx<Event>, a: u32, reset_sent: bool, after_ns: u64) {
+        let now = ctx.now().as_ns();
+        let tgen = {
+            let at = &mut self.attempts[a as usize];
+            if at.client_done {
+                return;
+            }
+            at.edge_hop += 1;
+            if reset_sent {
+                at.sent_ns = now;
+            }
+            at.tgen = at.tgen.wrapping_add(1);
+            at.tgen
+        };
+        let timeout = u64::from(self.scenario.buyers.timeout_ms) * MS;
+        ctx.schedule_in(timeout, Event::ClientTimeout { attempt: a, tgen });
+        if after_ns == 0 {
+            self.edge_next(ctx, a);
+        } else {
+            ctx.schedule_in(after_ns, Event::EdgeNext { attempt: a });
+        }
+    }
+
+    pub(crate) fn edge_reject(&mut self, ctx: &mut Ctx<Event>, edge_ix: usize, a: u32, o: Outcome) {
+        let now = ctx.now().as_ns();
+        let buyer = self.attempts[a as usize].buyer;
+        let box_ix = self.topo.edges[edge_ix].box_ix as u16;
+        let reason = match o {
+            Outcome::SoldOut => RejectReason::SoldOut,
+            Outcome::LimitExceeded => RejectReason::LimitExceeded,
+            Outcome::Throttled { .. } => RejectReason::Throttled,
+            Outcome::Blocked => RejectReason::Blocked,
+            Outcome::NotSelected => RejectReason::NotSelected,
+            Outcome::NotStarted => RejectReason::NotStarted,
+            _ => RejectReason::Error,
+        };
+        self.truth
+            .emit(now, box_ix, buyer, a, EvKind::Rejected(reason));
+        self.client_result(ctx, a, o);
+    }
+
+    fn handle_bot_next(&mut self, ctx: &mut Ctx<Event>, bot_ix: u32) {
+        let acc = {
+            let b = &mut self.bots[bot_ix as usize];
+            if b.done || b.next_account >= b.account_count {
+                b.done = true;
+                return;
+            }
+            b.account_tries += 1;
+            b.first_account + b.next_account
+        };
+        let a = self.new_attempt(acc);
+        self.buyers[acc as usize].primary = a;
+        self.send(ctx, a);
+    }
+
+    pub(crate) fn bot_next(&mut self, ctx: &mut Ctx<Event>, account: u32, o: Option<Outcome>) {
+        let b_ix = self.buyers[account as usize].bot;
+        if b_ix == NONE {
+            return;
+        }
+        let Some(ref bt) = self.scenario.bots else {
+            return;
+        };
+        let (adapt, max_tries) = (bt.adapt, bt.attempts_per_account);
+        let (floor_ns, stop, finished_acc) = {
+            let bot = &mut self.bots[b_ix as usize];
+            if bot.done || bot.first_account + bot.next_account != account {
+                return;
+            }
+            let mut floor_ns = 0u64;
+            let mut stop = false;
+            let advance = match o {
+                Some(
+                    Outcome::Ok
+                    | Outcome::Pending
+                    | Outcome::LimitExceeded
+                    | Outcome::Entered
+                    | Outcome::PaymentFailed,
+                ) => true,
+                Some(Outcome::SoldOut | Outcome::NotSelected) => {
+                    bot.done = true;
+                    stop = true;
+                    true
+                }
+                Some(Outcome::Blocked) if adapt => true,
+                Some(Outcome::Throttled { retry_after_ms }) => {
+                    floor_ns = u64::from(retry_after_ms) * MS;
+                    bot.account_tries >= max_tries
+                }
+                None | Some(Outcome::Error | Outcome::NotStarted | Outcome::Blocked) => {
+                    bot.account_tries >= max_tries
+                }
+            };
+            if !stop && advance {
+                bot.next_account += 1;
+                bot.account_tries = 0;
+                if bot.next_account >= bot.account_count {
+                    bot.done = true;
+                    stop = true;
+                }
+            }
+            (floor_ns, stop, advance)
+        };
+        if finished_acc && !matches!(o, Some(Outcome::Entered)) {
+            self.end_room_session(ctx, account);
+        }
+        if stop {
+            return;
+        }
+        let gap = self
+            .scenario
+            .bots
+            .as_ref()
+            .unwrap()
+            .gap
+            .sample_ns(&mut self.bots[b_ix as usize].stream);
+        ctx.schedule_in(gap.max(floor_ns), Event::BotNext { bot: b_ix });
+    }
+
+    fn handle_token_notify(&mut self, ctx: &mut Ctx<Event>, identity: u32) {
+        let a = self.new_attempt(identity);
+        let b = &mut self.buyers[identity as usize];
+        if b.bot == NONE {
+            b.tries = 1;
+            b.primary = a;
+        }
+        self.send(ctx, a);
     }
 
     pub(crate) fn send_to(
@@ -1052,6 +1506,19 @@ impl FlashSale {
             self.system_granted(ctx, a);
             return;
         }
+        let co_ix = self.locate(a).0;
+        if self.topo.checkouts[co_ix].cfg.reject_before_start
+            && let Some(ref sale) = self.scenario.sale
+            && ctx.now().as_ns() < u64::from(sale.start_ms) * MS
+        {
+            self.respond(ctx, a, Outcome::NotStarted);
+            return;
+        }
+        let buyer = self.attempts[a as usize].buyer;
+        if !self.edge.verify_at_checkout(buyer, ctx.now().as_ns()) {
+            self.respond(ctx, a, Outcome::Blocked);
+            return;
+        }
         if self.topo.checkouts[self.locate(a).0].cfg.idempotency {
             let buyer = self.attempts[a as usize].buyer as usize;
             match self.buyers[buyer].idem {
@@ -1241,6 +1708,25 @@ impl FlashSale {
         let c = self.replicas[g].checkout;
         let s = self.sql_store(c);
         let pooler = self.topo.checkouts[c].pooler;
+        let store_box = self.topo.stores[s].box_ix;
+        let down_box = pooler
+            .map(|p| self.topo.poolers[p].box_ix)
+            .filter(|&pb| self.faults.is_down(pb))
+            .or_else(|| self.faults.is_down(store_box).then_some(store_box));
+        if let Some(refuser) = down_box {
+            let now = ctx.now().as_ns();
+            self.truth.emit(
+                now,
+                refuser as u16,
+                buyer,
+                a,
+                EvKind::Abort(AbortReason::Unavailable),
+            );
+            self.effects.push_back(Effect::Unavailable {
+                caller: Caller::Attempt(a),
+            });
+            return;
+        }
         let gate = match pooler {
             Some(p) => &mut self.poolers[p].client_gate,
             None => &mut self.gates[s],
@@ -1327,6 +1813,14 @@ impl FlashSale {
             // D12: retried exactly like 40001
             AbortReason::Fencing => metrics::FENCING,
             AbortReason::ConnectionReset => metrics::RESET,
+            AbortReason::Unavailable => {
+                self.counts.unavailable += 1;
+                metrics::UNAVAILABLE
+            }
+            AbortReason::ConnectionLost => {
+                self.counts.connection_lost += 1;
+                metrics::UNAVAILABLE
+            }
             other => {
                 debug_assert!(
                     false,
@@ -1345,10 +1839,21 @@ impl FlashSale {
         if at.phase != TxnKind::Purchase || at.db_tries < retry.max_attempts {
             self.counts.checkout_retries += 1;
             ctx.metrics.inc(retries, 1);
-            let mut d = backoff_ns(&retry.backoff, at.db_tries, &mut self.checkouts[c].retry);
-            if reason == AbortReason::TooManyClients {
-                // ponytail: a refused connect costs ≥ 1 ms, so uncapped compensation retries
-                // cannot spin at one instant; model the real connect round trip if it matters.
+            let mut d = backoff_ns(
+                &retry.backoff,
+                at.db_tries,
+                at.last_backoff_ns,
+                &mut self.checkouts[c].retry,
+            );
+            at.last_backoff_ns = d;
+            if matches!(
+                reason,
+                AbortReason::TooManyClients
+                    | AbortReason::Unavailable
+                    | AbortReason::ConnectionLost
+            ) {
+                // ponytail: a refused or lost connect costs ≥ 1 ms, so uncapped compensation
+                // retries cannot spin at one instant; model the real connect round trip if it matters.
                 d = d.max(MS);
             }
             let r#gen = at.r#gen;
@@ -1376,16 +1881,22 @@ impl FlashSale {
     }
 
     /// Checkout `c`'s `retry.backoff` before its `n`-th retry (1-based), from its retry stream.
-    pub(crate) fn retry_backoff_ns(&mut self, c: usize, n: u32) -> u64 {
+    pub(crate) fn retry_backoff_ns(&mut self, c: usize, a: u32, n: u32) -> u64 {
         let b = &self.topo.checkouts[c].cfg.retry.backoff;
-        backoff_ns(b, n, &mut self.checkouts[c].retry)
+        let prev = self.attempts[a as usize].last_backoff_ns;
+        let d = backoff_ns(b, n, prev, &mut self.checkouts[c].retry);
+        self.attempts[a as usize].last_backoff_ns = d;
+        d
     }
 
     /// D15: checkout `c`'s `payment_retry.backoff` before its `n`-th payment retry, from the
     /// same retry stream.
-    pub(crate) fn pay_backoff_ns(&mut self, c: usize, n: u32) -> u64 {
+    pub(crate) fn pay_backoff_ns(&mut self, c: usize, a: u32, n: u32) -> u64 {
         let b = &self.topo.checkouts[c].cfg.payment_retry.backoff;
-        backoff_ns(b, n, &mut self.checkouts[c].retry)
+        let prev = self.attempts[a as usize].last_backoff_ns;
+        let d = backoff_ns(b, n, prev, &mut self.checkouts[c].retry);
+        self.attempts[a as usize].last_backoff_ns = d;
+        d
     }
 
     fn react(&mut self, ctx: &mut Ctx<Event>, e: Effect) {
@@ -1496,6 +2007,17 @@ impl FlashSale {
                 Caller::Job(j) => self.job_db_error(ctx, j, AbortReason::TooManyClients),
                 Caller::System(_) => {}
             },
+            Effect::Unavailable { caller } => match caller {
+                Caller::Attempt(attempt) => {
+                    if self.attempts[attempt as usize].health_probe.is_some() {
+                        self.finish_probe(ctx, attempt, false);
+                    } else {
+                        self.db_error(ctx, attempt, AbortReason::Unavailable);
+                    }
+                }
+                Caller::Job(j) => self.job_db_error(ctx, j, AbortReason::Unavailable),
+                Caller::System(_) => {}
+            },
             Effect::Replay { attempt, outcome } => self.respond(ctx, attempt, outcome),
             Effect::KvReply { attempt, reply } => self.kv_reply(ctx, attempt, reply),
             Effect::PayResult {
@@ -1579,8 +2101,10 @@ impl FlashSale {
         let d = backoff_ns(
             &self.topo.checkouts[c].cfg.retry.backoff,
             at.opt_tries,
+            at.last_backoff_ns,
             &mut self.checkouts[c].retry,
         );
+        at.last_backoff_ns = d;
         ctx.schedule_in(
             d,
             Event::Backoff {
@@ -1647,9 +2171,9 @@ impl FlashSale {
         let next = self.replicas[g].threads.release();
         let c = self.replicas[g].checkout;
         self.checkout_queue_gauge(ctx, c);
-        // ruling P2b-11: checkouts count the first five outcomes; `pending` is a buyer outcome
-        if let Some(&requests) = self.hd().checkouts[c].requests.get(metrics::outcome_ix(o)) {
-            ctx.metrics.inc(requests, 1);
+        // ruling P2b-11: checkouts count the first five outcomes plus P2c blocked/not_started
+        if let Some(ix) = metrics::checkout_outcome_ix(o) {
+            ctx.metrics.inc(self.hd().checkouts[c].requests[ix], 1);
         }
         if let Some(next) = next {
             self.thread_granted(ctx, next);
@@ -1731,14 +2255,15 @@ impl FlashSale {
         }
         at.client_done = true;
         let waited = ctx.now().as_ns() - at.sent_ns;
-        self.truth.respond(
-            ctx.now().as_ns(),
-            self.topo.buyers as u16,
-            at.buyer,
-            a,
-            o.into(),
-        );
-        self.latency.saturating_record(waited);
+        let buyer = at.buyer;
+        let is_bot = self.buyers[buyer as usize].bot != NONE;
+        let source_box = if is_bot {
+            self.topo.bots.expect("bot needs bots box") as u16
+        } else {
+            self.topo.buyers as u16
+        };
+        self.truth
+            .respond(ctx.now().as_ns(), source_box, buyer, a, o.into());
         match o {
             Outcome::Ok => self.counts.ok += 1,
             Outcome::SoldOut => self.counts.sold_out += 1,
@@ -1746,12 +2271,25 @@ impl FlashSale {
             Outcome::LimitExceeded => self.counts.limit_exceeded += 1,
             Outcome::Error => self.counts.error += 1,
             Outcome::Pending => self.counts.pending += 1,
+            Outcome::Throttled { .. } => self.counts.throttled += 1,
+            Outcome::Blocked => self.counts.blocked += 1,
+            Outcome::NotSelected => self.counts.not_selected += 1,
+            Outcome::NotStarted => self.counts.not_started += 1,
+            Outcome::Entered => self.counts.entered += 1,
         }
-        let h = self.hd();
-        let (outcome, latency) = (h.buyers[metrics::outcome_ix(o)], h.buyer_latency);
-        ctx.metrics.inc(outcome, 1);
-        ctx.metrics.observe_ns(latency, waited);
-        self.next_try(ctx, a, o == Outcome::Error);
+        if !is_bot {
+            self.latency.saturating_record(waited);
+            let h = self.hd();
+            let (outcome, latency) = (h.buyers[metrics::outcome_ix(o)], h.buyer_latency);
+            ctx.metrics.inc(outcome, 1);
+            ctx.metrics.observe_ns(latency, waited);
+            self.next_try(ctx, a, Some(o));
+        } else {
+            if let Some(bots_h) = self.hd().bots {
+                ctx.metrics.inc(bots_h[metrics::outcome_ix(o)], 1);
+            }
+            self.bot_next(ctx, buyer, Some(o));
+        }
     }
 }
 
@@ -1927,9 +2465,9 @@ impl Model for FlashSale {
 
         // D1 + D2 through PD1: the same buyers in every design (common random numbers).
         let plans = buyer_schedule(&self.scenario, self.seed);
-        self.arrivals.resize(plans.len(), (0, 0));
+        self.arrivals.reserve(plans.len());
         for p in plans {
-            self.arrivals[p.rank as usize] = (p.send_ns, p.buyer);
+            self.arrivals.push((p.send_ns, p.buyer));
             self.buyers.push(Buyer {
                 rank: p.rank,
                 retry_backoff_ns: p.retry_backoff_ns,
@@ -1937,12 +2475,53 @@ impl Model for FlashSale {
                 dc_delay_ns: p.double_click_delay_ns,
                 tries: 0,
                 primary: NONE,
+                first_send_ns: 0,
+                refreshes: 0,
+                owner: p.buyer,
+                bot: NONE,
                 first_order: NONE,
                 idem: Idem::Free,
             });
         }
+        self.arrivals.sort_unstable();
+        if let Some(ref bt) = self.scenario.bots {
+            let human_count = self.scenario.buyers.count;
+            let per_bot = bt.accounts_per_bot;
+            for b in 0..bt.count {
+                let first_acc = human_count + b * per_bot;
+                for _ in 0..per_bot {
+                    self.buyers.push(Buyer {
+                        rank: u32::MAX,
+                        retry_backoff_ns: Vec::new(),
+                        double_click: false,
+                        dc_delay_ns: 0,
+                        tries: 0,
+                        primary: NONE,
+                        first_send_ns: 0,
+                        refreshes: 0,
+                        owner: first_acc,
+                        bot: b,
+                        first_order: NONE,
+                        idem: Idem::Free,
+                    });
+                }
+                self.bots.push(Bot {
+                    first_account: first_acc,
+                    account_count: per_bot,
+                    next_account: 0,
+                    account_tries: 0,
+                    done: false,
+                    stream: ctx.stream(&format!("bot/{b}")),
+                });
+            }
+            for p in bot_schedule(&self.scenario, self.seed) {
+                ctx.schedule_at(SimTime(p.arrive_ns), Event::BotNext { bot: p.bot });
+            }
+        }
         let sku_ids: Vec<_> = self.scenario.skus.iter().map(|s| s.id.clone()).collect();
         self.h = Some(Handles::register(&mut ctx.metrics, &self.topo, &sku_ids));
+        self.edge.init(ctx, &self.topo);
+        self.faults.init(ctx, &self.topo.faults);
         for sku in 0..sku_ids.len() {
             self.sku_gauges(ctx, sku);
         }
@@ -2038,8 +2617,26 @@ impl Model for FlashSale {
                 self.reconcile_tick(ctx, usize::from(reconciler))
             }
             Event::K8s(e) => self.handle_k8s(ctx, e),
+            Event::Refresh { attempt, tgen } => self.refresh_fired(ctx, attempt, tgen),
+            Event::Abandon { attempt, tgen } => self.abandon_fired(ctx, attempt, tgen),
+            Event::EdgeNext { attempt } => self.edge_next(ctx, attempt),
+            Event::BotNext { bot } => self.handle_bot_next(ctx, bot),
+            Event::RoomOpen { edge } => self.handle_room_open(ctx, usize::from(edge)),
+            Event::RoomTick { edge } => self.handle_room_tick(ctx, usize::from(edge)),
+            Event::RoomPoll { attempt, tgen } => self.handle_room_poll(ctx, attempt, tgen),
+            Event::RoomSync { edge } => self.handle_room_sync(ctx, usize::from(edge)),
+            Event::SessionExpire { identity, r#gen } => {
+                self.handle_session_expire(ctx, identity, r#gen)
+            }
+            Event::LotteryDraw { edge } => self.handle_lottery_draw(ctx, usize::from(edge)),
+            Event::TokenNotify { identity } => self.handle_token_notify(ctx, identity),
+            Event::OriginDone { edge, fetch } => {
+                self.handle_origin_done(ctx, usize::from(edge), fetch)
+            }
+            Event::FaultStart { fault } => self.fault_start(ctx, usize::from(fault)),
+            Event::FaultEnd { fault } => self.fault_end(ctx, usize::from(fault)),
             Event::AppDone { .. } | Event::Backoff { .. } | Event::PoolTimeout { .. } => {} // stale
-            Event::ClientTimeout { attempt } => self.client_timeout(ctx, attempt),
+            Event::ClientTimeout { attempt, tgen } => self.client_timeout(ctx, attempt, tgen),
             Event::ClientRetry { buyer } => self.client_retry(ctx, buyer),
         }
         while let Some(e) = self.effects.pop_front() {
@@ -2075,5 +2672,28 @@ impl Model for FlashSale {
 
     fn take_tokens(&mut self) -> Vec<u8> {
         self.truth.tokens.take_packed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_after_is_honoured_exactly() {
+        let planned = 123_000_000;
+        assert_eq!(
+            retry_delay_ns(
+                &Outcome::Throttled {
+                    retry_after_ms: 750
+                },
+                planned
+            ),
+            750_000_000
+        );
+        assert_eq!(
+            retry_delay_ns(&Outcome::Throttled { retry_after_ms: 0 }, planned),
+            planned
+        );
     }
 }

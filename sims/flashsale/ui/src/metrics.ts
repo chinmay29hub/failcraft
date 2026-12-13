@@ -487,6 +487,13 @@ export function nodeLines(
       if (gauge("chaos_active") === 1) out.push(line("ACTIVE", "fail"));
       return out;
     }
+    case "bots":
+    case "cdn":
+    case "bot_filter":
+    case "rate_limiter":
+    case "waiting_room":
+    case "lottery":
+      return [];
     default: {
       const never: never = box;
       return never;

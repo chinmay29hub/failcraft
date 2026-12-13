@@ -12,19 +12,19 @@ use failcraft_engine_flow::series::{Carry, Chunk, DelayLine, Fifo, split_count};
 use failcraft_engine_flow::station::{Service, Station, Wait};
 use std::collections::VecDeque;
 
-use failcraft_schema::{
-    Backoff, Dist, Isolation, LbAlgorithm, PerUserLimitCheck, Scenario, StockStrategy,
-};
+use failcraft_schema::{Backoff, Dist, LbAlgorithm, PerUserLimitCheck, Scenario, StockStrategy};
 
 use super::client::{self, Client, MAX_TRIES, Sends};
 use super::payment::{self, PaymentStage};
 use super::race::{self, Race};
+use super::sql;
 use crate::entities::{Outcome, TxnKind};
 use crate::metrics::{
-    CAPTURED, CheckoutHandles, DB_TIMEOUT, FAILED, Handles, PAY_TIMEOUT, SERIALIZATION,
+    CAPTURED, CheckoutHandles, DB_TIMEOUT, DEADLOCK, FAILED, Handles, PAY_TIMEOUT, SERIALIZATION,
     TOO_MANY_CLIENTS, UNIQUE_VIOLATION, outcome_ix,
 };
 use crate::sql::programs::{Step, program};
+use crate::sql::{deadlock_check_ns, lock_wait_timeout_ms, nodes, rules, times};
 use crate::validate::{StoreCfg, Target, Topology};
 
 /// Probe stages (F3) of the hold: the client uses 0–2.
@@ -125,8 +125,10 @@ pub struct FlowFacts {
 pub(crate) struct PgCost {
     pub stmt: Service,
     pub commit: Service,
+    pub raft: Option<Service>,
     pub app: Service,
     pub cpu_wait_s: f64,
+    pub shared_plain_reads: bool,
 }
 
 fn var(s: Service) -> f64 {
@@ -178,7 +180,18 @@ impl Path {
     fn commit(&mut self, c: &PgCost, held: bool) {
         self.commits += 1.0;
         self.add(c.commit.mean_s + c.cpu_wait_s, var(c.commit), held);
+        if let Some(raft) = c.raft {
+            self.add(raft.mean_s, var(raft), held);
+        }
     }
+}
+
+/// One batch uses one statement and one commit, including any Raft wait.
+fn writer_path(c: &PgCost) -> Path {
+    let mut p = Path::default();
+    p.stmt(c, true);
+    p.commit(c, true);
+    p
 }
 
 /// Walks `program` as the exact engine runs it; `CountUserOrders` runs only with
@@ -197,7 +210,8 @@ fn walk(program: &[Step], c: &PgCost, count_orders: bool, sold_out: bool) -> Pat
         if runs && snapshot.is_none() {
             snapshot = Some(p.mean);
         }
-        if s.locks_row() && !p.locks {
+        let takes_lock = s.locks_row() || (c.shared_plain_reads && s == Step::Read);
+        if takes_lock && !p.locks {
             p.snap_to_lock = p.mean - snapshot.unwrap_or(p.mean);
         }
         match s {
@@ -211,6 +225,10 @@ fn walk(program: &[Step], c: &PgCost, count_orders: bool, sold_out: bool) -> Pat
                 p.stmt(c, true);
                 p.commit(c, false);
                 break;
+            }
+            Step::GroupDecrement => {
+                p.locks = true;
+                p.mean += writer_path(c).mean;
             }
             Step::App => {
                 p.apps += 1.0;
@@ -231,13 +249,12 @@ fn walk(program: &[Step], c: &PgCost, count_orders: bool, sold_out: bool) -> Pat
             | Step::SetOrderGuarded
             | Step::SelectExpired
             | Step::CancelAndRestore
-            // flow refuses row_per_unit, bucketed and group_commit (`kind_flow_arm`);
+            // flow refuses row_per_unit and bucketed (`kind_flow_arm`);
             // unreachable until it models them
             | Step::ClaimSkipLocked
             | Step::MarkReserved
             | Step::MarkFree
             | Step::ProbeDecrement
-            | Step::GroupDecrement
             // flow refuses nosql (`kind_flow_arm`)
             | Step::PutLiteral(_)
             | Step::PutIfVersion(_)
@@ -250,7 +267,7 @@ fn walk(program: &[Step], c: &PgCost, count_orders: bool, sold_out: bool) -> Pat
             | Step::AdvisoryLock
             | Step::ReleaseKvLock
             | Step::AdvisoryUnlock => {
-                if s.locks_row() {
+                if takes_lock {
                     locked = true;
                     p.locks = true;
                 }
@@ -350,7 +367,7 @@ fn route(topo: &Topology, t: Target, w: f64, checkouts: &mut [f64], lbs: &mut [f
 fn backoff_mean_s(b: &Backoff, r: usize) -> f64 {
     let bound = client::backoff_bound_s(b, r);
     match b {
-        Backoff::FullJitter { .. } => bound / 2.0,
+        Backoff::FullJitter { .. } | Backoff::DecorrelatedJitter { .. } => bound / 2.0,
         Backoff::None {} | Backoff::Fixed { .. } | Backoff::Exponential { .. } => bound,
     }
 }
@@ -476,6 +493,7 @@ struct Group {
     /// This tick's compensation DB errors (total mass): timeouts, refusals, 40001s and
     /// optimistic re-runs.
     comp_timeout: f64,
+    comp_deadlock: f64,
     comp_refused: f64,
     comp_abort: f64,
     comp_rerun: f64,
@@ -520,6 +538,7 @@ struct Group {
     lock_backlog: f64,
     lock_served: f64,
     lock_reneged: f64,
+    lock_deadlock: f64,
     /// Lock outflow with a stale read (F8), total mass: 40001 aborts or optimistic re-runs.
     stale: f64,
     race: Race,
@@ -533,6 +552,7 @@ struct Group {
     // metrics
     requests: [Carry; 5],
     errors: [Carry; 4],
+    deadlocks: Carry,
     retries: Carry,
     pool_wait: Carry,
     /// Chunks the thread station started this tick.
@@ -556,8 +576,10 @@ pub(crate) struct Server {
     /// Double-click delay probes: the resend delay of F10's overlap; and their mean.
     dc_delays: [f64; PROBES],
     dc_mean_s: f64,
-    strategy: StockStrategy,
-    iso: Isolation,
+    group_commit: Option<sql::GroupCommit>,
+    batches: Carry,
+    deadlock_check_s: Option<f64>,
+    lock_wait_timeout_s: f64,
     race: Race,
     /// This tick's stale fraction (F8).
     q: f64,
@@ -589,13 +611,9 @@ impl Server {
     /// `horizon_ticks` is the run's tick count: retry mass due at or after it is dropped.
     pub(crate) fn new(topo: &Topology, s: &Scenario, dt_s: f64, horizon_ticks: usize) -> Server {
         let store = topo.stock_store;
-        let pg = match &topo.stores[store].cfg {
-            StoreCfg::Postgres(c) => c,
-            StoreCfg::Mysql(_)
-            | StoreCfg::DistributedSql(_)
-            | StoreCfg::Nosql(_)
-            | StoreCfg::CacheKv(_) => unreachable!("check_kinds admits postgres stores only"),
-        };
+        let cfg = &topo.stores[store].cfg;
+        let (stmt, commit) = times(cfg);
+        let (_, cores) = nodes(cfg);
         let mut co_share = vec![0.0; topo.checkouts.len()];
         let mut lb_share = vec![0.0; topo.lbs.len()];
         route(topo, topo.front, 1.0, &mut co_share, &mut lb_share);
@@ -604,20 +622,27 @@ impl Server {
             .iter()
             .map(|c| f64::from(c.cfg.replicas) * f64::from(c.cfg.pool_size))
             .sum();
-        let max_connections = f64::from(pg.max_connections);
+        let max_connections =
+            f64::from(cfg.max_connections().expect("Flow lock station needs SQL"));
         let gated = total_pool > max_connections;
-        let purchase = program(&pg.strategy, TxnKind::Purchase);
-        let confirm = program(&pg.strategy, TxnKind::Confirm);
-        let restore = program(&pg.strategy, TxnKind::Restore);
-        let race = race::race(&pg.strategy, pg.isolation);
+        let strategy = cfg.strategy();
+        let purchase = program(strategy, TxnKind::Purchase);
+        let confirm = program(cfg.strategy(), TxnKind::Confirm);
+        let restore = program(cfg.strategy(), TxnKind::Restore);
+        let race = sql::race_for(cfg);
         let mut cost = PgCost {
-            stmt: service(&pg.stmt_time),
-            commit: service(&pg.commit_time),
+            stmt: service(stmt),
+            commit: service(commit),
+            raft: match cfg {
+                StoreCfg::DistributedSql(c) => Some(service(&c.raft_rtt)),
+                _ => None,
+            },
             app: Service {
                 mean_s: 0.0,
                 scv: 0.0,
             },
             cpu_wait_s: 0.0,
+            shared_plain_reads: rules(cfg).shared_plain_reads,
         };
         let p_ok = if s.skus[0].stock > 0 { 1.0 } else { 0.0 };
         let timeout_s = f64::from(s.buyers.timeout_ms) / 1e3;
@@ -637,7 +662,7 @@ impl Server {
                 // e^10 of the attempts.
                 let tries = (cfg.retry.max_attempts as usize).clamp(1, MAX_TRIES);
                 // ponytail: optimistic re-runs cap at MAX_TRIES too
-                let reruns = match (race, &pg.strategy) {
+                let reruns = match (race, strategy) {
                     (Race::Rerun, StockStrategy::Optimistic { max_retries }) => {
                         (*max_retries as usize).min(MAX_TRIES)
                     }
@@ -673,6 +698,7 @@ impl Server {
                     conf_thr: 0.0,
                     rest_thr: 0.0,
                     comp_timeout: 0.0,
+                    comp_deadlock: 0.0,
                     comp_refused: 0.0,
                     comp_abort: 0.0,
                     comp_rerun: 0.0,
@@ -707,6 +733,7 @@ impl Server {
                     lock_backlog: 0.0,
                     lock_served: 0.0,
                     lock_reneged: 0.0,
+                    lock_deadlock: 0.0,
                     stale: 0.0,
                     race,
                     rerun: Vec::new(),
@@ -717,6 +744,7 @@ impl Server {
                     runs: [0.0; MAX_TRIES + 1],
                     requests: Default::default(),
                     errors: Default::default(),
+                    deadlocks: Carry::default(),
                     retries: Carry::default(),
                     pool_wait: Carry::default(),
                     scratch: Vec::new(),
@@ -759,12 +787,24 @@ impl Server {
             restore,
             dc_delays: client::double_click_s(s),
             dc_mean_s: mean_s(&s.buyers.double_click_delay),
-            strategy: pg.strategy.clone(),
-            iso: pg.isolation,
+            group_commit: match strategy {
+                StockStrategy::GroupCommit {
+                    max_batch,
+                    max_wait_us,
+                } => Some(sql::GroupCommit {
+                    max_batch: f64::from(*max_batch),
+                    max_wait_s: f64::from(*max_wait_us) / 1e6,
+                }),
+                _ => None,
+            },
+            batches: Carry::default(),
+            deadlock_check_s: deadlock_check_ns(cfg).map(|ns| f64::from(ns) / 1e9),
+            lock_wait_timeout_s: lock_wait_timeout_ms(cfg)
+                .map_or(f64::INFINITY, |ms| f64::from(ms) / 1e3),
             race,
             q: 0.0,
             cost,
-            cpu: Station::new(f64::from(pg.cpu_cores)),
+            cpu: Station::new(f64::from(cores)),
             lock: Station::new(1.0),
             max_connections,
             db_connections: 0.0,
@@ -818,6 +858,7 @@ impl Server {
                 .iter()
                 .chain(&g.errors)
                 .chain([&g.retries, &g.pool_wait])
+                .chain(self.deadlock_check_s.map(|_| &g.deadlocks))
             {
                 push(c.total());
             }
@@ -854,6 +895,7 @@ impl Server {
         ];
         for c in carries
             .into_iter()
+            .chain(self.group_commit.as_ref().map(|_| &self.batches))
             .chain(&self.lb_forwarded)
             .chain(self.pay_counts.iter().flatten())
         {
@@ -984,22 +1026,39 @@ impl Server {
                 g.share
             }
         };
+        let batch = self.group_commit.as_ref().map(|config| {
+            let writer = writer_path(&self.cost);
+            let queued = self.groups.iter().map(|g| g.lock_backlog).sum();
+            let (members, window_s) = config.batch(queued, purchases / self.dt_s, writer.mean);
+            let mean = (writer.mean + window_s) / members;
+            let m2 = mean * mean + writer.hold_var / (members * members);
+            (members, window_s, mean, m2)
+        });
         // row lock: hold mix by success share, stale share, restores and checkout, patience
         // db_timeout − pool wait. The stale share lags one tick like `p`.
         let qs = self.q;
         let stale_h = stale_hold(self.race, &self.cost);
         let (mut mean, mut m2, mut patience) = (0.0, 0.0, 0.0);
-        for g in &self.groups {
+        for g in &mut self.groups {
             let (wp, wr) = if arrivals > 0.0 {
                 (into_lock(g) / arrivals, restores_in(g) / arrivals)
             } else {
                 (g.share, 0.0)
             };
-            let (h1, h2) = hold_moments(p, qs, &g.ok, &g.so, stale_h);
+            let (h1, h2) = if let Some((members, window_s, mean, m2)) = batch {
+                // A member keeps its connection through collection and the full write.
+                let collection = window_s * (1.0 + 1.0 / members) / 2.0;
+                g.ok.mean += collection;
+                g.so.mean += collection;
+                (mean, m2)
+            } else {
+                hold_moments(p, qs, &g.ok, &g.so, stale_h)
+            };
             let rs = &g.rs;
             mean += wp * h1 + wr * rs.hold;
             m2 += wp * h2 + wr * (rs.hold_var + rs.hold * rs.hold);
-            patience += (wp + wr) * (g.db_timeout_s - g.w_pool.mean_s()).max(0.0);
+            let patience_s = (g.db_timeout_s - g.w_pool.mean_s()).max(0.0);
+            patience += (wp + wr) * patience_s.min(self.lock_wait_timeout_s);
         }
         let svc = Service {
             mean_s: mean,
@@ -1010,12 +1069,17 @@ impl Server {
             },
         };
         let before = self.lock.backlog + arrivals;
-        let r = self.lock.step(arrivals, svc, self.dt_s, Some(patience));
-        self.w_lock = r.wait;
-        let (fs, fr) = if before > 0.0 {
-            (r.served / before, r.reneged / before)
+        let mut r = self.lock.step(arrivals, svc, self.dt_s, Some(patience));
+        let deadlocks = if self.deadlock_check_s.is_some() {
+            sql::trim_deadlocks(&mut self.lock, &mut r.wait)
         } else {
-            (0.0, 0.0)
+            0.0
+        };
+        self.w_lock = r.wait;
+        let (fs, fr, fd) = if before > 0.0 {
+            (r.served / before, r.reneged / before, deadlocks / before)
+        } else {
+            (0.0, 0.0, 0.0)
         };
         // race window (F8): mass-weighted over the checkouts' purchases (ponytail: restores
         // share it); `λ_c` is this tick's commits, restores included
@@ -1025,8 +1089,7 @@ impl Server {
             .map(|g| {
                 weight(g)
                     * race::window_s(
-                        &self.strategy,
-                        self.iso,
+                        self.race,
                         g.app.mean_s,
                         self.cost.cpu_wait_s,
                         r.wait.mean_s(),
@@ -1039,14 +1102,16 @@ impl Server {
             let total = g.lock_backlog + g.through * g.replicas;
             g.lock_served = total * fs;
             g.lock_reneged = total * fr;
-            g.lock_backlog = total - g.lock_served - g.lock_reneged;
+            g.lock_deadlock = total * fd;
+            g.lock_backlog = total - g.lock_served - g.lock_reneged - g.lock_deadlock;
             let total = g.rest_backlog + g.rest_thr * g.replicas;
             g.rest_served = total * fs;
             let reneged = total * fr;
-            g.rest_backlog = total - g.rest_served - reneged;
-            // a restore that times out at the lock runs again (P2a D7)
+            g.comp_deadlock = total * fd;
+            g.rest_backlog = total - g.rest_served - reneged - g.comp_deadlock;
+            // Failed restores run again (P2a D7).
             g.comp_timeout += reneged;
-            g.comp_retry[1] += reneged / g.replicas;
+            g.comp_retry[1] += (reneged + g.comp_deadlock) / g.replicas;
             out += g.lock_served;
             out_r += g.rest_served;
         }
@@ -1056,7 +1121,7 @@ impl Server {
             Race::None | Race::LostUpdate => 0.0,
         };
         self.q = q;
-        self.lock_frac = fate(r.reneged, arrivals);
+        self.lock_frac = fate(r.reneged + deadlocks, arrivals);
         if self.race == Race::Abort {
             // 40001 is a DB error like a lock timeout: it fails the DB try (F7)
             self.lock_frac += (1.0 - self.lock_frac) * q;
@@ -1144,13 +1209,28 @@ impl Server {
         f.confirmed += confirmed;
         add_counter(m, h.skus[0].confirmed, &mut self.confirmed, confirmed);
         let confirms: f64 = self.groups.iter().map(|g| g.conf_thr * g.replicas).sum();
+        let purchase_commits = if let Some((members, ..)) = batch {
+            let commits = decided / members;
+            let samples = self.batches.add(commits);
+            if samples > 0 {
+                m.observe_ns_n(sh.batch_size, members.round() as u64, samples);
+            }
+            commits
+        } else {
+            decided
+        };
         add_counter(
             m,
             sh.commit,
             &mut self.commits,
-            decided + restored + confirms,
+            purchase_commits + restored + confirms,
         );
-        add_counter(m, sh.abort, &mut self.aborts, r.reneged + stale + out_r * q);
+        add_counter(
+            m,
+            sh.abort,
+            &mut self.aborts,
+            r.reneged + deadlocks + stale + out_r * q,
+        );
         let through = out + out_r;
         add_counter(
             m,
@@ -1177,13 +1257,27 @@ impl Server {
             stmts += g.lock_served * st + g.rest_served * g.rs.stmts + conf * g.cf.stmts;
             commits += g.lock_served * co + g.rest_served * g.rs.commits + conf * g.cf.commits;
         }
+        if batch.is_some() {
+            // Member walks exclude the shared write; charge it once per fluid batch.
+            stmts += purchase_commits;
+            commits += purchase_commits;
+        }
         let (s, c) = (self.cost.stmt, self.cost.commit);
-        let n = stmts + commits;
+        let mut n = stmts + commits;
+        let (mut work, mut m2) = (
+            stmts * s.mean_s + commits * c.mean_s,
+            stmts * (var(s) + s.mean_s * s.mean_s) + commits * (var(c) + c.mean_s * c.mean_s),
+        );
+        if let Some(check_s) = self.deadlock_check_s {
+            let waiting = arrivals * r.wait.survival(0.0);
+            let check = check_s * self.lock.backlog;
+            n += waiting;
+            work += waiting * check;
+            m2 += waiting * check * check;
+        }
         let cpu_svc = if n > 0.0 {
-            let mean = (stmts * s.mean_s + commits * c.mean_s) / n;
-            let m2 = (stmts * (var(s) + s.mean_s * s.mean_s)
-                + commits * (var(c) + c.mean_s * c.mean_s))
-                / n;
+            let mean = work / n;
+            let m2 = m2 / n;
             Service {
                 mean_s: mean,
                 scv: if mean > 0.0 {
@@ -1580,7 +1674,17 @@ impl Group {
         ] {
             add_counter(m, hc.errors[code], &mut self.errors[code], mass);
         }
-        let errs = self.pool_timeout + self.refused + lock_err + aborted;
+        add_counter(
+            m,
+            hc.errors[DEADLOCK],
+            &mut self.deadlocks,
+            self.lock_deadlock + self.comp_deadlock,
+        );
+        let errs = self.pool_timeout
+            + self.refused
+            + lock_err
+            + aborted
+            + self.lock_deadlock / self.replicas;
         let inflow: f64 = self.comp.iter().sum();
         let retried = schedule(
             errs,
@@ -1606,7 +1710,11 @@ impl Group {
             k,
             horizon,
         );
-        let comp = self.comp_timeout + self.comp_refused + self.comp_abort + self.comp_rerun;
+        let comp = self.comp_timeout
+            + self.comp_refused
+            + self.comp_abort
+            + self.comp_rerun
+            + self.comp_deadlock;
         add_counter(
             m,
             hc.retries,
@@ -1643,11 +1751,17 @@ impl Group {
     fn retry_times(&self, e: f64) -> (f64, f64, f64) {
         let lock_err = self.lock_reneged / self.replicas;
         let aborted = self.aborted();
-        let errs = self.pool_timeout + self.refused + lock_err + aborted;
+        let errs = self.pool_timeout
+            + self.refused
+            + lock_err
+            + aborted
+            + self.lock_deadlock / self.replicas;
         let tf = if errs > 0.0 {
             let lock_s = self.db_timeout_s.max(self.w_pool.mean_s());
             // a 40001 abort comes at the lock grant: about one connection hold in
-            (self.pool_timeout * self.db_timeout_s + lock_err * lock_s + aborted * self.t_conn)
+            (self.pool_timeout * self.db_timeout_s
+                + lock_err * lock_s
+                + (aborted + self.lock_deadlock / self.replicas) * self.t_conn)
                 / errs
         } else {
             0.0
@@ -1671,8 +1785,10 @@ mod tests {
         PgCost {
             stmt: s(0.0003),
             commit: s(0.001),
+            raft: None,
             app: s(0.002),
             cpu_wait_s: 0.0,
+            shared_plain_reads: false,
         }
     }
 

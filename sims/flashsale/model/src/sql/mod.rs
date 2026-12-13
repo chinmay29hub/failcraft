@@ -49,8 +49,8 @@ use crate::resources::Servers;
 use crate::stock::{Layout, StockTable, UnitStatus};
 use crate::validate::StoreCfg;
 pub(crate) use flavor::rules;
-pub(crate) use flavor::times;
-use flavor::{deadlock_check_ns, item_wcu, lock_wait_timeout_ms, lwt, nodes, tso_time};
+pub(crate) use flavor::{deadlock_check_ns, lock_wait_timeout_ms, nodes, times};
+use flavor::{item_wcu, lwt, tso_time};
 use group_commit::Coalescer;
 use programs::{Step, confirm, expire, order_only, program_of, program_of_direct, system_read};
 
@@ -65,6 +65,8 @@ pub(crate) enum Effect {
     /// because a thread handoff calls `connect`: answering at once would recurse once per
     /// queued thread.
     TooManyClients { caller: Caller },
+    /// D13: the store is down (`unavailable`); deferred like `TooManyClients`.
+    Unavailable { caller: Caller },
     /// D8: the idempotency key holds a finished outcome; answer it without running. Deferred
     /// for the same reason as `TooManyClients`.
     Replay { attempt: u32, outcome: Outcome },
@@ -82,7 +84,7 @@ pub(crate) enum Effect {
 
 /// InnoDB's `LOCK_MAX_DEPTH_IN_DEADLOCK_CHECK`: a request that finds this many txns already
 /// waiting on the lock is treated as a deadlock (D4).
-const LOCK_MAX_DEPTH: usize = 200;
+pub(crate) const LOCK_MAX_DEPTH: usize = 200;
 
 #[derive(Clone, Copy)]
 pub(crate) enum End {
@@ -538,6 +540,14 @@ impl FlashSale {
         }
         if self.db.txns.get(t).seq != seq {
             return; // stale: the txn moved on or ended
+        }
+        let s = self.store_of(t);
+        if let Some(pause_len) = self
+            .faults
+            .pause_len(self.topo.stores[s].box_ix, ctx.now().as_ns())
+        {
+            ctx.schedule_in(pause_len, Event::StmtDone { txn: t, seq });
+            return;
         }
         let retired = self.next_seq();
         let txn = self.db.txns.get_mut(t);
@@ -1138,6 +1148,10 @@ impl FlashSale {
             _ if commit => commit_time.sample_ns(stream),
             _ => stmt_time.sample_ns(stream),
         };
+        let d = d.saturating_add(
+            self.faults
+                .extra_ns(self.topo.stores[s].box_ix, ctx.now().as_ns()),
+        );
         let txn = self.db.txns.get_mut(t);
         txn.in_service = true;
         ctx.schedule_in(
@@ -1768,10 +1782,19 @@ impl FlashSale {
         }
         self.emit_db(now, t, EvKind::Commit);
         let h = &self.hd();
-        let (commit, sku_h) = (h.stores[self.store_of(t)].commit, h.skus[k].confirmed);
+        let (commit, sku_h, bot_sku_h) = (
+            h.stores[self.store_of(t)].commit,
+            h.skus[k].confirmed,
+            h.skus[k].bot_confirmed,
+        );
         ctx.metrics.inc(commit, 1);
         if confirmed {
             ctx.metrics.inc(sku_h, 1);
+            let is_bot = order != NONE
+                && self.buyers[self.orders[order as usize].buyer as usize].bot != NONE;
+            if is_bot {
+                ctx.metrics.inc(bot_sku_h, 1);
+            }
         }
         self.sku_gauges(ctx, k);
         if holds {
@@ -1972,7 +1995,7 @@ impl FlashSale {
             return;
         }
         txn.step -= 1; // `resume` advances back onto AcquireKvLock
-        let d = self.retry_backoff_ns(c, tries);
+        let d = self.retry_backoff_ns(c, a, tries);
         let r#gen = self.attempts[a as usize].r#gen;
         ctx.schedule_in(d, Event::AppDone { attempt: a, r#gen });
     }
@@ -2124,6 +2147,118 @@ impl FlashSale {
             EvKind::Abort(AbortReason::ConnectionReset),
         );
         self.cancel_txn(ctx, t);
+    }
+
+    /// D13: aborts every live txn on store `s` (`kill` / `down` / `restart`), removing wait entries
+    /// before releasing held locks so killed waiters never wake up.
+    pub(crate) fn kill_store(&mut self, ctx: &mut Ctx<Event>, s: usize, reason: AbortReason) {
+        let now = ctx.now().as_ns();
+        let live: Vec<u32> = (0..self.db.txns.capacity_len())
+            .filter(|&t| self.db.txns.is_live(t) && self.store_of(t) == s)
+            .collect();
+        if live.is_empty() {
+            return;
+        }
+        for &t in &live {
+            self.db.txns.get_mut(t).seq = self.next_seq();
+        }
+        // Pass 1: pull non-in-service waiters from queues before releasing cores/locks.
+        for &t in &live {
+            let txn = self.db.txns.get(t);
+            if txn.in_service {
+                continue;
+            }
+            let (owner, row, node, wait) =
+                (txn.owner, txn.row as usize, usize::from(txn.node), txn.wait);
+            let sku = self.db.stock.sku_of(row as u32);
+            match wait {
+                Wait::Row => {
+                    self.db.stock.locks[row].cancel(t);
+                }
+                Wait::Gap => self.db.gap_waits.retain(|&w| w != t),
+                Wait::Batch => self.batch_leave(t),
+                Wait::Advisory => self.db.advisory[sku].waiters.retain(|&w| w != t),
+                Wait::Item => {
+                    self.items_mut(s).remove(row as u32, t);
+                }
+                Wait::Network => {}
+                Wait::None | Wait::Check(_) => {
+                    self.db.stores[s].nodes[node].remove(t);
+                    if let Some(tso) = &mut self.db.stores[s].tso {
+                        tso.remove(t);
+                    }
+                    if let Some(p) = self.owner_pooler(owner) {
+                        self.poolers[p].servers.remove(t);
+                    }
+                }
+            }
+        }
+        // Pass 2: release held cores and locks, then report Abort + Done.
+        for &t in &live {
+            let txn = self.db.txns.get(t);
+            let (owner, row, node, in_service, holds, advisory, order, kind, token) = (
+                txn.owner,
+                txn.row as usize,
+                usize::from(txn.node),
+                txn.in_service,
+                txn.holds_lock,
+                txn.advisory,
+                txn.order,
+                txn.kind,
+                txn.token,
+            );
+            let sku = self.db.stock.sku_of(row as u32);
+            if in_service {
+                if self.item_row(t).is_some() {
+                    if let Some(next) = self.items_mut(s).pop(row as u32) {
+                        self.start_service(ctx, next);
+                    }
+                } else if let Some(next) = self.db.stores[s].nodes[node].release() {
+                    self.start_service(ctx, next);
+                }
+            }
+            if holds {
+                let next = self.db.stock.locks[row].release(t);
+                self.hand_over(ctx, row, next);
+            }
+            self.release_gaps(ctx, t);
+            if advisory {
+                let session = self.session_of(t);
+                self.advisory_release(ctx, sku, session);
+            }
+            if token != 0
+                && let Caller::Attempt(a) = owner
+            {
+                let kv = self.lock_backend(a);
+                self.kv_send(
+                    ctx,
+                    kv,
+                    NONE,
+                    KvOp::CompareDel {
+                        sku: sku as u16,
+                        token,
+                    },
+                );
+            }
+            if order != NONE && kind == TxnKind::Purchase {
+                self.orders[order as usize].status = OrderStatus::Aborted;
+            }
+            self.emit_db(now, t, EvKind::Abort(reason));
+            let abort = self.hd().stores[s].abort;
+            ctx.metrics.inc(abort, 1);
+            self.server_release(ctx, t);
+            self.db.txns.remove(t);
+            match owner {
+                Caller::Attempt(a) => self.attempts[a as usize].txn = NONE,
+                Caller::Job(j) => self.jobs.get_mut(j).txn = NONE,
+                Caller::System(_) => {}
+            }
+            self.effects.push_back(Effect::Done {
+                caller: owner,
+                end: End::Aborted(reason),
+            });
+        }
+        self.store_gauges(ctx, s);
     }
 
     /// Frees `t` at commit or abort. Its advisory lock goes first (D12: transaction scope, or an

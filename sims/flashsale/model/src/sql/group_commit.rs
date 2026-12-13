@@ -190,7 +190,11 @@ impl FlashSale {
         } else {
             stmt_time
         }
-        .sample_ns(&mut st.stream);
+        .sample_ns(&mut st.stream)
+        .saturating_add(
+            self.faults
+                .extra_ns(self.topo.stores[s].box_ix, ctx.now().as_ns()),
+        );
         let txn = writer_id(sku);
         ctx.schedule_in(d, Event::StmtDone { txn, seq: 0 });
     }
@@ -199,6 +203,14 @@ impl FlashSale {
     /// the commit, the batch commits (on distributed SQL after the Raft wait, D8).
     pub(super) fn writer_done(&mut self, ctx: &mut Ctx<Event>, sku: usize) {
         let (s, node) = (self.writer_store(), self.writer_node(sku));
+        if let Some(pause_len) = self
+            .faults
+            .pause_len(self.topo.stores[s].box_ix, ctx.now().as_ns())
+        {
+            let txn = writer_id(sku);
+            ctx.schedule_in(pause_len, Event::StmtDone { txn, seq: 0 });
+            return;
+        }
         if let Some(next) = self.db.stores[s].nodes[node].release() {
             self.start_service(ctx, next);
         }
@@ -287,6 +299,7 @@ impl FlashSale {
             .apply(row, wrote, version, seq, Some(read), Some(write));
         self.replicate_row(ctx, s, row); // D11
         let mut confirmed = 0;
+        let mut bot_confirmed = 0;
         for (&m, &fate) in members.iter().zip(&fates) {
             let owner = self.db.txns.get(m).owner;
             let Caller::Attempt(a) = owner else {
@@ -302,7 +315,12 @@ impl FlashSale {
                         let id = self.insert_order(now, owner, row);
                         self.attempts[a as usize].order = id;
                         let o = &mut self.orders[id as usize];
-                        confirmed += u64::from(settle_purchase(o, &mut self.db.stock, seq, false));
+                        if settle_purchase(o, &mut self.db.stock, seq, false) {
+                            confirmed += 1;
+                            if self.buyers[o.buyer as usize].bot != NONE {
+                                bot_confirmed += 1;
+                            }
+                        }
                     }
                     self.release_gaps(ctx, m);
                     self.free(ctx, m, owner, End::Committed(Outcome::Ok));
@@ -326,13 +344,17 @@ impl FlashSale {
         self.truth
             .emit(now, store_box, first_buyer, first_attempt, EvKind::Commit);
         let h = &self.hd();
-        let (commit, batch_size, sku_h) = (
+        let (commit, batch_size, sku_h, bot_sku_h) = (
             h.stores[s].commit,
             h.stores[s].batch_size,
             h.skus[sku].confirmed,
+            h.skus[sku].bot_confirmed,
         );
         ctx.metrics.inc(commit, 1);
         ctx.metrics.inc(sku_h, confirmed);
+        if bot_confirmed > 0 {
+            ctx.metrics.inc(bot_sku_h, bot_confirmed);
+        }
         ctx.metrics.observe_ns(batch_size, members.len() as u64);
         self.sku_gauges(ctx, sku);
         let c = &mut self.db.stores[s].batches[sku];

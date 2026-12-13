@@ -175,7 +175,11 @@ fn trace_keys_encode_identity() {
     );
     assert_ne!(
         Event::Send { attempt: 7 }.trace_key(),
-        Event::ClientTimeout { attempt: 7 }.trace_key()
+        Event::ClientTimeout {
+            attempt: 7,
+            tgen: 0
+        }
+        .trace_key()
     );
 }
 
@@ -183,21 +187,24 @@ fn trace_keys_encode_identity() {
 fn backoff_bounds() {
     use failcraft_engine_core::{Xoshiro256PlusPlus, rand_core::SeedableRng};
     let mut r = Xoshiro256PlusPlus::seed_from_u64(1);
-    assert_eq!(backoff_ns(&Backoff::None {}, 3, &mut r), 0);
-    assert_eq!(backoff_ns(&Backoff::Fixed { ms: 7 }, 3, &mut r), 7_000_000);
+    assert_eq!(backoff_ns(&Backoff::None {}, 3, 0, &mut r), 0);
+    assert_eq!(
+        backoff_ns(&Backoff::Fixed { ms: 7 }, 3, 0, &mut r),
+        7_000_000
+    );
     let e = Backoff::Exponential {
         base_ms: 50,
         cap_ms: 500,
     };
     assert_eq!(
-        [1, 2, 3, 4, 5, 64].map(|n| backoff_ns(&e, n, &mut r)),
+        [1, 2, 3, 4, 5, 64].map(|n| backoff_ns(&e, n, 0, &mut r)),
         [50, 100, 200, 400, 500, 500].map(|ms| ms * 1_000_000)
     );
     let j = Backoff::FullJitter {
         base_ms: 200,
         cap_ms: 2000,
     };
-    assert!((1..=10).all(|n| backoff_ns(&j, n, &mut r) <= 2_000_000_000));
+    assert!((1..=10).all(|n| backoff_ns(&j, n, 0, &mut r) <= 2_000_000_000));
 }
 
 #[test]

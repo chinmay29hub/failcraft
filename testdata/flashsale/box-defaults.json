@@ -313,5 +313,49 @@
         "ns": 2000000000
       }
     }
+  },
+  "bots": {},
+  "cdn": {
+    "edge_time": { "kind": "constant", "ns": 2000000 },
+    "ttl_ms": 1000,
+    "stale_ms": 5000,
+    "swr": "async",
+    "collapsing": true,
+    "cacheable": true,
+    "hit_for_miss": false,
+    "origin_time": { "kind": "constant", "ns": 40000000 },
+    "origin_concurrency": 8
+  },
+  "bot_filter": {
+    "inspect_time": { "kind": "constant", "ns": 1000000 },
+    "detect_prob": 0.9,
+    "false_positive_prob": 0.02,
+    "action": { "kind": "deny" }
+  },
+  "rate_limiter": {
+    "algorithm": "token_bucket",
+    "rate_per_s": 100,
+    "burst": 50,
+    "window_ms": 1000,
+    "scope": { "kind": "global" },
+    "on_backend_down": "fail_open",
+    "backend_rtt": { "kind": "constant", "ns": 0 }
+  },
+  "waiting_room": {
+    "mode": "fair_timestamp",
+    "outflow_per_s": 200,
+    "session_ms": 120000,
+    "poll_ms": 1000,
+    "datacenters": 1,
+    "sync_ms": 1000,
+    "verify_at_checkout": true
+  },
+  "lottery": {
+    "entry_window_ms": 5000,
+    "tokens": 500,
+    "dedupe": true,
+    "token_ttl_ms": 300000,
+    "notify": { "kind": "constant", "ns": 0 },
+    "verify_at_checkout": true
   }
 }

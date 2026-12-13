@@ -1,9 +1,9 @@
 //! Per-kind value checks (graph rule 12): positives, probabilities, distributions and caps.
 
 use failcraft_schema::{
-    Backoff, BoxConfig, Broker, Capture, CheckoutConfig, Dist, DsqlFlavor, GcPause, NosqlFlavor,
-    OutboxMode, PaymentConfig, PendingMode, PoolerFlavor, Replication, RetryPolicy, StockStrategy,
-    Webhooks, WorkerConfig,
+    Backoff, BoxConfig, Broker, Capture, CheckoutConfig, Dist, DsqlFlavor, FilterAction, GcPause,
+    NosqlFlavor, OutboxMode, PaymentConfig, PendingMode, PoolerFlavor, RateAlgorithm, RateScope,
+    Replication, RetryPolicy, StockStrategy, Webhooks, WorkerConfig,
 };
 
 /// u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
@@ -58,11 +58,19 @@ pub(crate) fn dist(who: &str, field: &str, d: &Dist) -> Result<(), String> {
 
 pub(crate) fn retry(who: &str, field: &str, r: &RetryPolicy) -> Result<(), String> {
     positive(who, &format!("{field}.max_attempts"), r.max_attempts)?;
-    if let Backoff::Exponential { base_ms, cap_ms } | Backoff::FullJitter { base_ms, cap_ms } =
-        r.backoff
+    if let Backoff::Exponential { base_ms, cap_ms }
+    | Backoff::FullJitter { base_ms, cap_ms }
+    | Backoff::DecorrelatedJitter { base_ms, cap_ms } = r.backoff
         && base_ms > cap_ms
     {
         return Err(format!("{who}: {field}.backoff base_ms must be ≤ cap_ms"));
+    }
+    Ok(())
+}
+
+pub(crate) fn range(who: &str, field: &str, v: u32, min: u32, max: u32) -> Result<(), String> {
+    if v < min || v > max {
+        return Err(format!("{who}: {field} must be in {min}..={max}"));
     }
     Ok(())
 }
@@ -340,6 +348,69 @@ pub(crate) fn check_box(id: &str, config: &BoxConfig) -> Result<(), String> {
         | BoxConfig::HealthProbes(_)
         | BoxConfig::Gateway(_)
         | BoxConfig::ServiceMesh(_)
-        | BoxConfig::Chaos(_) => Ok(()),
+        | BoxConfig::Chaos(_)
+        | BoxConfig::Bots {} => Ok(()),
+        BoxConfig::Cdn(c) => {
+            dist(id, "edge_time", &c.edge_time)?;
+            if c.cacheable {
+                positive(id, "ttl_ms", c.ttl_ms)?;
+            }
+            dist(id, "origin_time", &c.origin_time)?;
+            positive(id, "origin_concurrency", c.origin_concurrency)
+        }
+        BoxConfig::BotFilter(c) => {
+            dist(id, "inspect_time", &c.inspect_time)?;
+            prob(id, "detect_prob", c.detect_prob)?;
+            prob(id, "false_positive_prob", c.false_positive_prob)?;
+            match &c.action {
+                FilterAction::Deny {} => Ok(()),
+                FilterAction::Challenge {
+                    abandon_prob,
+                    solve_time,
+                } => {
+                    prob(id, "action.abandon_prob", *abandon_prob)?;
+                    dist(id, "action.solve_time", solve_time)
+                }
+                FilterAction::Tarpit { delay_ms } => positive(id, "delay_ms", *delay_ms),
+            }
+        }
+        BoxConfig::RateLimiter(c) => {
+            range(id, "rate_per_s", c.rate_per_s, 1, 1_000_000)?;
+            if matches!(
+                c.algorithm,
+                RateAlgorithm::FixedWindow | RateAlgorithm::SlidingWindow
+            ) && u64::from(c.rate_per_s) * u64::from(c.window_ms) < 1000
+            {
+                return Err(format!(
+                    "{id}: window holds no request (rate_per_s × window_ms < 1000)"
+                ));
+            }
+            if let RateScope::PerInstance { instances } = c.scope {
+                range(id, "instances", instances, 1, 1024)?;
+            }
+            dist(id, "backend_rtt", &c.backend_rtt)?;
+            if let Some(ms) = c.retry_after_ms {
+                positive(id, "retry_after_ms", ms)?;
+            }
+            Ok(())
+        }
+        BoxConfig::WaitingRoom(c) => {
+            range(id, "outflow_per_s", c.outflow_per_s, 1, 1_000_000)?;
+            if let Some(m) = c.max_active {
+                positive(id, "max_active", m)?;
+            }
+            positive(id, "session_ms", c.session_ms)?;
+            if c.poll_ms < 100 {
+                return Err(format!("{id}: poll_ms must be ≥ 100"));
+            }
+            range(id, "datacenters", c.datacenters, 1, 64)?;
+            positive(id, "sync_ms", c.sync_ms)
+        }
+        BoxConfig::Lottery(c) => {
+            positive(id, "entry_window_ms", c.entry_window_ms)?;
+            positive(id, "tokens", c.tokens)?;
+            positive(id, "token_ttl_ms", c.token_ttl_ms)?;
+            dist(id, "notify", &c.notify)
+        }
     }
 }

@@ -12,7 +12,9 @@
         "throttled",
         "cas_timeout",
         "fencing",
-        "connection_reset"
+        "connection_reset",
+        "unavailable",
+        "connection_lost"
       ],
       "type": "string"
     },
@@ -715,7 +717,12 @@
         "sold_out",
         "limit_exceeded",
         "error",
-        "client_timeout"
+        "client_timeout",
+        "throttled",
+        "blocked",
+        "not_selected",
+        "not_started",
+        "abandoned"
       ],
       "type": "string"
     },

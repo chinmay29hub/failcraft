@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -239,32 +238,39 @@ func TestTargetsFor(t *testing.T) {
 	}
 }
 
-func TestLoad(t *testing.T) {
-	dir := t.TempDir()
-	write := func(name, body string) string {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return p
+func TestFromScenario(t *testing.T) {
+	fs, err := FromScenario([]byte(`{"buyers":{"count":1}}`))
+	if err != nil || fs != nil {
+		t.Fatalf("missing faults = %+v, %v", fs, err)
 	}
-	fs, err := Load(write("ok.json", `[{"at_ms":500,"role":"stock_store","kind":"pause","duration_ms":1000}]`))
-	if err != nil || len(fs) != 1 || fs[0].AtMS != 500 || fs[0].Kind != "pause" {
-		t.Fatalf("Load = %+v, %v", fs, err)
+	const pause = `{"at_ms":500,"target":"stock_store","kind":{"kind":"pause","duration_ms":1000}}`
+	const latency = `{"at_ms":1500,"target":"payment_provider","kind":{"kind":"latency","duration_ms":300,"latency_ms":20,"jitter_ms":2}}`
+	const restart = `{"at_ms":2000,"target":"stock_store","kind":{"kind":"restart","duration_ms":500}}`
+	fs, err = FromScenario([]byte(`{"faults":[` + pause + "," + latency + "," + restart + `]}`))
+	want := []Fault{
+		{AtMS: 500, Role: "stock_store", Kind: "pause", DurationMS: 1000},
+		{AtMS: 1500, Role: "payment_provider", Kind: "latency", DurationMS: 300, LatencyMS: 20, JitterMS: 2},
+		{AtMS: 2000, Role: "stock_store", Kind: "restart", DurationMS: 500},
 	}
-	for name, body := range map[string]string{
-		"unknown.json":  `[{"at_ms":1,"role":"stock_store","kind":"pause","duration_ms":1,"color":"red"}]`,
-		"object.json":   `{"at_ms":1}`,
-		"trailing.json": `[] []`,
-		"many.json":     "[" + strings.Repeat(`{"role":"stock_store","kind":"kill"},`, 100) + `{"role":"stock_store","kind":"kill"}]`,
-		"big.json":      "[" + strings.Repeat(" ", maxFileBytes) + "]",
+	if err != nil || !slices.Equal(fs, want) {
+		t.Fatalf("FromScenario = %+v, %v; want %+v", fs, err, want)
+	}
+	for _, tc := range []struct{ name, list, want string }{
+		{"simulation only", `[` + pause + `,{"at_ms":900,"target":"stock_store","kind":{"kind":"failover"}}]`,
+			"fault 1: kind failover is simulation only (real mode runs latency, down, pause, kill, restart)"},
+		{"unknown param", `[{"at_ms":1,"target":"stock_store","kind":{"kind":"pause","duration_ms":1,"loss_pct":2}}]`,
+			`fault 0: json: unknown field "loss_pct"`},
+		{"flat kind", `[{"at_ms":1,"target":"stock_store","kind":"kill"}]`, "fault 0:"},
+		{"missing timestamp", `[{"target":"stock_store","kind":{"kind":"kill"}}]`, "fault 0: expected at_ms"},
+		{"wrong type", `{}`, "scenario.faults:"},
+		{"null list", `null`, "scenario.faults: expected an array"},
+		{"too many", "[" + strings.Repeat(pause+",", maxFaults) + pause + "]", "at most 100 faults"},
 	} {
-		if _, err := Load(write(name, body)); err == nil {
-			t.Errorf("%s: want an error", name)
-		}
-	}
-	if _, err := Load(filepath.Join(dir, "missing.json")); err == nil {
-		t.Error("missing file: want an error")
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := FromScenario([]byte(`{"faults":` + tc.list + "}")); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }
 

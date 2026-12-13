@@ -24,7 +24,12 @@ sources:
 
 ## Settings
 
-Planned: window length, number of tokens issued relative to stock, whether entries are deduplicated per buyer, and token validity.
+- `entry_window_ms` (u32, ms, `> 0`): entry collection window `[0, entry_window_ms)`.
+- `tokens` (u32, `> 0`): invite tokens drawn at the end of the entry window.
+- `dedupe` (bool): deduplicate multiple entries from the same identity.
+- `token_ttl_ms` (u32, ms, `> 0`): validity window of an issued invite token after the draw.
+- `notify` (Dist, ns): delay between draw completion and winner checkout arrival.
+- `verify_at_checkout` (bool): checkout rejects requests lacking a valid invite token.
 
 ## Failure modes
 

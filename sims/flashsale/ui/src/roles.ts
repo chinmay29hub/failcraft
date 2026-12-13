@@ -4,6 +4,7 @@ import { type BoxKind, CATALOGUE } from "./catalogue";
 const SQL: readonly BoxKind[] = ["postgres", "mysql", "distributed_sql"];
 const DB: readonly BoxKind[] = [...SQL, "connection_pooler"];
 const STOCK: readonly BoxKind[] = [...SQL, "nosql", "cache_kv", "connection_pooler"];
+const EDGE: readonly BoxKind[] = ["cdn", "bot_filter", "rate_limiter", "waiting_room", "lottery"];
 
 const expand = (
   from: BoxKind,
@@ -13,7 +14,7 @@ const expand = (
 
 /** Allowed (from kind, role, to kind) links; mirrors `ROLE_TABLE` in validate.rs. */
 export const ROLE_TABLE: readonly (readonly [BoxKind, Role, BoxKind])[] = [
-  ...expand("buyers", "http", ["load_balancer", "checkout", "gateway"]),
+  ...expand("buyers", "http", ["load_balancer", "checkout", "gateway", ...EDGE]),
   ...expand("load_balancer", "http", ["load_balancer", "checkout", "gateway"]),
   ...expand("gateway", "http", ["load_balancer", "checkout"]),
   ...expand("deployment", "manages", ["checkout", "worker"]),
@@ -37,6 +38,11 @@ export const ROLE_TABLE: readonly (readonly [BoxKind, Role, BoxKind])[] = [
   ["reconciler", "payment_provider", "payment"],
   ...expand("reservation_expiry", "order_store", DB),
   ...expand("reservation_expiry", "stock_store", STOCK),
+  ...expand("bots", "http", ["load_balancer", "checkout", ...EDGE]),
+  ...EDGE.flatMap((from) =>
+    expand(from, "http", [...EDGE.filter((to) => to !== from), "load_balancer", "checkout"]),
+  ),
+  ["rate_limiter", "ratelimit_backend", "cache_kv"],
 ];
 
 export const ROLE_LABEL: Record<Role, string> = {
@@ -53,6 +59,7 @@ export const ROLE_LABEL: Record<Role, string> = {
   scales: "scales",
   probes: "probes",
   sidecar: "sidecar",
+  ratelimit_backend: "rate-limit backend",
 };
 
 export const rolesFor = (from: BoxKind, to: BoxKind): Role[] =>
@@ -75,8 +82,12 @@ function checkRoleRules(
 ): string | null {
   const existing = d.links.find((l) => l.from === from && l.role === role);
   if (existing) {
-    if (role === "http" && aKind === "buyers")
+    if (role === "http" && (aKind === "buyers" || aKind === "bots" || EDGE.includes(aKind))) {
       return `${from} already has an HTTP link (${existing.to}).`;
+    }
+    if (role === "ratelimit_backend") {
+      return `${from} already has a rate-limit backend (${existing.to}).`;
+    }
     if (role === "stock_store") return `${from} already has a stock store (${existing.to}).`;
     if (role === "payment_provider")
       return `${from} already has a payment provider (${existing.to}).`;

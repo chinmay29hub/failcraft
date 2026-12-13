@@ -39,6 +39,7 @@ sources:
 - `restart_ms`: downtime before a crashed worker replica restarts (u32, ms)
 - `poison_prob`: probability per message that every delivery fails and nacks immediately (f64, 0 to 1)
 - `payment_retry`: optional retry policy for payment `500` errors, `429` rate limits, and unknown outcomes (`RetryPolicy`, defaults to 1 attempt with `none` backoff)
+- `reject_before_start`: rejects jobs running before `sale.start_ms` when `true` (bool, defaults to `false`)
 
 ## Failure modes
 

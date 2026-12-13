@@ -1,8 +1,8 @@
 mod common;
 
 use common::{
-    base_design, base_scenario, buyers, checkout_box, design, flow_request, pg_box, preset,
-    request, scenario_file, set, testdata, try_build,
+    base_design, base_scenario, buyers, checkout_box, design, edge_design, flow_request, pg_box,
+    preset, request, scenario_file, set, testdata, try_build,
 };
 use failcraft_schema::{EngineKind, FlashSaleParams, Isolation};
 use failcraft_sim_flashsale::{CAPABILITIES, Target, parse_and_validate, validate};
@@ -652,7 +652,7 @@ fn topology_resolves_preset_08() {
 fn box_defaults_cover_every_kind_and_swaps_validate() {
     let d = testdata("flashsale/box-defaults.json");
     let kinds: Vec<&str> = d.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(kinds.len(), 22);
+    assert_eq!(kinds.len(), 28);
     for kind in ["mysql", "distributed_sql", "nosql"] {
         let mut design = preset("04-conditional-update");
         let mut b = d[kind].clone();
@@ -727,7 +727,7 @@ fn rejects_invalid_p2b_designs() {
                 s["faults"] =
                     json!([{"at_ms":1000,"target":"order_store","kind":{"kind":"failover"}}])
             }),
-            "scenario: failover of pg (postgres) arrives in P2c",
+            "fault 0: failover is not supported on role order_store",
         ),
         (
             "failover without replication",
@@ -840,4 +840,306 @@ fn kv_stock_store_builds() {
     );
     try_build(&request(d, base_scenario(), "000000000000002a", 1000))
         .unwrap_or_else(|e| panic!("{e}"));
+}
+
+fn cdn_box(id: &str) -> Value {
+    json!({
+        "id": id, "kind": "cdn",
+        "edge_time": {"kind": "constant", "ns": 1_000_000},
+        "ttl_ms": 1000, "stale_ms": 500, "swr": "async",
+        "collapsing": true, "cacheable": true, "hit_for_miss": false,
+        "origin_time": {"kind": "constant", "ns": 2_000_000}, "origin_concurrency": 4
+    })
+}
+
+fn filter_box(id: &str) -> Value {
+    json!({
+        "id": id, "kind": "bot_filter",
+        "inspect_time": {"kind": "constant", "ns": 500_000},
+        "detect_prob": 0.9, "false_positive_prob": 0.01,
+        "action": {"kind": "deny"}
+    })
+}
+
+fn limiter_box(id: &str) -> Value {
+    json!({
+        "id": id, "kind": "rate_limiter",
+        "algorithm": "token_bucket", "rate_per_s": 1000, "burst": 50, "window_ms": 1000,
+        "scope": {"kind": "global"}, "on_backend_down": "fail_open",
+        "backend_rtt": {"kind": "constant", "ns": 500_000}
+    })
+}
+
+fn room_box(id: &str) -> Value {
+    json!({
+        "id": id, "kind": "waiting_room",
+        "mode": "fifo", "outflow_per_s": 500, "max_active": 400,
+        "session_ms": 60_000, "poll_ms": 1000, "datacenters": 2, "sync_ms": 500,
+        "verify_at_checkout": true
+    })
+}
+
+fn lottery_box(id: &str) -> Value {
+    json!({
+        "id": id, "kind": "lottery",
+        "entry_window_ms": 5000, "tokens": 500, "dedupe": true,
+        "token_ttl_ms": 60_000, "notify": {"kind": "constant", "ns": 100_000_000},
+        "verify_at_checkout": true
+    })
+}
+
+fn bots_box(id: &str) -> Value {
+    json!({"id": id, "kind": "bots"})
+}
+
+fn bots_scenario() -> Value {
+    json!({
+        "count": 10, "accounts_per_bot": 5,
+        "arrival": {"kind": "uniform", "window_ms": 1000},
+        "attempts_per_account": 2,
+        "gap": {"kind": "constant", "ns": 10_000_000},
+        "solve_prob": 0.1, "adapt": true
+    })
+}
+
+#[test]
+fn accepts_edge_chains() {
+    let mut d = edge_design(&[
+        cdn_box("cdn"),
+        filter_box("filter"),
+        limiter_box("limiter"),
+        room_box("room"),
+        lottery_box("draw"),
+    ]);
+    add_box(&mut d, bots_box("bots"));
+    add_link(&mut d, "bots", "lb", "http");
+    let mut s = base_scenario();
+    s["bots"] = bots_scenario();
+    let (_, topo) = parse_and_validate(&request(d, s, "000000000000002a", 1000)).unwrap();
+    assert_eq!(topo.chains[0].hops.len(), 5);
+    assert_eq!(topo.chains[0].core, topo.front);
+    assert!(topo.chains[1].hops.is_empty());
+    assert_eq!(topo.box_ids[topo.bots.unwrap()].as_str(), "bots");
+}
+
+#[test]
+fn rejects_invalid_edge_designs() {
+    let edge_5 = || {
+        edge_design(&[
+            cdn_box("cdn"),
+            filter_box("filter"),
+            limiter_box("limiter"),
+            room_box("room"),
+            lottery_box("draw"),
+        ])
+    };
+    let cases: Vec<(&'static str, Mutation, &'static str)> = vec![
+        (
+            "lb to edge",
+            Box::new(|d, _| add_link(d, "lb", "room", "http")),
+            "lb: http link to room (waiting_room) not allowed",
+        ),
+        (
+            "edge missing http",
+            Box::new(|d, _| drop_link(d, "room", "draw")),
+            "room: needs exactly one http link",
+        ),
+        (
+            "two rooms",
+            Box::new(|d, _| {
+                add_box(d, room_box("room2"));
+                relink(d, "limiter", "room", "room2");
+                add_link(d, "room2", "room", "http");
+            }),
+            "design: at most one waiting_room box",
+        ),
+        (
+            "orphan edge",
+            Box::new(|d, _| {
+                relink(d, "buyers", "cdn", "filter");
+                drop_link(d, "cdn", "filter");
+                add_link(d, "cdn", "lb", "http");
+            }),
+            "cdn: not reachable from buyers or bots",
+        ),
+        (
+            "bots without spec",
+            Box::new(|d, _| {
+                add_box(d, bots_box("bots"));
+                add_link(d, "bots", "lb", "http");
+            }),
+            "design: a bots box needs scenario.bots",
+        ),
+        (
+            "spec without bots box",
+            Box::new(|_, s| {
+                s["bots"] = bots_scenario();
+            }),
+            "scenario: bots needs a bots box",
+        ),
+        (
+            "rate 0",
+            Box::new(|d, _| set(d, "/boxes/3/rate_per_s", json!(0))),
+            "limiter: rate_per_s must be in 1..=1000000",
+        ),
+        (
+            "window too small",
+            Box::new(|d, _| {
+                set(d, "/boxes/3/algorithm", json!("fixed_window"));
+                set(d, "/boxes/3/rate_per_s", json!(1));
+                set(d, "/boxes/3/window_ms", json!(500));
+            }),
+            "limiter: window holds no request (rate_per_s × window_ms < 1000)",
+        ),
+        (
+            "retry_after_ms 0",
+            Box::new(|d, _| set(d, "/boxes/3/retry_after_ms", json!(0))),
+            "limiter: retry_after_ms must be > 0",
+        ),
+        (
+            "poll 1",
+            Box::new(|d, _| set(d, "/boxes/4/poll_ms", json!(1))),
+            "room: poll_ms must be ≥ 100",
+        ),
+        (
+            "shuffled_prequeue without sale",
+            Box::new(|d, _| set(d, "/boxes/4/mode", json!("shuffled_prequeue"))),
+            "room: shuffled_prequeue needs scenario.sale",
+        ),
+        (
+            "ttl 0 cacheable",
+            Box::new(|d, _| set(d, "/boxes/1/ttl_ms", json!(0))),
+            "cdn: ttl_ms must be > 0",
+        ),
+        (
+            "zero patience",
+            Box::new(|_, s| set(s, "/buyers/patience_ms", json!(0))),
+            "scenario: buyers.patience_ms must be > 0",
+        ),
+    ];
+    for (name, mutate, want) in cases {
+        let mut d = edge_5();
+        let mut s = base_scenario();
+        mutate(&mut d, &mut s);
+        let got = parse_and_validate(&request(d, s, "000000000000002a", 1000))
+            .err()
+            .unwrap_or_else(|| panic!("{name}: expected Err"));
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+#[test]
+fn rejects_invalid_faults() {
+    let too_many: Vec<Value> = (0..101)
+        .map(|i| json!({"at_ms": i * 10, "target": "stock_store", "kind": {"kind": "pause", "duration_ms": 5}}))
+        .collect();
+    let cases = vec![
+        (
+            "too many",
+            Value::Array(too_many),
+            "scenario: at most 100 faults",
+        ),
+        (
+            "fault on http",
+            json!([{"at_ms": 0, "target": "http", "kind": {"kind": "down", "duration_ms": 10}}]),
+            "fault 0: role http cannot be faulted",
+        ),
+        (
+            "absent role",
+            json!([{"at_ms": 0, "target": "ratelimit_backend", "kind": {"kind": "down", "duration_ms": 10}}]),
+            "fault 0: role ratelimit_backend has no target in this design",
+        ),
+        (
+            "failover on payment",
+            json!([{"at_ms": 0, "target": "payment_provider", "kind": {"kind": "failover"}}]),
+            "fault 0: failover is not supported on role payment_provider",
+        ),
+        (
+            "latency 0",
+            json!([{"at_ms": 0, "target": "stock_store", "kind": {"kind": "latency", "duration_ms": 10, "latency_ms": 0}}]),
+            "fault 0: latency needs latency_ms > 0",
+        ),
+        (
+            "down duration 0",
+            json!([{"at_ms": 0, "target": "stock_store", "kind": {"kind": "down", "duration_ms": 0}}]),
+            "fault 0: down needs duration_ms > 0",
+        ),
+        (
+            "time cap",
+            json!([{"at_ms": 86_400_001, "target": "stock_store", "kind": {"kind": "kill"}}]),
+            "fault 0: at_ms and duration_ms must be ≤ 86400000",
+        ),
+        (
+            "overlap",
+            json!([
+                {"at_ms": 100, "target": "stock_store", "kind": {"kind": "pause", "duration_ms": 500}},
+                {"at_ms": 599, "target": "stock_store", "kind": {"kind": "down", "duration_ms": 100}}
+            ]),
+            "fault 1: overlaps fault 0 on role stock_store",
+        ),
+    ];
+    for (name, faults, want) in cases {
+        let d = preset("04-conditional-update");
+        let mut s = base_scenario();
+        s["faults"] = faults;
+        let got = parse_and_validate(&request(d, s, "000000000000002a", 1000))
+            .err()
+            .unwrap_or_else(|| panic!("{name}: expected Err"));
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+#[test]
+fn adjacent_faults_are_not_overlaps() {
+    let d = preset("04-conditional-update");
+    let mut s = base_scenario();
+    s["faults"] = json!([
+        {"at_ms": 1000, "target": "stock_store", "kind": {"kind": "pause", "duration_ms": 1000}},
+        {"at_ms": 2000, "target": "stock_store", "kind": {"kind": "pause", "duration_ms": 1000}}
+    ]);
+    assert!(parse_and_validate(&request(d, s, "000000000000002a", 5000)).is_ok());
+}
+
+#[test]
+fn identity_cap_boundary() {
+    let mut d = base_design();
+    add_box(&mut d, bots_box("bots"));
+    add_link(&mut d, "bots", "lb", "http");
+    let mut s = base_scenario();
+    s["bots"] = json!({
+        "count": 1, "accounts_per_bot": 500,
+        "arrival": {"kind": "uniform", "window_ms": 1000},
+        "attempts_per_account": 1, "gap": {"kind": "constant", "ns": 1000},
+        "solve_prob": 0.0, "adapt": false
+    });
+    set(&mut s, "/buyers/count", json!(4_999_500));
+    assert!(parse_and_validate(&request(d.clone(), s.clone(), "000000000000002a", 1000)).is_ok());
+    set(&mut s, "/buyers/count", json!(4_999_501));
+    assert_eq!(
+        parse_and_validate(&request(d, s, "000000000000002a", 1000)).unwrap_err(),
+        "scenario: buyers.count + bots.count × bots.accounts_per_bot must be ≤ 5000000"
+    );
+}
+
+#[test]
+fn fault_targets_follow_links() {
+    let d = preset("04-conditional-update");
+    let mut s = base_scenario();
+    s["faults"] = json!([
+        {"at_ms": 100, "target": "stock_store", "kind": {"kind": "pause", "duration_ms": 50}},
+        {"at_ms": 100, "target": "payment_provider", "kind": {"kind": "down", "duration_ms": 50}}
+    ]);
+    let (_, topo) = parse_and_validate(&request(d, s, "000000000000002a", 1000)).unwrap();
+    let pg = topo
+        .box_ids
+        .iter()
+        .position(|x| x.as_str() == "pg")
+        .unwrap();
+    let pay = topo
+        .box_ids
+        .iter()
+        .position(|x| x.as_str() == "pay")
+        .unwrap();
+    assert_eq!(topo.faults[0].targets, vec![pg]);
+    assert_eq!(topo.faults[1].targets, vec![pay]);
 }

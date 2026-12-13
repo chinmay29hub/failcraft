@@ -28,7 +28,15 @@ sources:
 
 ## Settings
 
-Planned: cache hit ratio or TTL, collapsing on or off, stale-while-revalidate mode (none, naive, async), and object cacheability. Cache-stampede protection (leases or XFetch) is a scenario-level toggle (spec 7.4).
+- `edge_time` (Dist, ns): edge cache lookup latency.
+- `ttl_ms` (u32, ms): fresh cache object TTL (`> 0` when `cacheable` is true).
+- `stale_ms` (u32, ms): stale grace window after TTL expiry.
+- `swr` (`none`, `naive`, `async`): stale-while-revalidate behaviour during `stale_ms`.
+- `collapsing` (bool): collapse concurrent misses/revalidations into one origin fetch.
+- `cacheable` (bool): whether origin responses are cached by the CDN.
+- `hit_for_miss` (bool): bypass request collapsing when `cacheable` is false.
+- `origin_time` (Dist, ns): origin fetch latency per request.
+- `origin_concurrency` (u32, `> 0`): concurrent FIFO origin fetch slots.
 
 ## Failure modes
 

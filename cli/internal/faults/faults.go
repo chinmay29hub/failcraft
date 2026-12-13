@@ -8,8 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -23,7 +21,6 @@ import (
 
 const (
 	maxFaults     = 100
-	maxFileBytes  = 1 << 20
 	maxMS         = 24 * 60 * 60 * 1000 // a day; keeps at_ms and duration_ms far from overflowing time.Duration
 	revertTimeout = 30 * time.Second
 )
@@ -70,33 +67,91 @@ func TargetsFor(d flashsale.Design, ownStore bool) map[string]Target {
 	return out
 }
 
-// Load reads a fault list: a JSON array of at most 100 faults in a file of at most 1 MiB, unknown fields refused.
-func Load(path string) ([]Fault, error) {
-	f, err := os.Open(path) //nolint:gosec // the path is the user's own --faults argument
-	if err != nil {
-		return nil, err
+// FromScenario reads the scenario's fault timeline without interpreting its other settings.
+func FromScenario(scenario json.RawMessage) ([]Fault, error) {
+	var source struct {
+		Faults json.RawMessage `json:"faults"`
 	}
-	defer func() { _ = f.Close() }()
-	b, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
-	if err != nil {
-		return nil, err
+	if err := json.Unmarshal(scenario, &source); err != nil {
+		return nil, fmt.Errorf("scenario: %w", err)
 	}
-	if len(b) > maxFileBytes {
-		return nil, fmt.Errorf("faults file %s is larger than %d bytes", path, maxFileBytes)
+	if source.Faults == nil {
+		return nil, nil
 	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	var fs []Fault
-	if err := dec.Decode(&fs); err != nil {
-		return nil, fmt.Errorf("faults file %s: %w", path, err)
+	var entries []json.RawMessage
+	if err := json.Unmarshal(source.Faults, &entries); err != nil {
+		return nil, fmt.Errorf("scenario.faults: %w", err)
 	}
-	if dec.Decode(&struct{}{}) != io.EOF {
-		return nil, fmt.Errorf("faults file %s: unexpected data after the array", path)
+	if entries == nil {
+		return nil, errors.New("scenario.faults: expected an array")
 	}
-	if len(fs) > maxFaults {
-		return nil, fmt.Errorf("faults file %s: at most %d faults, got %d", path, maxFaults, len(fs))
+	if len(entries) > maxFaults {
+		return nil, fmt.Errorf("at most %d faults, got %d", maxFaults, len(entries))
+	}
+	fs := make([]Fault, 0, len(entries))
+	for i, entry := range entries {
+		f, err := scenarioFault(entry)
+		if err != nil {
+			return nil, fmt.Errorf("fault %d: %w", i, err)
+		}
+		fs = append(fs, f)
 	}
 	return fs, nil
+}
+
+func decodeStrict(data json.RawMessage, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode(dst)
+}
+
+func scenarioFault(entry json.RawMessage) (Fault, error) {
+	var raw struct {
+		AtMS   *uint32         `json:"at_ms"`
+		Target string          `json:"target"`
+		Kind   json.RawMessage `json:"kind"`
+	}
+	if err := decodeStrict(entry, &raw); err != nil {
+		return Fault{}, err
+	}
+	if raw.AtMS == nil || raw.Target == "" || raw.Kind == nil {
+		return Fault{}, errors.New("expected at_ms, target and kind")
+	}
+	var tag struct {
+		Kind string `json:"kind"`
+	}
+	if err := json.Unmarshal(raw.Kind, &tag); err != nil {
+		return Fault{}, err
+	}
+	if tag.Kind == "" {
+		return Fault{}, errors.New("kind.kind is required")
+	}
+	f := Fault{AtMS: uint64(*raw.AtMS), Role: raw.Target, Kind: tag.Kind}
+	switch tag.Kind {
+	case "latency":
+		var p struct {
+			Kind       string `json:"kind"`
+			DurationMS uint32 `json:"duration_ms"`
+			LatencyMS  uint32 `json:"latency_ms"`
+			JitterMS   uint32 `json:"jitter_ms"`
+		}
+		if err := decodeStrict(raw.Kind, &p); err != nil {
+			return Fault{}, err
+		}
+		f.DurationMS, f.LatencyMS, f.JitterMS = uint64(p.DurationMS), p.LatencyMS, p.JitterMS
+	case "down", "pause", "kill", "restart":
+		var p struct {
+			Kind       string `json:"kind"`
+			DurationMS uint32 `json:"duration_ms"`
+		}
+		if err := decodeStrict(raw.Kind, &p); err != nil {
+			return Fault{}, err
+		}
+		f.DurationMS = uint64(p.DurationMS)
+	default:
+		return Fault{}, fmt.Errorf("kind %s is simulation only (real mode runs latency, down, pause, kill, restart)", tag.Kind)
+	}
+	return f, nil
 }
 
 // Validate checks every fault against the role targets of the design. Errors read "fault <i>: <reason>".
@@ -196,19 +251,18 @@ func (x *Executor) apply(ctx context.Context, f Fault) (revert revertFn, revertK
 			return nil, "", err
 		}
 		return func(ctx context.Context) error { return x.Docker.ComposeUnpause(ctx, x.Project, t.Services...) }, "unpause", nil
-	case "kill":
+	case "kill", "restart":
 		if err := x.Docker.ComposeKill(ctx, x.Project, t.Services...); err != nil {
 			return nil, "", err
 		}
-		if f.DurationMS == 0 {
-			return nil, "", nil
+		start := func(ctx context.Context) error { return x.Docker.ComposeStart(ctx, x.Project, t.Services...) }
+		if f.DurationMS > 0 {
+			return start, "start", nil
 		}
-		return func(ctx context.Context) error { return x.Docker.ComposeStart(ctx, x.Project, t.Services...) }, "start", nil
-	case "restart":
-		if err := x.Docker.ComposeKill(ctx, x.Project, t.Services...); err != nil {
-			return nil, "", err
+		if f.Kind == "restart" {
+			return nil, "", start(ctx)
 		}
-		return nil, "", x.Docker.ComposeStart(ctx, x.Project, t.Services...)
+		return nil, "", nil
 	}
 	return nil, "", fmt.Errorf("unknown kind %s", f.Kind)
 }

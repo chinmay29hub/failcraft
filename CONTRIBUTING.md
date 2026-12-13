@@ -52,7 +52,7 @@ engine/registry/                   # failcraft-registry: the sim table and engin
 engine/wasm/                       # failcraft-engine-wasm: wasm-bindgen bindings
 engine/wasi/                       # failcraft-engine-wasi: the WASI build of the engine the CLI runs through wazero
 sims/toy/model/                    # failcraft-sim-toy: the toy queue simulation
-sims/flashsale/model/              # failcraft-sim-flashsale: model (sql/, kv, pooler, queue/, k8s/, nosql, replica, outbox, reconciler, expiry, worker, payment, fakepay, faults), checks, metrics, tests
+sims/flashsale/model/              # failcraft-sim-flashsale: model (sql/, edge/, kv, pooler, queue/, k8s/, nosql, replica, outbox, reconciler, expiry, worker, payment, fakepay, faults.rs), checks, metrics, tests
 sims/flashsale/ui/                 # @failcraft/sim-flashsale-ui: workspace logic for FlashSale (validation, presets, results selectors)
 packages/schema-ts/                # @failcraft/schema-ts: TypeScript types generated from the schemas
 packages/engine-wasm/              # @failcraft/engine-wasm: wasm build output (pkg/ is generated) and tests
@@ -81,13 +81,15 @@ The stack's own admin endpoints (checkout and fakepay `/admin/*`, the Toxiproxy 
 
 Rust types in `schema/` are the source of truth for the wire format. After changing them run `make schema`; `make schema-check` (part of CI) fails if generated files are stale.
 
-### Own Postgres and async payments
+### Own Postgres, async payments and faults
 
 With `failcraft up flashsale --postgres <dsn>`, Failcraft accepts loopback and private addresses. It creates and uses only the `failcraft_flashsale` schema on that instance. `failcraft down --purge` drops that schema. Keep the password out of the DSN with `PGPASSWORD` or `~/.pgpass`: pgx reads it, and Failcraft stores the resolved credentials in a file with mode 0600. On Linux, Postgres must listen on the Docker bridge as well as loopback, and `pg_hba.conf` must allow the relevant bridge addresses.
 
 Real mode maps the design's payment options to fakepay: provider errors, unknown outcomes, rate limits, pending settlement, delayed capture, and webhook delivery. Checkout uses the payment retry and status-check settings. The run waits up to 30 seconds for settlement and records remaining scheduled work under `ledger_summary.unsettled_payments`. Active requests at the deadline fail the run. Fakepay sends each webhook copy once. Saturated checkouts can miss those deliveries, which can surface as a payment/order mismatch.
 
-Use `failcraft run --faults <file>` to inject the supported real faults. Update `testdata/conformance/fakepay-async.json` first when changing async payment behaviour. The real-mode tests use the local `failcraft-services:dev` image. Registry publishing is a later release task.
+Set `faults` in the scenario JSON and pass the file to `failcraft run --scenario <file>`. Each entry has `at_ms`, a link role in `target` and a nested `kind` object. For example, `{"at_ms":500,"target":"stock_store","kind":{"kind":"pause","duration_ms":1000}}` pauses the disposable store for one second. Real mode supports latency, down, pause, kill and restart. Own Postgres accepts latency and down through its proxy.
+
+Update `testdata/conformance/fakepay-async.json` first when changing async payment behaviour. The real-mode tests use the local `failcraft-services:dev` image. Registry publishing is a later release task.
 
 ## Kubernetes target
 

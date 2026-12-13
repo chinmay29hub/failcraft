@@ -1,0 +1,83 @@
+{
+  "boxes": [
+    { "id": "buyers", "kind": "buyers" },
+    { "id": "bots", "kind": "bots" },
+    {
+      "id": "filter",
+      "kind": "bot_filter",
+      "inspect_time": { "kind": "constant", "ns": 1000000 },
+      "detect_prob": 0.9,
+      "false_positive_prob": 0.02,
+      "action": {
+        "kind": "challenge",
+        "abandon_prob": 0.3,
+        "solve_time": { "kind": "uniform", "min_ns": 3000000000, "max_ns": 10000000000 }
+      }
+    },
+    {
+      "id": "limiter",
+      "kind": "rate_limiter",
+      "algorithm": "token_bucket",
+      "rate_per_s": 2,
+      "burst": 5,
+      "window_ms": 1000,
+      "scope": { "kind": "per_client" },
+      "on_backend_down": "fail_open",
+      "backend_rtt": { "kind": "constant", "ns": 0 },
+      "retry_after_ms": 1000
+    },
+    {
+      "id": "lottery",
+      "kind": "lottery",
+      "entry_window_ms": 10000,
+      "tokens": 600,
+      "dedupe": true,
+      "token_ttl_ms": 300000,
+      "notify": { "kind": "uniform", "min_ns": 0, "max_ns": 5000000000 },
+      "verify_at_checkout": true
+    },
+    { "id": "lb", "kind": "load_balancer", "algorithm": "round_robin" },
+    {
+      "id": "checkout",
+      "kind": "checkout",
+      "replicas": 2,
+      "threads_per_replica": 8,
+      "pool_size": 10,
+      "app_time": { "kind": "log_normal", "median_ns": 2000000, "sigma": 0.5 },
+      "idempotency": true,
+      "per_user_limit_check": "unique_constraint",
+      "db_timeout_ms": 5000,
+      "retry": {
+        "max_attempts": 3,
+        "backoff": { "kind": "exponential", "base_ms": 50, "cap_ms": 500 }
+      }
+    },
+    {
+      "id": "pg",
+      "kind": "postgres",
+      "isolation": "read_committed",
+      "max_connections": 100,
+      "cpu_cores": 4,
+      "stmt_time": { "kind": "exponential", "mean_ns": 300000 },
+      "commit_time": { "kind": "exponential", "mean_ns": 1000000 },
+      "strategy": { "kind": "conditional_update" }
+    },
+    {
+      "id": "pay",
+      "kind": "payment",
+      "latency": { "kind": "log_normal", "median_ns": 120000000, "sigma": 0.4 },
+      "fail_prob": 0.02,
+      "timeout_ms": 2000
+    }
+  ],
+  "links": [
+    { "from": "buyers", "to": "filter", "role": "http" },
+    { "from": "bots", "to": "filter", "role": "http" },
+    { "from": "filter", "to": "limiter", "role": "http" },
+    { "from": "limiter", "to": "lottery", "role": "http" },
+    { "from": "lottery", "to": "lb", "role": "http" },
+    { "from": "lb", "to": "checkout", "role": "http" },
+    { "from": "checkout", "to": "pg", "role": "stock_store" },
+    { "from": "checkout", "to": "pay", "role": "payment_provider" }
+  ]
+}

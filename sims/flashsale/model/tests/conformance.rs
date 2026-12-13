@@ -61,6 +61,20 @@ fn run_conformance(path: &str) {
 
 #[test]
 fn conformance_vectors_hold() {
-    run_conformance("conformance/flashsale.json");
-    run_conformance("conformance/flashsale-stores-async.json");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../testdata/conformance");
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("flashsale") && n.ends_with(".json"))
+        })
+        .collect();
+    paths.sort();
+    assert!(!paths.is_empty(), "no flashsale conformance files in {dir}");
+    for path in paths {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        run_conformance(&format!("conformance/{name}"));
+    }
 }
