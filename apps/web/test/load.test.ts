@@ -14,6 +14,7 @@ const deps = (over: Partial<LoadDeps> = {}): LoadDeps => ({
   getDesign: async () => undefined,
   getRun: async () => undefined,
   recentDesigns: async () => [],
+  engineAvailable: async () => false,
   ...over,
 });
 const share = async (doc: WorkspaceDoc, engine_version = ENGINE_VERSION) =>
@@ -72,12 +73,30 @@ test.each([
   expect(r.notice).toEqual({ tone: "error", text: expect.stringContaining("valid FlashSale") });
 });
 
-test("an engine mismatch adds an info notice", async () => {
-  const r = await loadFromFragment({ kind: "share", payload: await share(presetDoc(), "0.0.1") });
+test("an archived engine replays the link on that version", async () => {
+  const r = await loadFromFragment(
+    { kind: "share", payload: await share(presetDoc(), "0.0.1") },
+    deps({ engineAvailable: async (version) => version === "0.0.1" }),
+  );
+  expect(r.engineVersion).toBe("0.0.1");
   expect(r.autoRun).toBe(true);
   expect(r.notice).toEqual({
     tone: "info",
-    text: `This link was made with engine 0.0.1. This site runs ${ENGINE_VERSION}, so results are recomputed with it and may differ.`,
+    text: "This link was made with engine 0.0.1. It replays on that engine, so the results match the original.",
+  });
+});
+
+test("a missing engine requires confirmation before using the current version", async () => {
+  const r = await loadFromFragment(
+    { kind: "share", payload: await share(presetDoc(), "0.0.1") },
+    deps(),
+  );
+  expect(r.engineVersion).toBeUndefined();
+  expect(r.autoRun).toBe(false);
+  expect(r.notice).toEqual({
+    tone: "info",
+    action: "rerun-current",
+    text: `This link was made with engine 0.0.1, which this site no longer has. Re-run it with the current engine (${ENGINE_VERSION}); results may differ.`,
   });
 });
 

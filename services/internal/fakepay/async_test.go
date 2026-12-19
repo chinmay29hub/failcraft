@@ -352,7 +352,8 @@ func TestSnapshotListsAsyncStatuses(t *testing.T) {
 }
 
 func TestListPaymentsByOrder(t *testing.T) {
-	h := New(Config{BoxID: "pay"}).Handler()
+	s := New(Config{BoxID: "pay"})
+	h := s.Handler()
 	for i, k := range []string{"a", "b", "c"} {
 		if code, b := call(h, http.MethodPost, "/v1/payments", k, map[string]any{"order": 1 + i%2, "buyer": 1, "amount": 5}); code != 200 {
 			t.Fatalf("pay %s: %d %s", k, code, b)
@@ -368,5 +369,14 @@ func TestListPaymentsByOrder(t *testing.T) {
 	}
 	if code, _ := call(h, http.MethodGet, "/v1/payments?order=x", "", nil); code != 400 {
 		t.Fatalf("bad order: %d", code)
+	}
+	s.mu.Lock()
+	s.st.add("in-flight", payReq{Order: 7, Amount: 5}, 0)
+	s.mu.Unlock()
+	if code, body := call(h, http.MethodGet, "/v1/payments?order=7", "", nil); code != 200 || strings.TrimSpace(string(body)) != `{"data":[]}` {
+		t.Fatalf("in flight included by default: %d %s", code, body)
+	}
+	if code, body := call(h, http.MethodGet, "/v1/payments?order=7&include_in_flight=true", "", nil); code != 200 || !bytes.Contains(body, []byte(`"status":"in_flight"`)) {
+		t.Fatalf("in flight missing from status lookup: %d %s", code, body)
 	}
 }

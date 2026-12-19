@@ -126,6 +126,11 @@ func (a *app) kubePlan(ctx context.Context, d flashsale.Design, project, profile
 	if err != nil {
 		return nil, nil, nil, false, err
 	}
+	for _, s := range svcs {
+		if s.Kube != nil && s.Kube.Rollout.Kind == "rolling_update" {
+			return nil, nil, nil, false, fmt.Errorf("box %s: scheduled rolling updates run in simulation only", s.Box)
+		}
+	}
 	if cat, err = addons.Load(); err != nil {
 		return nil, nil, nil, false, err
 	}
@@ -148,9 +153,43 @@ func (a *app) kubePlan(ctx context.Context, d flashsale.Design, project, profile
 func needMiB(svcs []stack.Service) int {
 	n := 0
 	for _, s := range svcs {
-		n += s.MemEstimateMiB * max(1, s.Replicas)
+		mem := s.MemEstimateMiB
+		if s.Kube != nil {
+			mem = max(mem, s.Kube.Requests.MemMiB)
+		}
+		n += mem * max(1, s.Replicas)
 	}
 	return n
+}
+
+func needsHPAMetrics(svcs []stack.Service) bool {
+	return slices.ContainsFunc(svcs, func(s stack.Service) bool { return s.Kube.CPUAutoscaling() })
+}
+
+func renderKubeDesign(ns, sim string, d flashsale.Design, svcs []stack.Service) ([]render.Manifest, error) {
+	capacity, err := flashsale.ClusterOf(d)
+	if err != nil {
+		return nil, err
+	}
+	var ms []render.Manifest
+	if capacity == nil {
+		ms, err = render.Render(ns, sim, svcs)
+	} else {
+		resources := stack.Resources{CPUMilli: capacity.CPUMilliPerNode, MemMiB: capacity.MemMiBPerNode}
+		ms, err = render.RenderWithCapacity(ns, sim, svcs, capacity.Nodes, resources)
+	}
+	if err != nil {
+		return nil, err
+	}
+	gateway, err := flashsale.GatewayOf(d)
+	if err != nil || gateway == nil {
+		return ms, err
+	}
+	entry, err := render.Gateway(ns, *gateway)
+	if err != nil {
+		return nil, err
+	}
+	return append(ms, entry...), nil
 }
 
 // printClusterChecks prints a report's checks without the Docker summary lines.
@@ -179,7 +218,7 @@ func (a *app) upKube(ctx context.Context, sim string, f upFlags) error {
 	if err != nil {
 		return err
 	}
-	id, raw, d, err := realDesign(sim, f.design)
+	id, raw, d, err := realDesign(sim, f.design, "k8s")
 	if err != nil {
 		return err
 	}
@@ -209,6 +248,11 @@ func (a *app) upKube(ctx context.Context, sim string, f upFlags) error {
 	if refused {
 		return exitError{code: 2, err: errors.New("pre-flight found problems that block this run")}
 	}
+	ms, err := renderKubeDesign(project, sim, d, svcs)
+	if err != nil {
+		return err
+	}
+	gateways := d.IDsOfKind("gateway")
 	prompt := fmt.Sprintf("Create kind cluster %s (%s, %d node(s)) and start %d workloads with add-ons %s? [y/N] ",
 		project, f.profile, profileNodes[f.profile], len(svcs), strings.Join(names, ", "))
 	if err := a.confirm(prompt, f.yes); err != nil {
@@ -265,16 +309,12 @@ func (a *app) upKube(ctx context.Context, sim string, f upFlags) error {
 	if err := cat.Install(ctx, runner, names, filepath.Join(home, "charts"), a.errOut); err != nil {
 		return err
 	}
-	cr := preflight.EvaluateCluster(preflight.GatherCluster(ctx, c), needMiB(svcs), false, false)
+	cr := preflight.EvaluateCluster(preflight.GatherCluster(ctx, c), needMiB(svcs), needsHPAMetrics(svcs), len(gateways) != 0)
 	printClusterChecks(a.out, cr)
 	if cr.Refused() {
 		return exitError{code: 2, err: errors.New("the cluster cannot host this design")}
 	}
 
-	ms, err := render.Render(project, sim, svcs)
-	if err != nil {
-		return err
-	}
 	y, err := render.YAML(ms)
 	if err != nil {
 		return err
@@ -316,6 +356,11 @@ func (a *app) upKube(ctx context.Context, sim string, f upFlags) error {
 	}
 	if err := c.WaitReady(ctx, kubeReady, a.errOut); err != nil {
 		return err
+	}
+	if len(gateways) != 0 {
+		if err := c.WaitGatewayProgrammed(ctx, gateways[0], kubeReady); err != nil {
+			return err
+		}
 	}
 
 	_, _ = fmt.Fprintf(a.out, "%s design %s is up (cluster %s, profile %s)\n", sim, id, project, f.profile)
@@ -374,6 +419,9 @@ func (a *app) doctorKube(ctx context.Context, sim string, d flashsale.Design, pr
 	if err != nil {
 		return err
 	}
+	if _, err := renderKubeDesign(project, sim, d, svcs); err != nil {
+		return err
+	}
 	home, err := stack.Home()
 	if err != nil {
 		return err
@@ -384,7 +432,7 @@ func (a *app) doctorKube(ctx context.Context, sim string, d flashsale.Design, pr
 		if err != nil {
 			_, _ = fmt.Fprintf(a.out, "! cluster %s: %v\n", project, err)
 		} else {
-			cr := preflight.EvaluateCluster(preflight.GatherCluster(ctx, c), needMiB(svcs), false, false)
+			cr := preflight.EvaluateCluster(preflight.GatherCluster(ctx, c), needMiB(svcs), needsHPAMetrics(svcs), len(d.IDsOfKind("gateway")) != 0)
 			printClusterChecks(a.out, cr)
 			refused = refused || cr.Refused()
 		}
@@ -513,6 +561,7 @@ func (a *app) kubeStackDeps(ctx context.Context, st stack.State) (deps realrun.D
 	hc := *c.HTTP // client-cert auth to the API server, which proxies every admin call
 	hc.Timeout = 10 * time.Second
 	deps = realrun.Deps{Engine: eng, DB: conn, Endpoints: ep, Design: d, Env: env, HTTP: &hc, Faults: fx}
+	deps.KubeMetrics = kubeMetricReader(c, svcs)
 	// A killed or restarted store is a new pod: its old forward is dead. Find the ready pod and forward again.
 	deps.Reconnect = func(ctx context.Context) (*pgx.Conn, error) {
 		stop()

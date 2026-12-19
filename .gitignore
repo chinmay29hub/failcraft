@@ -11,6 +11,8 @@ apps/web/public/engine/
 playwright-report/
 test-results/
 /bin/
+/tmp/
+/apps/web/.vercel/
 cli/internal/assets/dist/*
 !cli/internal/assets/dist/README.md
 cli/e2e/measured-ram.json

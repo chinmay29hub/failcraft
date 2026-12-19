@@ -233,6 +233,8 @@ func TestRealRunInputMatchesFixture(t *testing.T) {
 	pay := func(id uint64, order uint64, buyer uint32, created uint64) engine.PaymentRecord {
 		return engine.PaymentRecord{ID: fmt.Sprintf("pay_%d", id), Order: order, Buyer: buyer, Key: fmt.Sprintf("b%d-i0", buyer), Status: "captured", CreatedNs: created}
 	}
+	refunded := pay(5, 1, 0, 5_100_000)
+	refunded.Status = "refunded"
 	in := engine.RealRunInput{
 		Request:    fixture.Request,
 		DurationNs: 10_000_000_000,
@@ -242,17 +244,19 @@ func TestRealRunInputMatchesFixture(t *testing.T) {
 		Ledger: []engine.LedgerEntry{
 			ok(1, 0, "first", 500_000, 501_000, 5_500_000, 1), ok(2, 1, "first", 600_000, 601_000, 5_600_000, 2),
 			ok(3, 1, "double_click", 2_000_000, 2_001_000, 7_000_000, 3),
-			sold(4, 2, 5_000_000, 5_001_000, 10_000_000), sold(5, 3, 6_000_000, 6_001_000, 11_000_000),
+			{Req: 4, Buyer: 2, Kind: engine.KindPoll, Key: "b2-i0", IntendedNs: 3_000_000, SentNs: 3_001_000, DoneNs: 4_000_000,
+				Outcome: engine.OutcomeQueued, Status: 202},
+			sold(5, 2, 5_000_000, 5_001_000, 10_000_000), sold(6, 3, 6_000_000, 6_001_000, 11_000_000),
 		},
 		DB: engine.DbSnapshot{
-			SKUs: []engine.SkuRow{{ID: "sku-0", StockInitial: 2, Stock: 0}},
+			SKUs: []engine.SkuRow{{ID: "sku-0", StockInitial: 2, Stock: 0, Cache: i(1)}},
 			Orders: []engine.OrderRow{
 				order(1, 0, 2, 1, 1_000_000, 1_500_000, 900_000, 2_000_000),
 				order(2, 1, 2, 1, 1_100_000, 1_600_000, 950_000, 2_100_000),
 				order(3, 1, 1, 0, 3_000_000, 3_500_000, 2_900_000, 4_000_000),
 			},
 		},
-		Payments: []engine.PaymentRecord{pay(1, 1, 0, 1_800_000), pay(2, 2, 1, 1_900_000), pay(3, 3, 1, 3_800_000), pay(4, 99, 2, 5_000_000)},
+		Payments: []engine.PaymentRecord{pay(1, 1, 0, 1_800_000), pay(2, 2, 1, 1_900_000), pay(3, 3, 1, 3_800_000), pay(4, 99, 2, 5_000_000), refunded},
 	}
 	in.DB.Orders[2].Req, in.Ledger[2].Req = 3, 3
 	got, err := json.Marshal(in)

@@ -11,7 +11,7 @@ use crate::{BucketSnapshot, RunRequest};
 #[serde(deny_unknown_fields)]
 pub struct BuyerPlan {
     pub buyer: u32,
-    /// 0-based position by `(send_ns, buyer)`.
+    /// Human's 0-based position by `(send_ns, buyer)`, or `u32::MAX` for a bot account.
     pub rank: u32,
     /// The SKU bought (the first one).
     pub sku: String,
@@ -25,6 +25,18 @@ pub struct BuyerPlan {
     pub double_click_ns: Option<u64>,
     /// `max_attempts - 1` waits before client retries.
     pub retry_backoff_ns: Vec<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bot: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bot_score: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patience_ns: Option<u64>,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 /// Every buyer the run sends, sorted by `(send_ns, buyer)`.
@@ -76,6 +88,7 @@ pub enum RequestKind {
     First,
     DoubleClick,
     Retry,
+    Poll,
 }
 
 /// Declaration order is hashed into `result_hash`: append only.
@@ -89,6 +102,10 @@ pub enum Outcome {
     Error,
     Timeout,
     Pending,
+    Queued,
+    Entered,
+    NotDrawn,
+    Blocked,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -104,6 +121,8 @@ pub struct SkuRow {
     pub id: String,
     pub stock_initial: u64,
     pub stock: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]

@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "base": "flashsale/profiles/published.json",
+  "cases": [
+    {
+      "name": "unknown field",
+      "set": {
+        "/extra": 1
+      },
+      "error": "unknown field \"extra\""
+    },
+    {
+      "name": "wrong sim",
+      "set": {
+        "/sim": "other"
+      },
+      "error": "profile is for sim \"other\", not \"flashsale\""
+    },
+    {
+      "name": "invalid id",
+      "set": {
+        "/id": "../etc"
+      },
+      "error": "profile id \"../etc\" must match"
+    },
+    {
+      "name": "unsupported schema",
+      "set": {
+        "/schema_version": 2
+      },
+      "error": "schema_version 2 is not supported"
+    },
+    {
+      "name": "invalid source",
+      "set": {
+        "/source": "guess"
+      },
+      "error": "must be \"published\" or \"calibrated\""
+    },
+    {
+      "name": "invalid timestamp",
+      "set": {
+        "/created": "yesterday"
+      },
+      "error": "is not an RFC 3339 time"
+    },
+    {
+      "name": "unknown component",
+      "set": {
+        "/components/0/kind": "valkey"
+      },
+      "error": "unknown component kind \"valkey\""
+    },
+    {
+      "name": "zero CPU cap",
+      "set": {
+        "/components/0/cpu_cores_cap": 0
+      },
+      "error": "cpu_cores_cap must be at least 1"
+    },
+    {
+      "name": "empty name",
+      "set": {
+        "/name": ""
+      },
+      "error": "profile name must be 1–200 characters"
+    },
+    {
+      "name": "duplicate component",
+      "set": {
+        "/components/1": {
+          "kind": "postgres",
+          "stmt_time": {
+            "kind": "exponential",
+            "mean_ns": 300000
+          },
+          "commit_time": {
+            "kind": "exponential",
+            "mean_ns": 1000000
+          },
+          "method": "Failcraft defaults: no cited benchmark states these numbers yet.",
+          "sources": [
+            {
+              "title": "Failcraft architecture brief (strategies, locks, resources)",
+              "url": "docs/superpowers/plans/2026-11-29-failcraft-p2a-architecture-brief.md"
+            },
+            {
+              "title": "Failcraft design spec, section 7.3",
+              "url": "2026-11-29-failcraft-design.md"
+            },
+            {
+              "title": "PostgreSQL: transaction isolation",
+              "url": "https://www.postgresql.org/docs/current/transaction-iso.html"
+            },
+            {
+              "title": "Research: data layer",
+              "url": "docs/research/2026-11-29-tech-data.md"
+            },
+            {
+              "title": "PostgreSQL 19 released",
+              "url": "https://www.postgresql.org/about/news/postgresql-19-released-3449/"
+            },
+            {
+              "title": "Shopify: scaling inventory reservations",
+              "url": "https://shopify.engineering/scaling-inventory-reservations"
+            },
+            {
+              "title": "Alibaba AliSQL 5.6.32 changes",
+              "url": "https://github.com/alibaba/AliSQL/wiki/Changes-in-AliSQL-5.6.32-(2016-10-14)"
+            }
+          ]
+        }
+      },
+      "error": "component \"postgres\" appears twice"
+    }
+  ]
+}

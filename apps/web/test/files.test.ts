@@ -1,5 +1,5 @@
 // @vitest-environment node
-import type { RunFile } from "@failcraft/schema-ts";
+import type { Prediction, ProfileRef, RunFile } from "@failcraft/schema-ts";
 import { autoLayout, validateRunFile } from "@failcraft/sim-flashsale-ui";
 import { expect, test, vi } from "vitest";
 import {
@@ -60,6 +60,56 @@ test("a run file round-trips, keeping mode, environment and ledger summary", asy
     doc,
   });
   expect(got.kind === "run" && got.record.id).toMatch(/^[0-9a-f-]{36}$/);
+});
+
+test("importing a real run keeps predictions and a final bucket during settlement", async () => {
+  const profile: ProfileRef = {
+    id: "published",
+    name: "Published defaults",
+    source: "published",
+    created: "2026-11-29T00:00:00Z",
+  };
+  const predictions: Prediction[] = [
+    {
+      engine: "exact",
+      engine_version: "0.1.0",
+      result_hash: "2".repeat(16),
+      metrics: [{ metric: "orders_confirmed", predicted: 80, measured: 100, accuracy: 0.8 }],
+    },
+  ];
+  const got = await readImport(
+    runJson((file) => {
+      file.mode = "real";
+      file.profile = profile;
+      file.predictions = predictions;
+      file.summary.end_time_ns = 10_050_000_000;
+      file.buckets.push({
+        start_ns: 10_000_000_000,
+        end_ns: 10_050_000_000,
+        counters: {},
+        gauges: {},
+        histograms: {},
+      });
+    }),
+    presetDoc(),
+  );
+  if (got.kind !== "run") throw new Error("expected a run");
+  expect(got.record.buckets).toHaveLength(101);
+  expect(got.record).toMatchObject({ profile, predictions });
+  expect(toRunFile(got.record)).toMatchObject({ profile, predictions });
+});
+
+test("a real run file without calibration fields keeps the legacy round-trip", async () => {
+  const got = await readImport(
+    runJson((file) => {
+      file.mode = "real";
+    }),
+    presetDoc(),
+  );
+  if (got.kind !== "run") throw new Error("expected a run");
+  expect(got.record.profile).toBeUndefined();
+  expect(got.record.predictions).toBeUndefined();
+  expect(toRunFile(got.record)).not.toHaveProperty("predictions");
 });
 
 test("an exact run file imports as exact and is named from the file", async () => {

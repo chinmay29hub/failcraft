@@ -36,6 +36,18 @@ Command names may change before release.
 
 Run `failcraft export latest`. In the workspace, open **Runs**, choose **Import file**, and select the exported `.failcraft-run.json.gz` file. Imported real runs are labelled *measured (real)* and can be compared with modelled runs in **Compare**.
 
+## Calibrate
+
+`failcraft calibrate` measures the stack that is up, including a stack that uses your own Postgres instance.
+
+```bash
+failcraft calibrate
+failcraft calibrate --quick
+failcraft run --profile <id>
+```
+
+Use `--quick` for fewer samples. The command prints the saved profile’s ID and file path. Import that file in the workspace’s **Calibration** tab and choose **Apply to design** to use its Postgres settings in the model.
+
 ## Run the site from source
 
 ```bash

@@ -26,7 +26,11 @@ export async function embedLoad(state: FragmentState, deps?: LoadDeps): Promise<
   if (state.kind === "none") return { doc: defaultDoc(), autoRun: true };
   const r = await loadFromFragment(state, deps);
   // An embed plays on open whenever there is a valid design to play (a fallback included).
-  return { ...r, autoRun: validateDesign(params(r.doc).design).length === 0 };
+  return {
+    ...r,
+    autoRun:
+      r.notice?.action !== "rerun-current" && validateDesign(params(r.doc).design).length === 0,
+  };
 }
 
 export function embedHref(state: FragmentState): string {

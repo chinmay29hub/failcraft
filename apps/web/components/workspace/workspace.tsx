@@ -1,7 +1,6 @@
 "use client";
 
 import { SIM_ID, validateParams } from "@failcraft/sim-flashsale-ui";
-import { Gauge } from "lucide-react";
 import dynamic from "next/dynamic";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { StoreApi } from "zustand";
@@ -11,7 +10,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Breadcrumb } from "@/components/workspace/breadcrumb";
 import { CompareTab } from "@/components/workspace/compare/compare-tab";
 import { DesignsDialog } from "@/components/workspace/designs-dialog";
-import { EmptyTab } from "@/components/workspace/empty-tab";
 import { Inspector } from "@/components/workspace/inspector/inspector";
 import { ChecksPanel } from "@/components/workspace/results/checks-panel";
 import { EventsPanel } from "@/components/workspace/results/events-panel";
@@ -26,6 +24,7 @@ import {
   WorkspaceProvider,
 } from "@/components/workspace/workspace-provider";
 import { getEngineClient } from "@/lib/engine";
+import { ENGINE_VERSION } from "@/lib/engine-version.generated";
 import type { ExperimentState } from "@/lib/experiments/store";
 import type { ReportSources } from "@/lib/report/sources";
 import { useAutosave } from "@/lib/workspace/autosave";
@@ -67,6 +66,15 @@ const ReportPanel = dynamic(() => import("./report/report-tab"), {
   ),
 });
 
+const CalibrationPanel = dynamic(() => import("./calibration-tab"), {
+  ssr: false,
+  loading: () => (
+    <p aria-busy="true" className="text-sm text-gray-900">
+      Loading calibration…
+    </p>
+  ),
+});
+
 const NO_SOURCES: ReportSources = { stories: [], boxes: [] };
 
 export type TabId = "workspace" | "experiments" | "compare" | "runs" | "calibration" | "report";
@@ -90,8 +98,13 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "report", label: "Report" },
 ];
 
-/** The load or storage notice, above the work card. */
-function NoticeBanner() {
+export function NoticeBanner({
+  className = "",
+  onRerun,
+}: {
+  className?: string;
+  onRerun?: () => void;
+}) {
   const store = useWorkspaceStore();
   const notice = useWorkspace((s) => s.notice);
   if (!notice) return null;
@@ -99,16 +112,24 @@ function NoticeBanner() {
   return (
     <div
       role={error ? "alert" : "status"}
-      className={`mt-6 flex items-center justify-between gap-4 rounded-xl px-4 py-3 ${
+      className={`${className} flex items-center justify-between gap-4 rounded-xl px-4 py-3 ${
         error
           ? "bg-red-bg text-red shadow-[0_0_0_1px_var(--red-line)]"
           : "bg-bg-100 text-gray-1000 shadow-[var(--line)]"
       }`}
     >
       <p>{notice.text}</p>
-      <Button variant="outline" size="sm" onClick={() => store.getState().setNotice(null)}>
-        Dismiss
-      </Button>
+      {notice.action === "rerun-current" ? (
+        onRerun && (
+          <Button variant="outline" size="sm" onClick={onRerun}>
+            Re-run with the current engine
+          </Button>
+        )
+      ) : (
+        <Button variant="outline" size="sm" onClick={() => store.getState().setNotice(null)}>
+          Dismiss
+        </Button>
+      )}
     </div>
   );
 }
@@ -136,7 +157,7 @@ export function Workspace({
     () =>
       controller ??
       createRunController(store, {
-        client: getEngineClient,
+        client: () => getEngineClient(store.getState().engineVersion),
         onDone: ({ runId, doc, summary, buckets }) =>
           saveRun({
             id: runId,
@@ -193,7 +214,10 @@ export function Workspace({
       const doc = withLayout(r.doc);
       if (r.run) s.loadRun(doc, r.run.summary, r.run.buckets, r.run.runId, r.run.mode);
       else s.loadDoc(doc, { designId: r.designId });
-      s.setNotice(r.notice ?? null);
+      store.setState({
+        engineVersion: r.engineVersion ?? ENGINE_VERSION,
+        notice: r.notice ?? null,
+      });
       if (!r.autoRun) return;
       // Results are recomputed on open (§8.5), once the engine is known to be there.
       const status = await ctl.checkEngine();
@@ -209,6 +233,10 @@ export function Workspace({
   // The engine client outlives the page: stop the worker and late store writes on unmount.
   useEffect(() => () => ctl.cancel(), [ctl]);
   useEffect(() => () => experiments.current?.getState().cancel(), []);
+  const rerunCurrent = () => {
+    store.setState({ engineVersion: ENGINE_VERSION, notice: null });
+    ctl.run();
+  };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
@@ -243,7 +271,7 @@ export function Workspace({
               {t.id === "workspace" ? (
                 <>
                   <TitleRow controller={ctl} onShare={() => setShareOpen(true)} />
-                  <NoticeBanner />
+                  <NoticeBanner className="mt-6" onRerun={rerunCurrent} />
                   <Card
                     data-testid="workspace-panel"
                     className="mt-8 grid grid-cols-1 overflow-hidden lg:h-[680px] lg:grid-cols-[1fr_384px]"
@@ -285,19 +313,7 @@ export function Workspace({
                   }}
                 />
               ) : t.id === "calibration" ? (
-                <EmptyTab
-                  icon={Gauge}
-                  title="Calibration"
-                  description="Tune the model from real measurements and see predicted vs measured."
-                  body="Calibration needs measurements from a real run on your machine. Until then, run a design locally with the Failcraft CLI, then import its run file in Runs to compare it with the model."
-                >
-                  <Button asChild variant="outline">
-                    <a href="/docs/run-locally/">Run locally</a>
-                  </Button>
-                  <Button variant="outline" onClick={() => setTab("runs")}>
-                    Open Runs
-                  </Button>
-                </EmptyTab>
+                <CalibrationPanel />
               ) : t.id === "report" ? (
                 <ReportPanel sources={sources} />
               ) : (

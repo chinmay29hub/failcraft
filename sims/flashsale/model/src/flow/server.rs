@@ -20,7 +20,7 @@ use failcraft_schema::{
 use super::async_sql::{self, Status, Timing, Transaction};
 use super::client::{self, AttemptClock, BotVisit, Client, DrawVisit, MAX_TRIES, Sends};
 use super::edge::RoomTickets;
-use super::faults::Effect;
+use super::faults::{Effect, Timeline};
 use super::k8s::K8sFlow;
 use super::kv::{KV_CLASSES, KvLock, KvStock};
 use super::payment::{self, PaymentStage};
@@ -590,8 +590,12 @@ struct Group {
     store_link_timeout: bool,
     store_down: bool,
     store_aborts: StoreAborts,
+    split_order_attempts: Option<Box<SplitOrderAttempts>>,
     /// DB tries per purchase (capped at `MAX_TRIES`).
     tries: usize,
+    settlement_backoff_ticks: usize,
+    settlement_retries: BTreeMap<usize, [f64; 2]>,
+    exponential_settlements: Option<Box<ExponentialSettlements>>,
     idempotency: bool,
     count_orders: bool,
     check: PerUserLimitCheck,
@@ -975,7 +979,193 @@ struct StoreAborts {
 
 struct SplitOrderSql {
     timing: Timing,
-    active: Vec<(Transaction, usize, f64)>,
+    active: Vec<(Transaction, usize, SplitOrderWrite)>,
+}
+
+enum SplitOrderWrite {
+    Purchase {
+        attempts: [f64; MAX_TRIES],
+        early: f64,
+    },
+    Settlement {
+        orders: [f64; 2],
+        attempts: Option<Box<SettlementMass>>,
+    },
+}
+
+impl SplitOrderWrite {
+    fn mass(&self) -> f64 {
+        match self {
+            Self::Purchase { attempts, .. } => attempts.iter().sum(),
+            Self::Settlement { orders, .. } => orders.iter().sum(),
+        }
+    }
+}
+
+/// Reservations in the SQL pool and pause queues, split by checkout DB attempt.
+struct SplitOrderAttempts<const N: usize = MAX_TRIES> {
+    pool: [f64; N],
+    ready: [f64; N],
+    failed: [f64; N],
+    paused_in_service: [f64; N],
+    paused_waiting: Fifo<N>,
+}
+
+impl<const N: usize> Default for SplitOrderAttempts<N> {
+    fn default() -> Self {
+        Self {
+            pool: [0.0; N],
+            ready: [0.0; N],
+            failed: [0.0; N],
+            paused_in_service: [0.0; N],
+            paused_waiting: Fifo::default(),
+        }
+    }
+}
+
+impl<const N: usize> SplitOrderAttempts<N> {
+    fn admit_pool(&mut self, inflow: [f64; N], served: f64, failed: f64) {
+        for (attempt, incoming) in inflow.into_iter().enumerate() {
+            let total = self.pool[attempt] + incoming;
+            let started = total * served;
+            let dropped = total * failed;
+            self.pool[attempt] = (total - started - dropped).max(0.0);
+            self.ready[attempt] = started;
+            self.failed[attempt] += dropped;
+        }
+    }
+
+    fn fail_ready(&mut self, fraction: f64) {
+        for (ready, failed) in self.ready.iter_mut().zip(&mut self.failed) {
+            let dropped = *ready * fraction;
+            *ready -= dropped;
+            *failed += dropped;
+        }
+    }
+
+    fn pause(&mut self, k: usize, start: f64) {
+        let arrivals = std::mem::replace(&mut self.ready, [0.0; N]);
+        for (held, arrived) in self.paused_in_service.iter_mut().zip(arrivals) {
+            *held += start * arrived;
+        }
+        if start < 1.0 {
+            self.paused_waiting
+                .push(k as u32, arrivals.map(|mass| mass * (1.0 - start)));
+        }
+    }
+
+    fn resume(&mut self) {
+        let queued = self.paused_waiting.discard_through(u32::MAX);
+        let held = std::mem::replace(&mut self.paused_in_service, [0.0; N]);
+        for ((ready, held), waiting) in self.ready.iter_mut().zip(held).zip(queued) {
+            *ready += held + waiting;
+        }
+    }
+
+    fn fail_pool(&mut self) {
+        self.fail_ready(1.0);
+        for (failed, queued) in self
+            .failed
+            .iter_mut()
+            .zip(std::mem::replace(&mut self.pool, [0.0; N]))
+        {
+            *failed += queued;
+        }
+    }
+
+    fn expire_paused(&mut self, cutoff: u32) {
+        for (failed, expired) in self
+            .failed
+            .iter_mut()
+            .zip(self.paused_waiting.discard_through(cutoff))
+        {
+            *failed += expired;
+        }
+    }
+}
+
+// Every distinct delay through the u32 millisecond cap, counting the first try.
+const SETTLEMENT_ATTEMPTS: usize = u32::BITS as usize + 1;
+type SettlementMass = [[f64; SETTLEMENT_ATTEMPTS]; 2];
+const NO_SETTLEMENTS: SettlementMass = [[0.0; SETTLEMENT_ATTEMPTS]; 2];
+
+struct ExponentialSettlements {
+    delay_ticks: Vec<usize>,
+    tick_ns: u64,
+    inflow: SettlementMass,
+    scheduled: BTreeMap<usize, SettlementMass>,
+    attempts: [SplitOrderAttempts<SETTLEMENT_ATTEMPTS>; 2],
+}
+
+impl ExponentialSettlements {
+    fn new(base_ms: u32, cap_ms: u32, tick_ns: u64) -> Self {
+        let mut delay_ticks = Vec::new();
+        for retry in 0..SETTLEMENT_ATTEMPTS {
+            let delay = (u64::from(base_ms) << retry).min(u64::from(cap_ms));
+            delay_ticks.push((delay * 1_000_000).div_ceil(tick_ns).max(1) as usize);
+            if delay == u64::from(cap_ms) || delay == 0 {
+                break;
+            }
+        }
+        Self {
+            delay_ticks,
+            tick_ns,
+            inflow: NO_SETTLEMENTS,
+            scheduled: BTreeMap::new(),
+            attempts: Default::default(),
+        }
+    }
+
+    fn cadence_ns(&self, attempt: usize) -> (u64, bool) {
+        let capped = attempt >= self.delay_ticks.len() - 1;
+        let delay = self.delay_ticks[attempt.min(self.delay_ticks.len() - 1)];
+        (delay as u64 * self.tick_ns, capped)
+    }
+
+    fn begin_tick(&mut self, k: usize) -> [f64; 2] {
+        self.inflow = self.scheduled.remove(&k).unwrap_or(NO_SETTLEMENTS);
+        self.inflow.map(|orders| orders.iter().sum())
+    }
+
+    fn start(&mut self, orders: [f64; 2]) {
+        for (inflow, mass) in self.inflow.iter_mut().zip(orders) {
+            inflow[0] += mass;
+        }
+    }
+
+    fn fail(&mut self, cohorts: &SettlementMass) {
+        for (tries, orders) in self.attempts.iter_mut().zip(cohorts) {
+            for (failed, mass) in tries.failed.iter_mut().zip(orders) {
+                *failed += mass;
+            }
+        }
+    }
+
+    fn admit_pool(&mut self, served: f64, failed: f64) {
+        for (tries, inflow) in self.attempts.iter_mut().zip(self.inflow) {
+            tries.admit_pool(inflow, served, failed);
+        }
+    }
+
+    fn take_ready(&mut self) -> SettlementMass {
+        self.attempts
+            .each_mut()
+            .map(|tries| std::mem::replace(&mut tries.ready, [0.0; SETTLEMENT_ATTEMPTS]))
+    }
+
+    fn schedule_failures(&mut self, k: usize) {
+        let capped = self.delay_ticks.len() - 1;
+        for (kind, tries) in self.attempts.iter_mut().enumerate() {
+            let failed = std::mem::replace(&mut tries.failed, [0.0; SETTLEMENT_ATTEMPTS]);
+            for (attempt, (mass, delay)) in failed.into_iter().zip(&self.delay_ticks).enumerate() {
+                if mass > 0.0 {
+                    let due = k.saturating_add(*delay);
+                    let pending = self.scheduled.entry(due).or_insert(NO_SETTLEMENTS);
+                    pending[kind][(attempt + 1).min(capped)] += mass;
+                }
+            }
+        }
+    }
 }
 
 pub(crate) struct Server {
@@ -1344,7 +1534,28 @@ impl Server {
                     store_link_timeout: false,
                     store_down: false,
                     store_aborts: StoreAborts::default(),
+                    split_order_attempts: (split_order_sql.is_some() && tries > 1)
+                        .then(Box::default),
                     tries,
+                    settlement_backoff_ticks: match cfg.retry.backoff {
+                        Backoff::Fixed { ms } => {
+                            (u64::from(ms) * 1_000_000).div_ceil(ns(dt_s)).max(1) as usize
+                        }
+                        _ => 1,
+                    },
+                    settlement_retries: BTreeMap::new(),
+                    exponential_settlements: match cfg.retry.backoff {
+                        Backoff::Exponential { base_ms, cap_ms }
+                            if split_order_sql.is_some() && c.payment.is_some() =>
+                        {
+                            Some(Box::new(ExponentialSettlements::new(
+                                base_ms,
+                                cap_ms,
+                                ns(dt_s),
+                            )))
+                        }
+                        _ => None,
+                    },
                     idempotency: cfg.idempotency,
                     count_orders: cfg.per_user_limit_check == PerUserLimitCheck::Naive,
                     check: cfg.per_user_limit_check,
@@ -1646,6 +1857,29 @@ impl Server {
                     push(mass);
                 }
             }
+            if let Some(attempts) = &g.split_order_attempts {
+                for mass in attempts.pool.into_iter().chain(attempts.paused_in_service) {
+                    push(mass);
+                }
+            }
+            for (&due, &[confirm, restore]) in &g.settlement_retries {
+                push(due as f64);
+                push(confirm);
+                push(restore);
+            }
+            if let Some(settlements) = &g.exponential_settlements {
+                for tries in &settlements.attempts {
+                    for mass in tries.pool.into_iter().chain(tries.paused_in_service) {
+                        push(mass);
+                    }
+                }
+                for (&due, orders) in &settlements.scheduled {
+                    push(due as f64);
+                    for &mass in orders.iter().flatten() {
+                        push(mass);
+                    }
+                }
+            }
             for c in g
                 .requests
                 .iter()
@@ -1678,10 +1912,29 @@ impl Server {
             push(self.kv_incr_due);
         }
         if let Some(sql) = &self.split_order_sql {
-            for (txn, checkout, mass) in &sql.active {
+            for (txn, checkout, write) in &sql.active {
                 push(txn.due as f64);
                 push(*checkout as f64);
-                push(*mass);
+                match write {
+                    SplitOrderWrite::Purchase { attempts, early } => {
+                        push(*early);
+                        for &mass in attempts {
+                            push(mass);
+                        }
+                    }
+                    SplitOrderWrite::Settlement {
+                        orders: [confirmed, restored],
+                        attempts,
+                    } => {
+                        push(*confirmed);
+                        push(*restored);
+                        if let Some(attempts) = attempts {
+                            for &mass in attempts.iter().flatten() {
+                                push(mass);
+                            }
+                        }
+                    }
+                }
             }
         }
         if let Some(kvl) = &self.kv_lock {
@@ -1972,7 +2225,7 @@ impl Server {
         self.expiry_commits = 0.0;
         self.outbox_orders_tick = 0.0;
         let store_fault = faults.effect(self.store_box);
-        self.settle_split_orders(k, store_fault, m, h);
+        self.settle_split_orders(k, store_fault, faults, m, h);
         let models_split_order = self.split_order_sql.is_some();
         let next_store_interrupt_s = if self.poolers.is_empty() && !models_split_order {
             f64::INFINITY
@@ -2019,6 +2272,14 @@ impl Server {
             grp.unavailable = 0.0;
             grp.comp_unavailable = 0.0;
             if let (Some(pay), Some(stage)) = (grp.payment, grp.pay.as_mut()) {
+                let retry = if let Some(settlements) = &mut grp.exponential_settlements {
+                    settlements.begin_tick(k)
+                } else {
+                    grp.settlement_retries.remove(&k).unwrap_or_default()
+                };
+                for (pending, orders) in grp.comp_retry.iter_mut().zip(retry) {
+                    *pending += orders;
+                }
                 stage.apply_fault(faults, self.payment_boxes[pay]);
             }
             self.cost.app = grp.app;
@@ -2081,10 +2342,13 @@ impl Server {
                 let inv = grp.inv_replicas();
                 grp.comp_retry[0] += d.confirmed * inv;
                 grp.comp_retry[1] += d.restored * inv;
+                if let Some(settlements) = &mut grp.exponential_settlements {
+                    settlements.start([d.confirmed * inv, d.restored * inv]);
+                }
             }
             grp.comp_in = grp.comp_retry;
             if interrupted {
-                grp.interrupt_store_waiters();
+                grp.interrupt_store_waiters(k, models_split_order);
                 let aborted =
                     grp.finish_predicted_store_aborts(k, self.horizon_ticks, m, &h.checkouts[g]);
                 add_counter(m, h.stores[self.store].abort, &mut self.aborts, aborted);
@@ -2329,6 +2593,14 @@ impl Server {
                     let drop_thr = grp.through * ref_frac;
                     grp.through -= drop_thr;
                     grp.refused += drop_thr;
+                    if let Some(attempts) = &mut grp.split_order_attempts {
+                        attempts.fail_ready(ref_frac);
+                    }
+                    if let Some(settlements) = &mut grp.exponential_settlements {
+                        for tries in &mut settlements.attempts {
+                            tries.fail_ready(ref_frac);
+                        }
+                    }
                     let drop_c = grp.conf_thr * ref_frac;
                     let drop_r = grp.rest_thr * ref_frac;
                     grp.conf_thr -= drop_c;
@@ -2406,6 +2678,14 @@ impl Server {
             grp.stmt_timeout = 0.0;
             if grp.store_link_timeout {
                 grp.stmt_timeout = std::mem::take(&mut grp.through);
+                if let Some(attempts) = &mut grp.split_order_attempts {
+                    attempts.fail_ready(1.0);
+                }
+                if let Some(settlements) = &mut grp.exponential_settlements {
+                    for tries in &mut settlements.attempts {
+                        tries.fail_ready(1.0);
+                    }
+                }
                 let confirm = std::mem::take(&mut grp.conf_thr);
                 let restore = std::mem::take(&mut grp.rest_thr);
                 grp.comp_timeout += (confirm + restore) * grp.replicas;
@@ -2446,7 +2726,16 @@ impl Server {
                 self.facts.truth += failed;
                 self.kv_incr_due += failed;
             }
-            self.respond(k, g, client, m, h);
+            let group = &mut self.groups[g];
+            if models_split_order && group.payment.is_some() {
+                let settlement = std::mem::take(&mut group.comp_retry);
+                if let Some(settlements) = &mut group.exponential_settlements {
+                    settlements.schedule_failures(k);
+                } else {
+                    group.retry_settlement(k, settlement);
+                }
+            }
+            self.respond(k, g, client, faults, m, h);
         }
         let mix = client.replay_mix();
         let (dt, timeout_s, timeout_ticks) = (self.dt_s, self.timeout_s, self.timeout_ticks);
@@ -2964,41 +3253,115 @@ impl Server {
         self.lag(m, h);
     }
 
-    /// The store: the row lock and its decisions on purchases and restores, then the CPU work
-    /// of the txns it let through and of the confirms (F7, F9). The CPU wait feeds next tick's
-    /// walks.
-    fn settle_split_orders(&mut self, k: usize, effect: Effect, m: &mut Metrics, h: &Handles) {
+    fn settle_split_orders(
+        &mut self,
+        k: usize,
+        effect: Effect,
+        faults: &Timeline,
+        m: &mut Metrics,
+        h: &Handles,
+    ) {
         let Some(sql) = &mut self.split_order_sql else {
             return;
         };
+        let mut created = 0.0;
         let mut confirmed = 0.0;
+        let mut restored = 0.0;
+        let mut committed = 0.0;
         let mut aborted = 0.0;
-        sql.active.retain_mut(|(txn, g, mass)| {
+        let mut terminal = 0.0;
+        // Exact reschedules a paused in-flight SQL statement by the full pause duration.
+        let settlement_effect = Effect {
+            pause_ns: faults.active_pause_duration_ns(self.store_box),
+            ..effect
+        };
+        sql.active.retain_mut(|(txn, g, write)| {
+            let effect = match write {
+                SplitOrderWrite::Settlement { .. } => settlement_effect,
+                SplitOrderWrite::Purchase { .. } => effect,
+            };
             match txn.advance(k, sql.timing, effect) {
                 Status::Active => return true,
-                Status::Committed => confirmed += *mass,
+                Status::Committed => {
+                    let mass = write.mass();
+                    committed += mass;
+                    match *write {
+                        SplitOrderWrite::Purchase { early, .. } => {
+                            created += mass;
+                            let group = &mut self.groups[*g];
+                            if let (Some(pay), Some(stage)) = (group.payment, &mut group.pay) {
+                                stage.apply_fault(faults, self.payment_boxes[pay]);
+                                stage.start(k, mass, early);
+                            } else {
+                                confirmed += mass;
+                            }
+                        }
+                        SplitOrderWrite::Settlement {
+                            orders: [confirms, restores],
+                            ..
+                        } => {
+                            confirmed += confirms;
+                            restored += restores;
+                        }
+                    }
+                }
                 Status::Interrupted => {
-                    aborted += *mass;
+                    let mass = write.mass();
+                    aborted += mass;
+                    let group = &mut self.groups[*g];
+                    match *write {
+                        SplitOrderWrite::Purchase {
+                            attempts: purchases,
+                            ..
+                        } => {
+                            let inv_rep = group.inv_replicas();
+                            if let Some(attempts) = &mut group.split_order_attempts {
+                                for (failed, interrupted) in
+                                    attempts.failed.iter_mut().zip(purchases)
+                                {
+                                    *failed += interrupted * inv_rep;
+                                }
+                            } else {
+                                terminal += mass;
+                            }
+                        }
+                        SplitOrderWrite::Settlement {
+                            orders,
+                            ref attempts,
+                        } => {
+                            let inv_rep = group.inv_replicas();
+                            if let Some(settlements) = &mut group.exponential_settlements {
+                                settlements.fail(attempts.as_ref().expect("settlement attempts"));
+                            } else {
+                                group.retry_settlement(k, orders.map(|mass| mass * inv_rep));
+                            }
+                            add_counter(m, h.checkouts[*g].retries, &mut group.retries, mass);
+                        }
+                    }
                     add_counter(
                         m,
                         h.checkouts[*g].errors[UNAVAILABLE],
-                        &mut self.groups[*g].errors[UNAVAILABLE],
-                        *mass,
+                        &mut group.errors[UNAVAILABLE],
+                        mass,
                     );
                 }
             }
             false
         });
-        self.facts.created += confirmed;
+        self.facts.created += created;
         self.facts.confirmed += confirmed;
-        self.facts.truth += aborted;
-        self.kv_incr_due += aborted;
+        self.facts.restored += restored;
+        self.facts.truth += terminal + restored;
+        self.kv_incr_due += terminal + restored;
         add_counter(m, h.skus[0].confirmed, &mut self.confirmed, confirmed);
         let sh = &h.stores[self.store];
-        add_counter(m, sh.commit, &mut self.commits, confirmed);
+        add_counter(m, sh.commit, &mut self.commits, committed);
         add_counter(m, sh.abort, &mut self.aborts, aborted);
     }
 
+    /// The store: the row lock and its decisions on purchases and restores, then the CPU work
+    /// of the txns it let through and of the confirms (F7, F9). The CPU wait feeds next tick's
+    /// walks.
     fn db(&mut self, k: usize, store_fault: Effect, m: &mut Metrics, h: &Handles) {
         let sh = &h.stores[self.store];
         let p = self.p_ok;
@@ -3347,7 +3710,11 @@ impl Server {
         let a = w / self.dt_s;
         let (orders, restored) = if self.kv_stock.is_some() {
             let orders = out * kept;
-            let restored = out_r;
+            let restored = if self.split_order_sql.is_some() {
+                0.0
+            } else {
+                out_r
+            };
             f.truth += restored;
             self.kv_incr_due += restored;
             if self.split_order_sql.is_none() {
@@ -3420,22 +3787,57 @@ impl Server {
                 if self.has_outbox_source {
                     self.outbox_orders_tick += mine;
                 }
-                if let Some(stage) = &mut g.pay {
-                    stage.start(k, mine, g.early);
-                } else if let Some(sql) = &mut self.split_order_sql {
+                if let Some(sql) = &mut self.split_order_sql {
                     if mine > 0.0 {
-                        sql.active
-                            .push((sql.timing.start(k, store_fault), group, mine));
+                        let purchases = if let Some(attempts) = &mut g.split_order_attempts {
+                            std::mem::take(&mut attempts.ready).map(|mass| mass * g.replicas)
+                        } else {
+                            let mut first = [0.0; MAX_TRIES];
+                            first[0] = mine;
+                            first
+                        };
+                        sql.active.push((
+                            sql.timing.start(k, store_fault),
+                            group,
+                            SplitOrderWrite::Purchase {
+                                attempts: purchases,
+                                early: g.early,
+                            },
+                        ));
                     }
+                } else if let Some(stage) = &mut g.pay {
+                    stage.start(k, mine, g.early);
                 } else if !self.has_relay_worker_pays {
                     confirmed += mine;
                 }
             }
-            confirmed += g.conf_thr * g.replicas;
+            let settlement = [g.conf_thr, g.rest_thr].map(|mass| mass * g.replicas);
+            if let Some(sql) = &mut self.split_order_sql {
+                if settlement.iter().any(|&mass| mass > 0.0) {
+                    let attempts = g
+                        .exponential_settlements
+                        .as_mut()
+                        .map(|settlements| Box::new(settlements.take_ready()));
+                    sql.active.push((
+                        sql.timing.start(k, store_fault),
+                        group,
+                        SplitOrderWrite::Settlement {
+                            orders: settlement,
+                            attempts,
+                        },
+                    ));
+                }
+            } else {
+                confirmed += settlement[0];
+            }
         }
         f.confirmed += confirmed;
         add_counter(m, h.skus[0].confirmed, &mut self.confirmed, confirmed);
-        let confirms: f64 = self.groups.iter().map(|g| g.conf_thr * g.replicas).sum();
+        let confirms: f64 = if self.split_order_sql.is_some() {
+            0.0
+        } else {
+            self.groups.iter().map(|g| g.conf_thr * g.replicas).sum()
+        };
         let purchase_commits = if let Some((members, ..)) = batch {
             let commits = (out - stale) / members;
             let samples = self.batches.add(commits);
@@ -3896,7 +4298,15 @@ impl Server {
 
     /// Client outcomes of the requests group `g`'s threads started this tick (F5, F6), with
     /// their payment (F9) and, for a resend whose original succeeded, the per-user check (F10).
-    fn respond(&mut self, k: usize, g: usize, client: &mut Client, m: &mut Metrics, h: &Handles) {
+    fn respond(
+        &mut self,
+        k: usize,
+        g: usize,
+        client: &mut Client,
+        faults: &Timeline,
+        m: &mut Metrics,
+        h: &Handles,
+    ) {
         let (w_lock, timeout_s, p, q) = (self.w_lock, self.timeout_s, self.p_ok, self.q);
         let (has_limit, is_kv_stock, kv_wait, kv_svc_s, busy_frac) = (
             self.facts.per_user_limit.is_some(),
@@ -3911,13 +4321,16 @@ impl Server {
         let grp = &mut self.groups[g];
         let e = grp.db_try_fail(self.lock_frac);
         let (rerun_extra, exhausted) = grp.rerun_times(q);
+        let (_, retry_extra, all_fail) = grp.retry_times(e);
+        let (db_fail, retry_extra, all_fail) = grp
+            .project_split_order_retry(faults, self.store_box, k, self.dt_s)
+            .unwrap_or((pow(e, grp.tries), retry_extra, all_fail));
         // every DB try fails, or a try's optimistic re-runs run out (P2a D7), or Redis lock busy
         let fail = 1.0
             - (1.0 - grp.checkout_chaos_fail)
                 * (1.0 - busy_frac)
-                * (1.0 - pow(e, grp.tries))
+                * (1.0 - db_fail)
                 * (1.0 - exhausted);
-        let (_, retry_extra, all_fail) = grp.retry_times(e);
         let extra = retry_extra + rerun_extra;
         let app_mean = grp.app.mean_s;
         let path_lat = |path: &Path, j: usize| {
@@ -3952,10 +4365,47 @@ impl Server {
         let w_pool = grp.w_pool.mean_s();
         let t_confirm = w_pool + grp.cf.mean;
         let t_restore = w_pool + grp.rs.mean + if grp.rs.locks { w_lock.mean_s() } else { 0.0 };
+        let commit_ns = ns(self.cost.commit.mean_s
+            + self.cost.cpu_wait_s
+            + self.cost.raft.map_or(0.0, |raft| raft.mean_s));
         let mut ok_path = Answers::new();
         for (j, &l_ok) in lat_ok.iter().enumerate() {
             match &grp.pay {
                 None => ok_path.push(Outcome::Ok, 1.0, l_ok),
+                Some(s) if self.split_order_sql.is_some() => {
+                    let tick_ns = ns(self.dt_s);
+                    let now = (k as u64).saturating_mul(tick_ns);
+                    let settle_backoff =
+                        tick_ns.saturating_mul(grp.settlement_backoff_ticks as u64);
+                    let retry_delay = |attempt| {
+                        grp.exponential_settlements
+                            .as_ref()
+                            .map_or((settle_backoff, true), |settlements| {
+                                settlements.cadence_ns(attempt)
+                            })
+                    };
+                    s.push_probe_outcomes(j, 0.0, 0.0, |outcome, weight, provider| {
+                        let service = match outcome {
+                            Outcome::Ok => t_confirm,
+                            Outcome::PaymentFailed => t_restore,
+                            _ => 0.0,
+                        };
+                        let mut latency = l_ok + provider;
+                        if service > 0.0 {
+                            let ready = now.saturating_add(ns(latency));
+                            latency = faults
+                                .order_store_completion(
+                                    self.store_box,
+                                    ready,
+                                    ns(service),
+                                    commit_ns,
+                                    retry_delay,
+                                )
+                                .map_or(timeout_s + self.dt_s, |end| (end - now) as f64 / 1e9);
+                        }
+                        ok_path.push(outcome, weight, latency);
+                    });
+                }
                 Some(s) => s.push_probe_outcomes(j, t_confirm, t_restore, |o, w, dt| {
                     ok_path.push(o, w, l_ok + dt);
                 }),
@@ -5004,6 +5454,14 @@ impl Group {
         ];
         let inflow: f64 = ins.iter().sum();
         if self.store_down {
+            if let Some(attempts) = &mut self.split_order_attempts {
+                for (failed, incoming) in attempts.failed.iter_mut().zip(self.comp) {
+                    *failed += incoming;
+                }
+            }
+            if let Some(settlements) = &mut self.exponential_settlements {
+                settlements.admit_pool(0.0, 1.0);
+            }
             self.unavailable += ins[0];
             self.comp_unavailable += (ins[1] + ins[2]) * self.replicas;
             self.comp_retry = [ins[1], ins[2]];
@@ -5039,6 +5497,12 @@ impl Group {
         self.w_pool = wait;
         let frac = |x: f64| if before > 0.0 { x / before } else { 0.0 };
         let (ft, fo, fr) = (frac(through), frac(timeout), frac(refused));
+        if let Some(attempts) = &mut self.split_order_attempts {
+            attempts.admit_pool(self.comp, ft, fo + fr);
+        }
+        if let Some(settlements) = &mut self.exponential_settlements {
+            settlements.admit_pool(ft, fo + fr);
+        }
         let (mut thr, mut to, mut rf) = ([0.0; 3], [0.0; 3], [0.0; 3]);
         for c in 0..3 {
             let total = self.pool_q[c] + ins[c];
@@ -5091,6 +5555,9 @@ impl Group {
                 };
                 *pending += mass * share;
             }
+        }
+        if timed_writes {
+            return;
         }
         for ((pending, through), service) in self
             .store_aborts
@@ -5149,9 +5616,23 @@ impl Group {
         aborted
     }
 
-    fn interrupt_store_waiters(&mut self) {
+    fn retry_settlement(&mut self, k: usize, orders: [f64; 2]) {
+        if orders == [0.0; 2] {
+            return;
+        }
+        let due = k.saturating_add(self.settlement_backoff_ticks);
+        let pending = self.settlement_retries.entry(due).or_default();
+        for (retried, mass) in pending.iter_mut().zip(orders) {
+            *retried += mass;
+        }
+    }
+
+    fn interrupt_store_waiters(&mut self, k: usize, timed_writes: bool) {
         let [purchases, confirms, restores] = std::mem::take(&mut self.pool_q);
         let [paused_purchases, paused_confirms, paused_restores] = self.resume_store();
+        if let Some(attempts) = &mut self.split_order_attempts {
+            attempts.fail_pool();
+        }
         let inv_rep = self.inv_replicas();
         self.unavailable +=
             purchases + paused_purchases + std::mem::take(&mut self.lock_backlog) * inv_rep;
@@ -5159,8 +5640,16 @@ impl Group {
         let restores =
             restores + paused_restores + std::mem::take(&mut self.rest_backlog) * inv_rep;
         self.comp_unavailable += (confirms + restores) * self.replicas;
-        self.comp_in[0] += confirms;
-        self.comp_in[1] += restores;
+        if let Some(settlements) = &mut self.exponential_settlements {
+            for tries in &mut settlements.attempts {
+                tries.fail_pool();
+            }
+        } else if timed_writes && self.payment.is_some() {
+            self.retry_settlement(k, [confirms, restores]);
+        } else {
+            self.comp_in[0] += confirms;
+            self.comp_in[1] += restores;
+        }
         self.pool.backlog = 0.0;
     }
 
@@ -5174,6 +5663,14 @@ impl Group {
         if mass > 0.0 {
             let free = (cpu_slots - self.paused_in_service.iter().sum::<f64>()).max(0.0);
             let start = free.min(mass) / mass;
+            if let Some(attempts) = &mut self.split_order_attempts {
+                attempts.pause(k, start);
+            }
+            if let Some(settlements) = &mut self.exponential_settlements {
+                for tries in &mut settlements.attempts {
+                    tries.pause(k, start);
+                }
+            }
             for (held, arrived) in self.paused_in_service.iter_mut().zip(arrivals) {
                 *held += start * arrived;
             }
@@ -5189,6 +5686,14 @@ impl Group {
             self.paused_waiting
                 .age_out(cutoff as u32, |c| expired += c.mass.iter().sum::<f64>());
             let [purchases, confirms, restores] = self.pop_paused(expired);
+            if let Some(attempts) = &mut self.split_order_attempts {
+                attempts.expire_paused(cutoff as u32);
+            }
+            if let Some(settlements) = &mut self.exponential_settlements {
+                for tries in &mut settlements.attempts {
+                    tries.expire_paused(cutoff as u32);
+                }
+            }
             self.stmt_timeout += purchases;
             self.comp_timeout += (confirms + restores) * self.replicas;
             self.comp_retry[0] += confirms;
@@ -5205,6 +5710,14 @@ impl Group {
 
     fn resume_store(&mut self) -> [f64; 3] {
         let mut resumed = std::mem::take(&mut self.paused_in_service);
+        if let Some(attempts) = &mut self.split_order_attempts {
+            attempts.resume();
+        }
+        if let Some(settlements) = &mut self.exponential_settlements {
+            for tries in &mut settlements.attempts {
+                tries.resume();
+            }
+        }
         if self.paused_waiting_mass > 0.0 {
             for (mass, queued) in resumed.iter_mut().zip(self.pop_paused(f64::INFINITY)) {
                 *mass += queued;
@@ -5271,10 +5784,16 @@ impl Group {
             + self.nosql_throttled
             + self.nosql_cas_timeout
             + self.fencing_err;
-        let inflow: f64 = self.comp.iter().sum();
+        let (failed, by_attempt, inflow) = if let Some(attempts) = &mut self.split_order_attempts {
+            let failed = std::mem::take(&mut attempts.failed);
+            let total = failed.iter().sum();
+            (total, failed, total)
+        } else {
+            (errs, self.comp, self.comp.iter().sum())
+        };
         let retried = schedule(
-            errs,
-            &self.comp[..self.tries - 1],
+            failed,
+            &by_attempt[..self.tries - 1],
             inflow,
             &self.retry_delays,
             &mut self.retry,
@@ -5308,7 +5827,7 @@ impl Group {
             &mut self.retries,
             (retried + reruns) * reps + comp,
         );
-        (errs - retried).max(0.0) * reps
+        (failed - retried).max(0.0) * reps
     }
 
     /// 40001 aborts this tick, per replica.
@@ -5340,6 +5859,37 @@ impl Group {
         } else {
             self.pool_frac + (1.0 - self.pool_frac) * lock_frac
         }
+    }
+
+    /// Buyer responses start with the first try and project completion using mean backoff.
+    /// Each actual SQL retry still carries the claim through the modeled delay and write.
+    fn project_split_order_retry(
+        &self,
+        faults: &Timeline,
+        store_box: usize,
+        k: usize,
+        dt_s: f64,
+    ) -> Option<(f64, f64, f64)> {
+        self.split_order_attempts.as_ref()?;
+        if !self.store_down && self.store_aborts.forecast <= 0.0 {
+            return None;
+        }
+        let tick_ns = ns(dt_s);
+        let now = (k as u64).saturating_mul(tick_ns);
+        let mut failed_at = now.saturating_add(ns(self.store_aborts.wait_s));
+        for &backoff in &self.backoff_mean {
+            let retry_at = failed_at.saturating_add(ns(backoff).max(tick_ns));
+            if faults.order_store_down_at(retry_at) {
+                failed_at = retry_at;
+            } else if let Some(interruption) = faults.interruption_after(store_box, retry_at)
+                && interruption <= retry_at.saturating_add(ns(self.ok.mean))
+            {
+                failed_at = interruption;
+            } else {
+                return Some((0.0, (retry_at - now) as f64 / 1e9, 0.0));
+            }
+        }
+        Some((1.0, 0.0, (failed_at - now) as f64 / 1e9))
     }
 
     /// `(tf, extra, all_fail)`: the mean time of a failed DB try (a pool or lock timeout waits

@@ -31,7 +31,7 @@ export interface ExperimentState {
   setDraft(i: number, patch: Partial<AxisDraft>): void;
   removeAxis(i: number): void;
   toggleMetric(id: SweepMetricId): void;
-  start(base: RunRequest, fields: SweepField[]): void;
+  start(base: RunRequest, fields: SweepField[], engineVersion?: string): void;
   cancel(): void;
 }
 
@@ -48,7 +48,7 @@ const maxExactBuyers = (points: Point[]): number =>
   );
 
 export function createExperimentStore(deps: {
-  newClient: () => EngineClient;
+  newClient: (version?: string) => EngineClient;
   hardwareConcurrency?: () => number | undefined;
 }): StoreApi<ExperimentState> {
   let sweep: SweepRun | undefined;
@@ -87,7 +87,7 @@ export function createExperimentStore(deps: {
       // Charts follow the list's order, whatever order the toggles were pressed in.
       set({ metrics: SWEEP_METRICS.map((m) => m.id).filter((m) => next.includes(m)) });
     },
-    start(base, fields) {
+    start(base, fields, engineVersion) {
       if (get().status === "running") return;
       let axes: Axis[];
       let points: Point[];
@@ -112,7 +112,7 @@ export function createExperimentStore(deps: {
       const gen = ++generation;
       const run = runPoints(points, {
         size: workers,
-        newClient: deps.newClient,
+        newClient: () => deps.newClient(engineVersion),
         onResult(i, r) {
           if (gen !== generation) return;
           const results = get().results.slice();

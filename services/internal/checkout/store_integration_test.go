@@ -135,7 +135,7 @@ func distinct(i uint32) uint32 { return i + 1 }
 func sameBuyer(uint32) uint32  { return 1 }
 
 // burst runs n Reserve calls (qty 1) at once and returns their results.
-func burst(t *testing.T, s *Store, n uint32, buyer func(i uint32) uint32) []Result {
+func burst(t *testing.T, s Stock, n uint32, buyer func(i uint32) uint32) []Result {
 	out := make([]Result, n)
 	gate := make(chan struct{})
 	var wg sync.WaitGroup
@@ -236,7 +236,7 @@ func TestConformanceVectors(t *testing.T) {
 					if st.OrderOfStep < 0 || st.OrderOfStep >= i || orders[st.OrderOfStep] == 0 {
 						t.Fatalf("step %d: step %d made no order", i, st.OrderOfStep)
 					}
-					if err := s.Cancel(t.Context(), orders[st.OrderOfStep]); err != nil {
+					if err := s.Cancel(t.Context(), orders[st.OrderOfStep], "restore"); err != nil {
 						t.Fatalf("step %d: %v", i, err)
 					}
 				default:
@@ -340,7 +340,7 @@ func TestAppTimeOncePerTransaction(t *testing.T) {
 			if n := calls.Swap(0); r.Outcome != "ok" || n != 1 {
 				t.Fatalf("reserve = %+v with %d AppTime calls, want ok with 1", r, n)
 			}
-			if err := s.Cancel(t.Context(), r.Order); err != nil {
+			if err := s.Cancel(t.Context(), r.Order, "restore"); err != nil {
 				t.Fatal(err)
 			}
 			want := int32(1)
@@ -408,8 +408,8 @@ func TestDirectInsertsConfirmed(t *testing.T) {
 	if r.Outcome != "ok" || before.status != "confirmed" || before.confirmedAt == "" || before.paymentID != "" {
 		t.Fatalf("reserve = %+v, row %+v; want ok, confirmed, no payment", r, before)
 	}
-	if err := direct.Confirm(t.Context(), r.Order, "pay_1"); err != nil {
-		t.Fatal(err)
+	if confirmed, err := direct.Confirm(t.Context(), r.Order, "pay_1"); err != nil || confirmed {
+		t.Fatalf("Confirm = (%t, %v); want false, nil for a direct order", confirmed, err)
 	}
 	if after := e.state(t, r.Order); after != before {
 		t.Errorf("Confirm changed a confirmed order: %+v -> %+v", before, after)
@@ -421,14 +421,30 @@ func TestDirectInsertsConfirmed(t *testing.T) {
 	if st := e.state(t, r.Order); r.Outcome != "ok" || st.status != "pending" || st.confirmedAt != "" {
 		t.Fatalf("reserve = %+v, row %+v; want ok, pending", r, st)
 	}
-	if err := s.Confirm(t.Context(), r.Order, "pay_2"); err != nil {
-		t.Fatal(err)
+	if confirmed, err := s.Confirm(t.Context(), r.Order, "pay_2"); err != nil || !confirmed {
+		t.Fatalf("Confirm = (%t, %v); want true, nil for a pending order", confirmed, err)
 	}
-	if err := s.Cancel(t.Context(), r.Order); err != nil {
+	if err := s.Cancel(t.Context(), r.Order, "restore"); err != nil {
 		t.Fatal(err)
 	}
 	if st, stock := e.state(t, r.Order), e.stock(t); st.status != "confirmed" || st.paymentID != "pay_2" || st.confirmedAt == "" || stock != 8 {
 		t.Errorf("row %+v, stock %d; want confirmed with pay_2, stock 8", st, stock)
+	}
+}
+
+func TestConfirmReportsExpired(t *testing.T) {
+	e := newEnv(t, 10, 4)
+	e.seed(t, sku, 1, nil)
+	s := e.store("conditional_update", pgx.ReadCommitted, "none")
+	r := s.Reserve(t.Context(), attemptBy(1))
+	if r.Outcome != "ok" {
+		t.Fatalf("reserve = %+v; want ok", r)
+	}
+	if err := s.Cancel(t.Context(), r.Order, "expired"); err != nil {
+		t.Fatal(err)
+	}
+	if confirmed, err := s.Confirm(t.Context(), r.Order, "late_capture"); err != nil || confirmed {
+		t.Fatalf("Confirm = (%t, %v); want false, nil for an expired order", confirmed, err)
 	}
 }
 
@@ -484,7 +500,7 @@ func TestCancelRestoresStock(t *testing.T) {
 			s := e.store(kind, pgx.ReadCommitted, "none")
 			order := reserve3(t, s)
 			for i := range 2 { // the second Cancel is a no-op
-				if err := s.Cancel(t.Context(), order); err != nil {
+				if err := s.Cancel(t.Context(), order, "restore"); err != nil {
 					t.Fatal(err)
 				}
 				if st, stock := e.state(t, order), e.stock(t); st.status != "cancelled" || stock != 10 {
@@ -498,14 +514,14 @@ func TestCancelRestoresStock(t *testing.T) {
 		s := e.store("optimistic", pgx.ReadCommitted, "none")
 		order := reserve3(t, s)
 		s.AppTime = func() time.Duration { e.exec(t, "UPDATE skus SET version = version + 1"); return 0 }
-		if err := s.Cancel(t.Context(), order); err == nil {
+		if err := s.Cancel(t.Context(), order, "restore"); err == nil {
 			t.Fatal("Cancel succeeded across a version change")
 		}
 		if st, stock := e.state(t, order), e.stock(t); st.status != "pending" || stock != 7 {
 			t.Fatalf("after the conflict: status %s, stock %d; want pending, 7", st.status, stock)
 		}
 		s.AppTime = nil
-		if err := s.Cancel(t.Context(), order); err != nil {
+		if err := s.Cancel(t.Context(), order, "restore"); err != nil {
 			t.Fatal(err)
 		}
 		if st, stock := e.state(t, order), e.stock(t); st.status != "cancelled" || stock != 10 {

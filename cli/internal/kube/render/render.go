@@ -32,14 +32,34 @@ type Manifest struct {
 const nonRootUID = 65532
 
 // kindRank orders YAML output; kinds not listed (CRDs) follow, by kind name.
-var kindRank = map[string]int{"Secret": 0, "ConfigMap": 1, "Service": 2, "StatefulSet": 3, "Deployment": 4}
+var kindRank = map[string]int{
+	"Secret": 0, "ConfigMap": 1, "ResourceQuota": 2, "Service": 3, "StatefulSet": 4, "Deployment": 5,
+	"EnvoyProxy": 6, "GatewayClass": 7, "Gateway": 8, "HTTPRoute": 9,
+}
 
 // Render maps each service onto its Secret, ConfigMap, Services and Deployment or StatefulSet in namespace ns.
 func Render(ns, sim string, svcs []stack.Service) ([]Manifest, error) {
+	return renderServices(ns, sim, svcs, false)
+}
+
+// RenderWithCapacity places the workloads under a namespace request quota.
+func RenderWithCapacity(ns, sim string, svcs []stack.Service, nodes int, perNode stack.Resources) ([]Manifest, error) {
+	quota, err := CapacityQuota(ns, nodes, perNode)
+	if err != nil {
+		return nil, err
+	}
+	out, err := renderServices(ns, sim, svcs, true)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, quota), nil
+}
+
+func renderServices(ns, sim string, svcs []stack.Service, capacity bool) ([]Manifest, error) {
 	var out []Manifest
 	seen := map[string]bool{}
 	for _, s := range svcs {
-		ms, err := service(ns, sim, s)
+		ms, err := service(ns, sim, s, capacity)
 		if err != nil {
 			return nil, fmt.Errorf("service %q: %w", s.Name, err)
 		}
@@ -55,7 +75,7 @@ func Render(ns, sim string, svcs []stack.Service) ([]Manifest, error) {
 	return out, nil
 }
 
-func service(ns, sim string, s stack.Service) ([]Manifest, error) {
+func service(ns, sim string, s stack.Service, capacity bool) ([]Manifest, error) {
 	labels := func() map[string]string {
 		return map[string]string{
 			"app.kubernetes.io/name": s.Name, "app.kubernetes.io/part-of": "failcraft",
@@ -153,6 +173,12 @@ func service(ns, sim string, s stack.Service) ([]Manifest, error) {
 			pod.TerminationGracePeriodSeconds = new(int64(2))
 		}
 	}
+	if s.Kube != nil {
+		applyWorkload(&c, &pod, s.Kube)
+	}
+	if capacity {
+		ensureQuotaRequests(&c)
+	}
 	pod.Containers = []corev1.Container{c}
 
 	if len(ports) > 0 {
@@ -189,6 +215,17 @@ func service(ns, sim string, s stack.Service) ([]Manifest, error) {
 	} else {
 		o := &appsv1.Deployment{TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}, ObjectMeta: meta(s.Name),
 			Spec: appsv1.DeploymentSpec{Replicas: &replicas, Selector: sel, Template: tmpl}}
+		if s.Kube != nil && s.Kube.Rollout.Kind == "rolling_update" {
+			o.Spec.Strategy = rollingStrategy(s.Kube.Rollout)
+		}
+		if s.Kube.CPUAutoscaling() {
+			hpa, err := cpuAutoscaler(meta(s.Name), s.Kube.Autoscale)
+			if err != nil {
+				return nil, err
+			}
+			o.Spec.Replicas = nil // the HPA owns the count across Helm upgrades
+			add(hpa.APIVersion, hpa.Kind, hpa.ObjectMeta, hpa)
+		}
 		add("apps/v1", "Deployment", o.ObjectMeta, o)
 	}
 	return out, nil

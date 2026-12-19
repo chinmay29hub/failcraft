@@ -14,21 +14,26 @@ import {
   WorkspaceProvider,
 } from "@/components/workspace/workspace-provider";
 import { getEngineClient } from "@/lib/engine";
+import { ENGINE_VERSION } from "@/lib/engine-version.generated";
 import { embedHref, embedLoad, embedState } from "@/lib/workspace/embed";
 import { withLayout } from "@/lib/workspace/load";
 import { frontierNs, usePlaybackClock } from "@/lib/workspace/playback";
 import { createRunController } from "@/lib/workspace/run-controller";
-import { createWorkspaceStore, type Notice, type WorkspaceState } from "@/lib/workspace/store";
+import { createWorkspaceStore, type WorkspaceState } from "@/lib/workspace/store";
 
 const IDS: StatId[] = ["orders", "oversold", "stock_left", "p99"];
 
-type Ready = { store: StoreApi<WorkspaceState>; href: string; notice: Notice };
+type Ready = { store: StoreApi<WorkspaceState>; href: string; rerunCurrent(): void };
 
 /**
  * A minimal player for `/embed/`: opens a preset or share link (never storage), plays it once and
  * links back to the workspace. Reduced motion: the controller skips autoplay and lands on the end.
  */
-export function EmbedPlayer({ client = getEngineClient }: { client?: () => EngineClient }) {
+export function EmbedPlayer({
+  client = getEngineClient,
+}: {
+  client?: (version?: string) => EngineClient;
+}) {
   const [ready, setReady] = useState<Ready | null>(null);
   const [engineError, setEngineError] = useState<string | null>(null);
 
@@ -40,14 +45,29 @@ export function EmbedPlayer({ client = getEngineClient }: { client?: () => Engin
       const r = await embedLoad(state);
       if (!live) return;
       const store = createWorkspaceStore(withLayout(r.doc));
-      const ctl = createRunController(store, { client });
+      store.setState({
+        engineVersion: r.engineVersion ?? ENGINE_VERSION,
+        notice: r.notice ?? null,
+      });
+      const ctl = createRunController(store, {
+        client: () => client(store.getState().engineVersion),
+      });
       cancel = ctl.cancel;
-      setReady({ store, href: embedHref(state), notice: r.notice ?? null });
+      setReady({
+        store,
+        href: embedHref(state),
+        rerunCurrent() {
+          store.setState({ engineVersion: ENGINE_VERSION, notice: null });
+          setEngineError(null);
+          ctl.run();
+        },
+      });
       if (!r.autoRun) return;
       const status = await ctl.checkEngine();
       if (!live) return;
       if (status.ok === true) ctl.run();
-      else if (status.ok === false) setEngineError(status.reason);
+      else if (status.ok === false && !store.getState().notice?.action)
+        setEngineError(status.reason);
     })();
     return () => {
       live = false;
@@ -58,21 +78,22 @@ export function EmbedPlayer({ client = getEngineClient }: { client?: () => Engin
   if (!ready) return <div aria-busy="true" className="min-h-dvh bg-bg-100" />;
   return (
     <WorkspaceProvider store={ready.store}>
-      <Player href={ready.href} notice={ready.notice} engineError={engineError} />
+      <Player href={ready.href} onRerun={ready.rerunCurrent} engineError={engineError} />
     </WorkspaceProvider>
   );
 }
 
 function Player({
   href,
-  notice,
+  onRerun,
   engineError,
 }: {
   href: string;
-  notice: Notice;
+  onRerun(): void;
   engineError: string | null;
 }) {
   const store = useWorkspaceStore();
+  const notice = useWorkspace((s) => s.notice);
   usePlaybackClock(store);
   const v = useWorkspace((s) => ({
     name: s.doc.name,
@@ -116,7 +137,7 @@ function Player({
         </a>
       </header>
       {notice && (
-        <p
+        <div
           role={notice.tone === "error" ? "alert" : "status"}
           className={
             notice.tone === "error"
@@ -124,8 +145,13 @@ function Player({
               : "rounded-xl px-4 py-3 text-sm text-gray-1000 shadow-[var(--line)]"
           }
         >
-          {notice.text}
-        </p>
+          <p>{notice.text}</p>
+          {notice.action === "rerun-current" && (
+            <Button variant="outline" size="sm" className="mt-2" onClick={onRerun}>
+              Re-run with the current engine
+            </Button>
+          )}
+        </div>
       )}
       {alert && (
         <p

@@ -29,14 +29,17 @@ const (
 type Fault struct {
 	AtMS       uint64 `json:"at_ms"`
 	Role       string `json:"role"`                  // stock_store | payment_provider (P6a)
-	Kind       string `json:"kind"`                  // latency | down (network, Toxiproxy) · pause | kill | restart (container, Docker)
+	Kind       string `json:"kind"`                  // latency | down | pause | kill | restart | failover
 	DurationMS uint64 `json:"duration_ms,omitempty"` // required > 0 for latency/down/pause; kill: 0 → start again at Cleanup
 	LatencyMS  uint32 `json:"latency_ms,omitempty"`  // required > 0 for latency
 	JitterMS   uint32 `json:"jitter_ms,omitempty"`
 }
 
 // Target is what a role's faults act on: the Toxiproxy proxies and the Compose services behind it.
-type Target struct{ Proxies, Services []string }
+type Target struct {
+	Proxies, Services []string
+	ReplicatedValkey  string
+}
 
 // TargetsFor maps each real-mode role to the proxies and services of every link with that role. With ownStore
 // the stock_store is the user's own Postgres: it keeps its proxies but has no container to act on.
@@ -62,6 +65,13 @@ func TargetsFor(d flashsale.Design, ownStore bool) map[string]Target {
 	for r, t := range out {
 		slices.Sort(t.Proxies)
 		slices.Sort(t.Services)
+		if len(t.Services) == 1 && r == "stock_store" {
+			for _, box := range d.Boxes {
+				if box.ID == t.Services[0] && box.Kind == "cache_kv" && flashsale.ValkeyReplicas(box) > 0 {
+					t.ReplicatedValkey = box.ID
+				}
+			}
+		}
 		out[r] = t
 	}
 	return out
@@ -148,8 +158,15 @@ func scenarioFault(entry json.RawMessage) (Fault, error) {
 			return Fault{}, err
 		}
 		f.DurationMS = uint64(p.DurationMS)
+	case "failover":
+		var p struct {
+			Kind string `json:"kind"`
+		}
+		if err := decodeStrict(raw.Kind, &p); err != nil {
+			return Fault{}, err
+		}
 	default:
-		return Fault{}, fmt.Errorf("kind %s is simulation only (real mode runs latency, down, pause, kill, restart)", tag.Kind)
+		return Fault{}, fmt.Errorf("kind %s is simulation only (real mode runs latency, down, pause, kill, restart, failover)", tag.Kind)
 	}
 	return f, nil
 }
@@ -187,8 +204,15 @@ func validate(f Fault, targets map[string]Target) error {
 	case "down", "pause":
 		needDuration = true
 	case "kill", "restart":
+	case "failover":
+		if targets[f.Role].ReplicatedValkey == "" {
+			return fmt.Errorf("failover needs a cache_kv with async replication on role %s", f.Role)
+		}
+		if f.DurationMS != 0 {
+			return errors.New("failover does not take a duration")
+		}
 	default:
-		return fmt.Errorf("unknown kind %s (use latency, down, pause, kill or restart)", f.Kind)
+		return fmt.Errorf("unknown kind %s (use latency, down, pause, kill, restart or failover)", f.Kind)
 	}
 	if needDuration && f.DurationMS == 0 {
 		return fmt.Errorf("%s needs duration_ms > 0", f.Kind)
@@ -205,6 +229,14 @@ type Executor struct {
 	Docker  docker.Client
 	Project string
 	Targets map[string]Target
+	Valkey  ValkeyFailover
+	SKUs    []string
+	Counter func(id string, n uint64)
+}
+
+type ValkeyFailover interface {
+	Values(ctx context.Context, skus []string) (map[string]int64, error)
+	PromoteFirst(ctx context.Context, skus []string) (map[string]int64, error)
 }
 
 type revertFn func(ctx context.Context) error
@@ -213,6 +245,8 @@ type revertFn func(ctx context.Context) error
 func (x *Executor) apply(ctx context.Context, f Fault) (revert revertFn, revertKind string, err error) {
 	t := x.Targets[f.Role]
 	switch f.Kind {
+	case "failover":
+		return x.failover(ctx, t)
 	case "latency":
 		made := map[string]string{} // proxy → toxic
 		undo := func(ctx context.Context) error {
@@ -267,6 +301,42 @@ func (x *Executor) apply(ctx context.Context, f Fault) (revert revertFn, revertK
 	return nil, "", fmt.Errorf("unknown kind %s", f.Kind)
 }
 
+func (x *Executor) failover(ctx context.Context, target Target) (revertFn, string, error) {
+	if x.Valkey == nil || target.ReplicatedValkey == "" {
+		return nil, "", errors.New("managed Valkey failover is unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	// A scheduled failover may overlap the final request. Finish the cutover once it has started.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revertTimeout)
+	defer cancel()
+	before, err := x.Valkey.Values(ctx, x.SKUs)
+	if err != nil {
+		return nil, "", err
+	}
+	start := func(ctx context.Context) error {
+		return x.Docker.ComposeStart(ctx, x.Project, target.ReplicatedValkey)
+	}
+	if err := x.Docker.ComposeKill(ctx, x.Project, target.ReplicatedValkey); err != nil {
+		return start, "start", err
+	}
+	after, err := x.Valkey.PromoteFirst(ctx, x.SKUs)
+	if err != nil {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revertTimeout)
+		defer cancel()
+		return nil, "", errors.Join(err, start(rctx))
+	}
+	if x.Counter != nil {
+		var lost uint64
+		for id, value := range after {
+			lost += uint64(max(0, value-before[id])) //nolint:gosec // stock loss cannot be negative
+		}
+		x.Counter(flashsale.MetricID("failover_lost_writes_total", "box", target.ReplicatedValkey), lost)
+	}
+	return start, "start", nil
+}
+
 // Run applies each fault at t0+at_ms and reverts it duration_ms later, and returns one entry per action
 // (apply and revert) ordered by time. When ctx ends, faults not yet started are dropped and the ones in
 // effect are reverted before Run returns.
@@ -292,10 +362,14 @@ func (x *Executor) Run(ctx context.Context, t0 time.Time, fs []Fault) []engine.A
 			at := elapsed()
 			revert, revertKind, err := x.apply(ctx, f)
 			note(at, f.Kind, f.Role, err)
-			if err != nil || revert == nil {
+			if revert == nil {
 				return
 			}
-			_ = sleepUntil(ctx, t0.Add(ms(f.AtMS+f.DurationMS))) // ctx done: revert at once
+			if f.Kind == "failover" {
+				<-ctx.Done()
+			} else if err == nil {
+				_ = sleepUntil(ctx, t0.Add(ms(f.AtMS+f.DurationMS))) // ctx done: revert at once
+			}
 			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revertTimeout)
 			defer cancel()
 			at = elapsed()

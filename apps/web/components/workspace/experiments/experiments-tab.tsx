@@ -51,6 +51,7 @@ export function ExperimentsTab({
 }) {
   const ws = useWorkspaceStore();
   const doc = useWorkspace((s) => s.doc);
+  const needsRerun = useWorkspace((s) => s.notice?.action === "rerun-current");
   const { drafts, fields, preview } = usePreview(store);
   const s = useStore(store);
   const [engine, setEngine] = useState<EngineStatus>({ ok: "pending" });
@@ -63,8 +64,9 @@ export function ExperimentsTab({
   }, [checkEngine]);
 
   const running = s.status === "running";
-  const reason =
-    drafts.length === 0
+  const reason = needsRerun
+    ? "Confirm the engine in the Workspace tab."
+    : drafts.length === 0
       ? "Add a parameter to sweep."
       : !preview?.ok
         ? "Fix the parameters above."
@@ -78,11 +80,14 @@ export function ExperimentsTab({
   const stale = s.base !== undefined && !sameInputs(s.base, doc.request);
 
   const run = async () => {
+    if (ws.getState().notice?.action === "rerun-current") return;
     const status = await checkEngine();
     setEngine(status);
     if (status.ok !== true) return;
-    const current = toRunRequest(ws.getState().doc);
-    store.getState().start(current, sweepFields(current));
+    const state = ws.getState();
+    if (state.engineVersion !== status.version || state.notice?.action === "rerun-current") return;
+    const current = toRunRequest(state.doc);
+    store.getState().start(current, sweepFields(current), state.engineVersion);
   };
 
   return (

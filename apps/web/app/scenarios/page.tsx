@@ -1,3 +1,4 @@
+import { ENGINE_LABEL, GIANT } from "@failcraft/sim-flashsale-ui";
 import Link from "next/link";
 import { Suspense } from "react";
 import { OpenInWorkspace } from "@/components/open-in-workspace";
@@ -70,6 +71,29 @@ export default function Page() {
           );
         })}
       </ul>
+      <section aria-labelledby="giant-scale" className="mt-12">
+        <h2 id="giant-scale" className="mb-4 text-xl font-semibold tracking-[-0.4px]">
+          Giant scale
+        </h2>
+        <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {GIANT.map((scenario) => {
+            const preset = PRESETS.find((candidate) => candidate.id === scenario.preset);
+            const href = preset ? workspaceHref(preset.id, scenario.scenario) : null;
+            return (
+              <li key={scenario.id} className="flex">
+                <Card className="flex flex-1 flex-col items-start gap-2 p-5">
+                  <h3 className="text-base font-semibold leading-6">{scenario.title}</h3>
+                  <p className="text-[13px] leading-5 text-gray-900">Teaches: {scenario.teaches}</p>
+                  <Badge>{ENGINE_LABEL.flow}</Badge>
+                  <div className="mt-auto pt-2">
+                    <OpenInWorkspace variant="outline" href={href} />
+                  </div>
+                </Card>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
     </div>
   );
 }

@@ -448,9 +448,14 @@ func (s *Server) listByOrder(w http.ResponseWriter, r *http.Request) {
 	out := struct {
 		Data []payment `json:"data"`
 	}{Data: []payment{}}
+	includeInFlight := r.URL.Query().Get("include_in_flight") == "true"
 	for _, e := range s.st.list {
-		if e.done && e.req.Order == order {
-			out.Data = append(out.Data, e.payment())
+		if e.req.Order == order && (e.done || includeInFlight) {
+			value := e.payment()
+			if !e.done {
+				value.Status = "in_flight"
+			}
+			out.Data = append(out.Data, value)
 		}
 	}
 	svc.WriteJSON(w, http.StatusOK, out)

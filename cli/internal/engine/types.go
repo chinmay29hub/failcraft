@@ -71,6 +71,10 @@ type BuyerPlan struct {
 	DoubleClickNs *uint64 `json:"double_click_ns,omitempty"`
 	// RetryBackoffNs holds the waits before client retries.
 	RetryBackoffNs []uint64 `json:"retry_backoff_ns"`
+	Bot            bool     `json:"bot,omitempty"`
+	BotScore       uint8    `json:"bot_score,omitempty"`
+	Direct         bool     `json:"direct,omitempty"`
+	PatienceNs     *uint64  `json:"patience_ns,omitempty"`
 }
 
 // BuyerSchedule is every buyer the run sends, sorted by (send_ns, buyer).
@@ -85,6 +89,7 @@ const (
 	KindFirst       = "first"
 	KindDoubleClick = "double_click"
 	KindRetry       = "retry"
+	KindPoll        = "poll"
 
 	OutcomeOK            = "ok"
 	OutcomeSoldOut       = "sold_out"
@@ -93,6 +98,10 @@ const (
 	OutcomeError         = "error"
 	OutcomeTimeout       = "timeout"
 	OutcomePending       = "pending"
+	OutcomeQueued        = "queued"
+	OutcomeEntered       = "entered"
+	OutcomeNotDrawn      = "not_drawn"
+	OutcomeBlocked       = "blocked"
 )
 
 // LedgerEntry is one request the traffic generator sent.
@@ -130,6 +139,7 @@ type SkuRow struct {
 	ID           string `json:"id"`
 	StockInitial uint64 `json:"stock_initial"`
 	Stock        int64  `json:"stock"`
+	Cache        *int64 `json:"cache,omitempty"`
 }
 
 // OrderRow Status is pending, confirmed or cancelled.
@@ -171,6 +181,64 @@ type RunFile struct {
 	Buckets       []BucketSnapshot `json:"buckets"`
 	Environment   *Environment     `json:"environment,omitempty"`
 	LedgerSummary *LedgerSummary   `json:"ledger_summary,omitempty"`
+	Profile       *ProfileRef      `json:"profile,omitempty"`
+	Predictions   []Prediction     `json:"predictions,omitempty"`
+}
+
+// Measurement is one component benchmark result.
+type Measurement struct {
+	Component   string      `json:"component"`
+	Metric      string      `json:"metric"`
+	Concurrency int         `json:"concurrency"`
+	Latency     HistSummary `json:"latency"`
+	OpsPerSec   float64     `json:"ops_per_sec"`
+}
+
+type ProfileRef struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Source  string `json:"source"`
+	Created string `json:"created"`
+}
+
+type MetricAccuracy struct {
+	Metric    string  `json:"metric"`
+	Predicted float64 `json:"predicted"`
+	Measured  float64 `json:"measured"`
+	Accuracy  float64 `json:"accuracy"`
+}
+
+type Prediction struct {
+	Engine        string           `json:"engine"`
+	EngineVersion string           `json:"engine_version"`
+	ResultHash    string           `json:"result_hash"`
+	Metrics       []MetricAccuracy `json:"metrics"`
+}
+
+type Profile struct {
+	SchemaVersion int                `json:"schema_version"`
+	Sim           string             `json:"sim"`
+	ID            string             `json:"id"`
+	Name          string             `json:"name"`
+	Source        string             `json:"source"`
+	Created       string             `json:"created"`
+	Machine       *Environment       `json:"machine,omitempty"`
+	Components    []ComponentProfile `json:"components"`
+	Measurements  []Measurement      `json:"measurements,omitempty"`
+}
+
+type ComponentProfile struct {
+	Kind        string          `json:"kind"`
+	StmtTime    json.RawMessage `json:"stmt_time,omitempty"`
+	CommitTime  json.RawMessage `json:"commit_time,omitempty"`
+	CPUCoresCap *uint32         `json:"cpu_cores_cap,omitempty"`
+	Method      string          `json:"method"`
+	Sources     []Source        `json:"sources,omitempty"`
+}
+
+type Source struct {
+	Title string `json:"title"`
+	URL   string `json:"url"`
 }
 
 type Environment struct {

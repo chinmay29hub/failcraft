@@ -12,6 +12,32 @@ import (
 
 type rec struct{ Method, Path, Body string }
 
+func TestSetUpstreamChecksAmbiguousUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		upstream string
+		changed  bool
+	}{{"kv-r0:6379", true}, {"kv:6379", false}} {
+		t.Run(tc.upstream, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					http.Error(w, "the proxy update did not answer", http.StatusGatewayTimeout)
+					return
+				}
+				if r.Method != http.MethodGet || r.URL.Path != "/proxies/stock_store-kv" {
+					t.Errorf("unexpected readback request: %s %s", r.Method, r.URL.Path)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{"upstream": tc.upstream})
+			}))
+			defer server.Close()
+			client := Toxiproxy{Base: server.URL}
+			err := client.SetUpstream(t.Context(), "stock_store-kv", "kv-r0:6379")
+			if (err == nil) != tc.changed {
+				t.Fatalf("update error = %v, observed new route = %t", err, tc.changed)
+			}
+		})
+	}
+}
+
 func recorder(t *testing.T, status int, reply string) (*Toxiproxy, func() []rec) {
 	t.Helper()
 	var mu sync.Mutex

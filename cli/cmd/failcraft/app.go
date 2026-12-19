@@ -81,7 +81,7 @@ func newRootCmd(a *app) *cobra.Command {
 	root.SetIn(a.in)
 	root.SetOut(a.out)
 	root.SetErr(a.errOut)
-	root.AddCommand(newDoctorCmd(a), newUpCmd(a), newDownCmd(a), newPruneCmd(a), newListCmd(a), newRunCmd(a), newExportCmd(a), newUICmd(a))
+	root.AddCommand(newDoctorCmd(a), newUpCmd(a), newDownCmd(a), newPruneCmd(a), newListCmd(a), newRunCmd(a), newCalibrateCmd(a), newExportCmd(a), newUICmd(a))
 	return root
 }
 

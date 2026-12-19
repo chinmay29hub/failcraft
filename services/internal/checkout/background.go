@@ -73,10 +73,19 @@ func (s *Server) checkStatus(order uint64, payID string) {
 			wait = time.Duration(sc.IntervalMS) * time.Millisecond
 			switch st, _ := s.paymentStatus(ctx, payID); st {
 			case "captured":
-				_ = s.landIn(ctx, func(c context.Context) error { return s.store.Confirm(c, order, payID) })
+				var confirmed bool
+				err := s.landIn(ctx, func(c context.Context) (err error) {
+					confirmed, err = s.store.Confirm(c, order, payID)
+					return err
+				})
+				if err == nil && !confirmed && s.cfg.expiryEnabled() {
+					if status, err := s.orderStatus(ctx, order); err == nil && status == "cancelled" {
+						_ = s.refundExpired(ctx, payID, order)
+					}
+				}
 				return
 			case "declined":
-				_ = s.landIn(ctx, func(c context.Context) error { return s.store.Cancel(c, order) })
+				_ = s.landIn(ctx, func(c context.Context) error { return s.store.Cancel(c, order, "payment_failed") })
 				return
 			}
 		}

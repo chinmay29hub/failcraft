@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -62,6 +63,11 @@ func (s *Server) withPaymentRetry(stop context.Context, once func() (retry bool,
 // retryable is D15's retry rule: a transport error (err set), a 500 or a 429.
 func retryable(status int, err error) bool {
 	return err != nil || status == http.StatusInternalServerError || status == http.StatusTooManyRequests
+}
+
+func paymentTimedOut(err error) bool {
+	var timeout net.Error
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout())
 }
 
 // providerPost makes one POST {url}+path under Idempotency-Key key and returns the status and up to
@@ -137,6 +143,25 @@ func (s *Server) transition(ctx context.Context, op, payID, key string) (retry b
 func (s *Server) refund(ctx context.Context, payID string, order uint64) error {
 	_, err := s.transition(ctx, "refund", payID, fmt.Sprintf("refund-order-%d", order))
 	return err
+}
+
+func (s *Server) orderStatus(ctx context.Context, order uint64) (string, error) {
+	c, cancel := context.WithTimeout(ctx, s.dbTimeout)
+	defer cancel()
+	var status string
+	err := s.pool.QueryRow(c, `SELECT status FROM orders WHERE id = $1`, order).Scan(&status)
+	return status, err
+}
+
+// refundExpired records the id only after the idempotent provider operation has completed.
+func (s *Server) refundExpired(ctx context.Context, payID string, order uint64) error {
+	if err := s.refund(ctx, payID, order); err != nil {
+		return err
+	}
+	return s.landIn(ctx, func(c context.Context) error {
+		_, err := s.pool.Exec(c, `UPDATE orders SET refund_id = $2 WHERE id = $1 AND status = 'cancelled'`, order, payID)
+		return err
+	})
 }
 
 // paymentStatus GETs {url}/v1/payments/{id} and returns its status.

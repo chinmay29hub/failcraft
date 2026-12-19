@@ -118,6 +118,21 @@ func MetricID(name string, labels ...string) string {
 // ResetForRun empties the stack's database for a new run: no orders, no idempotency keys (ids restart at 1),
 // and exactly the scenario's SKUs at full stock.
 func ResetForRun(ctx context.Context, conn *pgx.Conn, scenario json.RawMessage) error {
+	return resetForLayout(ctx, conn, scenario, LayoutRow, 0, false)
+}
+
+// ResetForLayout clears managed async tables and seeds stock for the resolved strategy.
+func ResetForLayout(ctx context.Context, conn *pgx.Conn, scenario json.RawMessage, layout Layout, buckets int) error {
+	if _, err := stockRows(layout); err != nil {
+		return err
+	}
+	if layout == LayoutBuckets && buckets < 1 {
+		return errors.New("bucketed stock requires at least one bucket")
+	}
+	return resetForLayout(ctx, conn, scenario, layout, buckets, true)
+}
+
+func resetForLayout(ctx context.Context, conn *pgx.Conn, scenario json.RawMessage, layout Layout, buckets int, async bool) error {
 	var sc struct {
 		SKUs []struct {
 			ID           string `json:"id"`
@@ -133,7 +148,11 @@ func ResetForRun(ctx context.Context, conn *pgx.Conn, scenario json.RawMessage) 
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }() // a no-op once committed
-	if _, err := tx.Exec(ctx, "TRUNCATE orders, idempotency_keys RESTART IDENTITY"); err != nil {
+	truncate := "TRUNCATE orders, idempotency_keys RESTART IDENTITY"
+	if async {
+		truncate = "TRUNCATE orders, idempotency_keys, units, stock_buckets, outbox RESTART IDENTITY"
+	}
+	if _, err := tx.Exec(ctx, truncate); err != nil {
 		return fmt.Errorf("reset: %w", err)
 	}
 	if _, err := tx.Exec(ctx, "DELETE FROM skus"); err != nil {
@@ -143,6 +162,9 @@ func ResetForRun(ctx context.Context, conn *pgx.Conn, scenario json.RawMessage) 
 		if _, err := tx.Exec(ctx, "INSERT INTO skus (id, stock, stock_initial, version, per_user_limit) VALUES ($1, $2, $2, 0, $3)",
 			s.ID, s.Stock, s.PerUserLimit); err != nil {
 			return fmt.Errorf("reset: insert sku %q: %w", s.ID, err)
+		}
+		if err := seedLayout(ctx, tx, layout, buckets, s.ID, s.Stock); err != nil {
+			return fmt.Errorf("reset: seed sku %q: %w", s.ID, err)
 		}
 	}
 	return tx.Commit(ctx)
@@ -195,6 +217,11 @@ FROM skus s LEFT JOIN orders o ON o.sku = s.id GROUP BY s.id`)
 // Snapshot reads the final skus and orders in one read-only REPEATABLE READ transaction, so both come from
 // the same moment. Timestamps become nanoseconds since t0, with the database clock's offset from the host removed.
 func Snapshot(ctx context.Context, conn *pgx.Conn, t0 time.Time, offset time.Duration) (engine.DbSnapshot, error) {
+	return SnapshotForLayout(ctx, conn, t0, offset, LayoutRow, nil)
+}
+
+// SnapshotForLayout reads SQL stock for the strategy and attaches separately observed Valkey values.
+func SnapshotForLayout(ctx context.Context, conn *pgx.Conn, t0 time.Time, offset time.Duration, layout Layout, cache map[string]int64) (engine.DbSnapshot, error) {
 	ns := func(t time.Time) uint64 { return uint64(max(t.Add(-offset).Sub(t0), 0)) } //nolint:gosec // clamped at 0
 	nsp := func(t *time.Time) *uint64 {
 		if t == nil {
@@ -204,12 +231,16 @@ func Snapshot(ctx context.Context, conn *pgx.Conn, t0 time.Time, offset time.Dur
 		return &v
 	}
 	snap := engine.DbSnapshot{SKUs: []engine.SkuRow{}, Orders: []engine.OrderRow{}}
+	query, err := stockRows(layout)
+	if err != nil {
+		return snap, err
+	}
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return snap, fmt.Errorf("snapshot: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }() // a no-op once committed
-	rows, err := tx.Query(ctx, "SELECT id, stock_initial, stock FROM skus ORDER BY id")
+	rows, err := tx.Query(ctx, query)
 	if err != nil {
 		return snap, fmt.Errorf("snapshot: %w", err)
 	}
@@ -218,6 +249,9 @@ func Snapshot(ctx context.Context, conn *pgx.Conn, t0 time.Time, offset time.Dur
 		if err := rows.Scan(&s.ID, &s.StockInitial, &s.Stock); err != nil {
 			rows.Close()
 			return snap, fmt.Errorf("snapshot: %w", err)
+		}
+		if value, ok := cache[s.ID]; layout == LayoutKV && ok {
+			s.Cache = &value
 		}
 		snap.SKUs = append(snap.SKUs, s)
 	}

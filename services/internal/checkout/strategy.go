@@ -7,14 +7,18 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Strategy is the postgres box's stock strategy.
+// Strategy is the store box's stock strategy and its strategy-specific settings.
 type Strategy struct {
-	Kind       string // naive_rmw | select_for_update | optimistic | conditional_update
-	MaxRetries uint32 // optimistic only
+	Kind       string
+	MaxRetries uint32
+	MaxBatch   uint32
+	MaxWaitUS  uint32
+	Buckets    uint32
+	Probes     uint32
+	OnEmpty    string
 }
 
-// ParseStrategy reads P2a's StockStrategy JSON as strictly as serde does: exact keys, no unknown
-// fields, max_retries required on optimistic and rejected elsewhere.
+// ParseStrategy reads StockStrategy JSON with exact keys and settings for each kind.
 func ParseStrategy(raw json.RawMessage) (Strategy, error) {
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -25,22 +29,55 @@ func ParseStrategy(raw json.RawMessage) (Strategy, error) {
 		return Strategy{}, fmt.Errorf("strategy kind: %w", err)
 	}
 	delete(m, "kind")
+	type uintField struct {
+		name string
+		dest *uint32
+	}
+	var fields []uintField
 	switch s.Kind {
-	case "naive_rmw", "select_for_update", "conditional_update":
+	case "naive_rmw", "select_for_update", "conditional_update", "lua_reservation":
 	case "optimistic":
-		var n *uint32
-		if err := json.Unmarshal(m["max_retries"], &n); err != nil || n == nil {
-			return Strategy{}, fmt.Errorf("strategy optimistic: max_retries must be a u32, got %q", m["max_retries"])
+		fields = []uintField{{"max_retries", &s.MaxRetries}}
+	case "group_commit":
+		fields = []uintField{{"max_batch", &s.MaxBatch}, {"max_wait_us", &s.MaxWaitUS}}
+	case "bucketed":
+		fields = []uintField{{"buckets", &s.Buckets}, {"probes", &s.Probes}}
+	case "row_per_unit":
+		if err := json.Unmarshal(m["on_empty"], &s.OnEmpty); err != nil || (s.OnEmpty != "sold_out" && s.OnEmpty != "wait_locked") {
+			return Strategy{}, fmt.Errorf("strategy %s: on_empty must be sold_out or wait_locked", s.Kind)
 		}
-		s.MaxRetries = *n
-		delete(m, "max_retries")
+		delete(m, "on_empty")
+	case "kv_decr", "redis_lock", "advisory_lock":
+		return Strategy{}, laterStrategy(s.Kind)
 	default:
 		return Strategy{}, fmt.Errorf("unknown strategy kind %q", s.Kind)
+	}
+	for _, f := range fields {
+		var n *uint32
+		if err := json.Unmarshal(m[f.name], &n); err != nil || n == nil {
+			return Strategy{}, fmt.Errorf("strategy %s: %s must be a u32, got %q", s.Kind, f.name, m[f.name])
+		}
+		*f.dest = *n
+		delete(m, f.name)
 	}
 	for k := range m {
 		return Strategy{}, fmt.Errorf("strategy %s: unknown field %q", s.Kind, k)
 	}
+	switch {
+	case s.Kind == "group_commit" && (s.MaxBatch == 0 || s.MaxBatch > 4096):
+		return Strategy{}, fmt.Errorf("strategy %s: max_batch must be in 1..4096", s.Kind)
+	case s.Kind == "bucketed" && (s.Buckets == 0 || s.Buckets > 1024):
+		return Strategy{}, fmt.Errorf("strategy %s: buckets must be in 1..1024", s.Kind)
+	case s.Kind == "bucketed" && s.Probes == 0:
+		return Strategy{}, fmt.Errorf("strategy %s: probes must be positive", s.Kind)
+	case s.Kind == "bucketed" && s.Probes > s.Buckets:
+		return Strategy{}, fmt.Errorf("strategy %s: probes must be ≤ buckets", s.Kind)
+	}
 	return s, nil
+}
+
+func laterStrategy(kind string) error {
+	return fmt.Errorf("strategy %s runs for real in a later phase", kind)
 }
 
 // ParseIsolation maps the postgres box's isolation onto pgx.

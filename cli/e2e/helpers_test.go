@@ -9,7 +9,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -30,13 +32,15 @@ import (
 )
 
 const (
-	project   = "failcraft-e2e"
 	devImage  = "failcraft-services:dev"
 	testdata  = "../../testdata"
 	ramReport = "measured-ram.json"
 )
 
-var bin string // the failcraft binary TestMain builds
+var (
+	bin     string // the failcraft binary TestMain builds
+	project = "failcraft-e2e-" + strings.ToLower(rand.Text()[:12])
+)
 
 func TestMain(m *testing.M) { os.Exit(testMain(m)) }
 
@@ -145,10 +149,19 @@ func runReal(t *testing.T, scenarioJSON []byte, seed string, extra ...string) (e
 	// A busy laptop or CI runner wakes a send timer more than the default 50 ms late now and then (measured
 	// 51-64 ms); the ledger still holds every request and latency counts from the intended send time.
 	args := append([]string{"run", "--scenario", writeTemp(t, "scenario.json", scenarioJSON), "--seed", seed, "--json", "--max-lag", "500ms"}, extra...)
+	if profile := os.Getenv("FAILCRAFT_PROFILE"); profile != "" {
+		args = append(args, "--profile", profile)
+	}
 	out := fc(t, args...)
 	var rf engine.RunFile
 	if err := json.Unmarshal(out, &rf); err != nil {
 		t.Fatalf("stdout is not a run file: %v\n%.500s", err, out)
+	}
+	if !slices.ContainsFunc(rf.Predictions, func(p engine.Prediction) bool { return p.Engine == "exact" }) {
+		t.Error("run file has no exact prediction")
+	}
+	if path := os.Getenv("FAILCRAFT_ACCURACY_OUT"); path != "" {
+		appendAccuracy(t, path, rf)
 	}
 	runs, err := realrun.List(homes[t])
 	if err != nil || len(runs) == 0 {
@@ -177,6 +190,44 @@ func runReal(t *testing.T, scenarioJSON []byte, seed string, extra ...string) (e
 		t.Fatal(err)
 	}
 	return rf, ledger
+}
+
+var (
+	accuracyMu    sync.Mutex
+	accuracyCalls = map[string]int{}
+)
+
+func appendAccuracy(t *testing.T, path string, rf engine.RunFile) {
+	t.Helper()
+	checks := make(map[string]string)
+	for _, check := range summary(t, rf).Checks {
+		checks[check.ID] = check.Status
+	}
+
+	accuracyMu.Lock()
+	defer accuracyMu.Unlock()
+	accuracyCalls[t.Name()]++
+	record := struct {
+		Key         string              `json:"key"`
+		Seed        string              `json:"seed"`
+		Profile     *engine.ProfileRef  `json:"profile"`
+		Predictions []engine.Prediction `json:"predictions"`
+		Checks      map[string]string   `json:"checks"`
+	}{
+		Key:         fmt.Sprintf("%s#%d", t.Name(), accuracyCalls[t.Name()]),
+		Seed:        rf.Summary.Seed,
+		Profile:     rf.Profile,
+		Predictions: rf.Predictions,
+		Checks:      checks,
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600) //nolint:gosec // test-owned report path
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeErr := json.NewEncoder(f).Encode(record)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 type checkResult struct {
@@ -232,6 +283,26 @@ func sumCounter(rf engine.RunFile, id string) uint64 {
 		}
 	}
 	return n
+}
+
+func maxGauge(rf engine.RunFile, id string) (float64, bool) {
+	var peak float64
+	var found bool
+	for _, b := range rf.Buckets {
+		if value, ok := b.Gauges[id]; ok && (!found || value > peak) {
+			peak, found = value, true
+		}
+	}
+	return peak, found
+}
+
+func lastGauge(rf engine.RunFile, id string) (float64, bool) {
+	for i := len(rf.Buckets) - 1; i >= 0; i-- {
+		if value, ok := rf.Buckets[i].Gauges[id]; ok {
+			return value, true
+		}
+	}
+	return 0, false
 }
 
 // goodput is confirmed orders per second over the time the run took to confirm them.
@@ -353,6 +424,11 @@ type conformanceCase struct {
 
 func loadConformance(t *testing.T) []conformanceCase {
 	t.Helper()
+	return loadConformanceFile(t, "conformance/flashsale.json")
+}
+
+func loadConformanceFile(t *testing.T, path string) []conformanceCase {
+	t.Helper()
 	var file struct {
 		Version    int    `json:"version"`
 		Seed       string `json:"seed"`
@@ -368,7 +444,7 @@ func loadConformance(t *testing.T) []conformanceCase {
 			Expect     json.RawMessage
 		} `json:"cases"`
 	}
-	dec := json.NewDecoder(bytes.NewReader(readTestdata(t, "conformance/flashsale.json")))
+	dec := json.NewDecoder(bytes.NewReader(readTestdata(t, path)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&file); err != nil {
 		t.Fatalf("conformance file: %v", err)
@@ -451,15 +527,16 @@ func measureRAM() (stop func()) {
 			out[k] = int(math.Ceil(v))
 		}
 		b, _ := json.MarshalIndent(map[string]any{"measured_at": time.Now().UTC().Format(time.RFC3339), "peak_mib": out}, "", "  ")
-		if err := os.WriteFile(ramReport, append(b, '\n'), 0o600); err != nil {
-			fmt.Fprintln(os.Stderr, "e2e: write", ramReport, err)
+		path := firstSet(os.Getenv("FAILCRAFT_RAM_OUT"), ramReport)
+		if err := os.WriteFile(path, append(b, '\n'), 0o600); err != nil { //nolint:gosec // caller-selected report path in the test harness
+			fmt.Fprintln(os.Stderr, "e2e: write", path, err)
 		}
 	}
 }
 
 // sampleRAM records the memory of every container of the e2e project under its dev.failcraft.kind label.
 func sampleRAM(ctx context.Context) {
-	ps, err := exec.CommandContext(ctx, "docker", "ps", "--filter", "label=com.docker.compose.project="+project,
+	ps, err := exec.CommandContext(ctx, "docker", "ps", "--filter", "label=com.docker.compose.project="+project, //nolint:gosec // package-generated test project name
 		"--format", `{{.Names}}	{{.Label "dev.failcraft.kind"}}`).Output()
 	if err != nil {
 		return

@@ -11,8 +11,6 @@ import (
 	"testing"
 )
 
-const wantTopologyMsg = "design: real mode runs buyers → one load_balancer → one checkout → one postgres, with at most one payment box (simulation only)"
-
 func simFS() fs.FS { return os.DirFS("../../../testdata/flashsale") }
 
 func presetRaw(t *testing.T, n int) json.RawMessage {
@@ -59,45 +57,45 @@ func TestUnsupportedKindIsSimulationOnly(t *testing.T) {
 	}
 }
 
-func TestUnsupportedTopology(t *testing.T) {
-	for n := 1; n <= 4; n++ {
+func TestUnsupportedNamesEveryMissingPiece(t *testing.T) {
+	for n := 1; n <= 8; n++ {
 		if got := mustDesign(t, presetRaw(t, n)).Unsupported(); len(got) != 0 {
 			t.Errorf("preset %d: %q", n, got)
 		}
 	}
-	bad := map[string]func([]any, []any) ([]any, []any){
-		"second postgres": func(b, l []any) ([]any, []any) {
-			return append(b, map[string]any{"id": "pg2", "kind": "postgres"}), l
-		},
-		"second payment": func(b, l []any) ([]any, []any) {
-			return append(b, map[string]any{"id": "pay2", "kind": "payment"}), l
-		},
-		"buyers straight to checkout": func(b, l []any) ([]any, []any) {
-			var bs, ls []any
-			for _, x := range b {
-				if x.(map[string]any)["kind"] != "load_balancer" {
-					bs = append(bs, x)
-				}
-			}
-			for _, x := range l {
-				if x.(map[string]any)["role"] != "http" {
-					ls = append(ls, x)
-				}
-			}
-			return bs, append(ls, map[string]any{"from": "buyers", "to": "checkout", "role": "http"})
-		},
-		"extra link": func(b, l []any) ([]any, []any) {
-			return b, append(l, map[string]any{"from": "buyers", "to": "checkout", "role": "http"})
-		},
-		"payment box without link": func(b, l []any) ([]any, []any) {
-			return b, l[:len(l)-1]
-		},
+	raw := setBox(t, presetRaw(t, 8), "kv", func(b map[string]any) { b["flavor"] = "redis" })
+	raw = setBox(t, raw, "orders", func(b map[string]any) { b["broker"] = map[string]any{"kind": "kafka"} })
+	raw = edit(t, raw, func(b, l []any) ([]any, []any) {
+		return append(b, map[string]any{"id": "pg2", "kind": "postgres"}), l
+	})
+	want := []string{
+		"box kv: flavor redis runs for real in P9",
+		"box orders: broker kafka runs for real in P9 (named swap: set broker to rabbitmq)",
+		"box pg2: real mode runs at most one postgres box",
 	}
-	for name, f := range bad {
-		got := mustDesign(t, edit(t, presetRaw(t, 1), f)).Unsupported()
-		if !slices.Equal(got, []string{wantTopologyMsg}) {
-			t.Errorf("%s: %q", name, got)
+	if got := mustDesign(t, raw).Unsupported(); !slices.Equal(got, want) {
+		t.Errorf("Unsupported() = %q, want %q", got, want)
+	}
+}
+
+func TestUnsupportedAsyncBindings(t *testing.T) {
+	workerWebhooks := setBox(t, presetRaw(t, 8), "pay", func(b map[string]any) {
+		b["webhooks"] = map[string]any{"kind": "on"}
+	})
+	if got := mustDesign(t, workerWebhooks).Unsupported(); !slices.Equal(got, []string{"box pay: payment webhooks need a checkout payment link"}) {
+		t.Errorf("worker-only webhooks support: %q", got)
+	}
+	sqlOutbox := edit(t, presetRaw(t, 8), func(boxes, links []any) ([]any, []any) {
+		for _, item := range links {
+			l := item.(map[string]any)
+			if l["from"] == "checkout" && l["role"] == storeRole {
+				l["to"] = "pg"
+			}
 		}
+		return boxes, links
+	})
+	if got := mustDesign(t, sqlOutbox).Unsupported(); !slices.Equal(got, []string{"box checkout: outbox checkout requires cache_kv stock"}) {
+		t.Errorf("SQL checkout outbox support: %q", got)
 	}
 }
 
@@ -216,19 +214,16 @@ func TestUnsupportedCheckoutSimulationKnobs(t *testing.T) {
 	}
 }
 
-func TestEdgePresetsAreSimulationOnly(t *testing.T) {
-	p9 := strings.Join(mustDesign(t, presetRaw(t, 9)).Unsupported(), "\n")
-	for _, want := range []string{
-		"box cdn: kind cdn has no real-mode implementation yet (simulation only)",
-		"box room: kind waiting_room has no real-mode implementation yet (simulation only)",
+func TestEdgePresetsReportRemainingUnsupportedBoxes(t *testing.T) {
+	for _, tc := range []struct {
+		preset int
+		want   string
+	}{
+		{9, "box cdn: kind cdn has no real-mode implementation yet (simulation only)"},
+		{10, "box limiter: kind rate_limiter has no real-mode implementation yet (simulation only)"},
 	} {
-		if !strings.Contains(p9, want) {
-			t.Errorf("preset 09 Unsupported() = %q, missing %q", p9, want)
+		if got := mustDesign(t, presetRaw(t, tc.preset)).Unsupported(); !slices.Equal(got, []string{tc.want}) {
+			t.Errorf("preset %d Unsupported() = %v, want %q", tc.preset, got, tc.want)
 		}
-	}
-	p10 := strings.Join(mustDesign(t, presetRaw(t, 10)).Unsupported(), "\n")
-	want10 := "box bots: kind bots has no real-mode implementation yet (simulation only)"
-	if !strings.Contains(p10, want10) {
-		t.Errorf("preset 10 Unsupported() = %q, missing %q", p10, want10)
 	}
 }

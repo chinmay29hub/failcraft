@@ -54,9 +54,9 @@ func (s *Server) onEvent(ctx context.Context, ev webhookEvent) error {
 	defer cancel()
 	switch ev.Type {
 	case "payment.declined":
-		return s.store.Cancel(c, order)
+		return s.store.Cancel(c, order, "payment_failed")
 	case "payment.captured":
-		confirmed, err := s.store.confirmPending(c, order, payID)
+		confirmed, err := s.store.Confirm(c, order, payID)
 		if err != nil || confirmed {
 			return err
 		}
@@ -68,6 +68,9 @@ func (s *Server) onEvent(ctx context.Context, ev webhookEvent) error {
 			return err
 		}
 		if status == "cancelled" {
+			if s.cfg.expiryEnabled() {
+				return s.refundExpired(s.life, payID, order)
+			}
 			return s.refund(ctx, payID, order)
 		}
 	}

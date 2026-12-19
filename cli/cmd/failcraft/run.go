@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/signal"
@@ -14,12 +15,14 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/spf13/cobra"
 
 	"github.com/chinmay29hub/failcraft/cli/internal/assets"
+	"github.com/chinmay29hub/failcraft/cli/internal/calibrate"
 	"github.com/chinmay29hub/failcraft/cli/internal/docker"
 	"github.com/chinmay29hub/failcraft/cli/internal/engine"
 	"github.com/chinmay29hub/failcraft/cli/internal/faults"
@@ -139,6 +142,9 @@ func (a *app) stackDeps(ctx context.Context, sim string) (deps realrun.Deps, st 
 	if len(ep.Checkouts) == 0 {
 		return deps, st, nil, fmt.Errorf("no checkout replica is published: is the stack up? run `failcraft up %s`", sim)
 	}
+	if err := admissionRunEndpoints(d, &ep, url); err != nil {
+		return deps, st, nil, err
+	}
 	if pay := ids("payment"); pay != "" {
 		if ep.Fakepay, err = url(pay); err != nil {
 			return deps, st, nil, err
@@ -174,8 +180,8 @@ func (a *app) stackDeps(ctx context.Context, sim string) (deps realrun.Deps, st 
 		err = conn.QueryRow(ctx, "SHOW server_version").Scan(&ownVersion)
 	}
 	var env engine.Environment
+	var svcs []stack.Service
 	if err == nil {
-		var svcs []stack.Service
 		if svcs, err = renderServices(d, st, own); err == nil {
 			env, err = realrun.CaptureEnvironment(ctx, a.docker, svcs, version, ownVersion)
 		}
@@ -186,12 +192,48 @@ func (a *app) stackDeps(ctx context.Context, sim string) (deps realrun.Deps, st 
 	}
 	deps = realrun.Deps{Engine: eng, DB: conn, Endpoints: ep, Design: d, Env: env, HTTP: &http.Client{Timeout: 10 * time.Second}}
 	if own == nil {
+		deps.Async, deps.Endpoints.Jobs, err = asyncRunDeps(d, svcs, eps, st.Secrets, fx)
+		if err != nil {
+			_ = conn.Close(ctx)
+			return deps, st, nil, err
+		}
 		deps.Reconnect = func(ctx context.Context) (*pgx.Conn, error) {
 			return reconnectPG(ctx, dc, st.Project, pg, st.Secrets.PGSuper)
 		}
 	}
 	deps.Faults = fx
 	return deps, st, func() { _ = conn.Close(context.WithoutCancel(ctx)) }, nil
+}
+
+func admissionRunEndpoints(d flashsale.Design, ep *realrun.Endpoints, published func(string) (string, error)) error {
+	for _, box := range d.Boxes {
+		if !flashsale.IsAdmissionKind(box.Kind) {
+			continue
+		}
+		u, err := published(box.ID)
+		if err != nil {
+			return err
+		}
+		ep.Gates = append(ep.Gates, realrun.JobEndpoint{Name: box.ID, URL: u})
+	}
+	if len(ep.Gates) == 0 {
+		return nil
+	}
+	resolve := func(box string) (string, error) {
+		if box == firstID(d, "checkout") {
+			return ep.Checkouts[0], nil
+		}
+		return published(box)
+	}
+	entry := d.HTTPNext(firstID(d, "buyers"))
+	var err error
+	if ep.Entry, err = resolve(entry); err != nil {
+		return err
+	}
+	if botEntry := d.HTTPNext(firstID(d, "bots")); botEntry != "" && botEntry != entry {
+		ep.Origin, err = resolve(botEntry)
+	}
+	return err
 }
 
 // leftoverFault reports whether a fault target's container is paused or stopped: only a fault does that.
@@ -291,7 +333,7 @@ func (p *progress) line() string {
 }
 
 func newRunCmd(a *app) *cobra.Command {
-	var scenarioArg, seed string
+	var scenarioArg, seed, profileArg string
 	var durationMS uint64
 	var maxLag time.Duration
 	var asJSON bool
@@ -315,7 +357,18 @@ func newRunCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			scenario, err := flashsale.ResolveScenario(simFS, scenarioArg)
+			var scenario json.RawMessage
+			if scenarioArg != "" {
+				scenario, err = flashsale.ResolveScenario(simFS, scenarioArg)
+				if err != nil {
+					return err
+				}
+			}
+			home, err := stack.Home()
+			if err != nil {
+				return err
+			}
+			profile, err := loadPredictionProfile(simFS, home, profileArg)
 			if err != nil {
 				return err
 			}
@@ -326,10 +379,17 @@ func newRunCmd(a *app) *cobra.Command {
 				return err
 			}
 			defer closeDB()
+			if scenario == nil {
+				scenario, err = defaultRunScenario(simFS, deps.Design)
+				if err != nil {
+					return err
+				}
+			}
 			request, err := realrun.BuildRequest(st.Design, scenario, seed, durationMS)
 			if err != nil {
 				return err
 			}
+			_, _ = fmt.Fprintf(a.errOut, "prediction profile: %s (%s)\n", profile.Name, profile.Source)
 			pr := &progress{buyersBox: deps.Design.IDsOfKind("buyers")[0]}
 			done := make(chan struct{})
 			var tickers sync.WaitGroup
@@ -345,9 +405,12 @@ func newRunCmd(a *app) *cobra.Command {
 					}
 				}
 			})
+			var warnings []string
 			opts := realrun.Options{
 				Request: request,
 				Gen:     loadgen.Config{MaxLag: maxLag},
+				Profile: &profile,
+				Warn:    func(msg string) { warnings = append(warnings, msg) },
 				OnPlanned: func(count int) {
 					pr.mu.Lock()
 					defer pr.mu.Unlock()
@@ -357,13 +420,12 @@ func newRunCmd(a *app) *cobra.Command {
 			rf, ledger, err := realrun.Execute(ctx, deps, opts, pr.publish)
 			close(done)
 			tickers.Wait()
-			if errors.Is(err, loadgen.ErrBehind) || errors.Is(err, loadgen.ErrOverload) {
+			for _, warning := range warnings {
+				_, _ = fmt.Fprintln(a.errOut, "warning:", warning)
+			}
+			if errors.Is(err, loadgen.ErrBehind) || errors.Is(err, loadgen.ErrOverload) || errors.Is(err, loadgen.ErrLedgerFull) {
 				return exitError{code: 3, err: err}
 			}
-			if err != nil {
-				return err
-			}
-			home, err := stack.Home()
 			if err != nil {
 				return err
 			}
@@ -376,6 +438,7 @@ func newRunCmd(a *app) *cobra.Command {
 				return enc.Encode(rf)
 			}
 			printChecks(a, rf.Summary)
+			printPredictions(a, rf.Predictions)
 			printSaved(a, home, id)
 			return nil
 		},
@@ -385,7 +448,69 @@ func newRunCmd(a *app) *cobra.Command {
 	cmd.Flags().Uint64Var(&durationMS, "duration-ms", 10000, "how long buyers keep arriving, in milliseconds")
 	cmd.Flags().DurationVar(&maxLag, "max-lag", 50*time.Millisecond, "fail the run when the generator sends a request later than this")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the run file as JSON on stdout")
+	cmd.Flags().StringVar(&profileArg, "profile", "auto", "calibration profile for the prediction: auto, published, a profile id from failcraft calibrate, or a .json path")
 	return cmd
+}
+
+func loadPredictionProfile(simFS fs.FS, home, arg string) (engine.Profile, error) {
+	published, err := fs.ReadFile(simFS, "profiles/published.json")
+	if err != nil {
+		return engine.Profile{}, fmt.Errorf("load published profile: %w", err)
+	}
+	return calibrate.Resolve(home, arg, published)
+}
+
+func printPredictions(a *app, predictions []engine.Prediction) {
+	if len(predictions) == 0 {
+		return
+	}
+	table := tabwriter.NewWriter(a.out, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprint(table, "\nMETRIC")
+	var names []string
+	measured := make(map[string]float64)
+	columns := make([]map[string]engine.MetricAccuracy, 0, len(predictions))
+	for _, p := range predictions {
+		_, _ = fmt.Fprintf(table, "\tPREDICTED(%s)", p.Engine)
+		column := make(map[string]engine.MetricAccuracy, len(p.Metrics))
+		for _, row := range p.Metrics {
+			column[row.Metric] = row
+			if _, seen := measured[row.Metric]; !seen {
+				names = append(names, row.Metric)
+				measured[row.Metric] = row.Measured
+			}
+		}
+		columns = append(columns, column)
+	}
+	_, _ = fmt.Fprint(table, "\tMEASURED")
+	for _, p := range predictions {
+		if len(predictions) == 1 {
+			_, _ = fmt.Fprint(table, "\tACCURACY")
+		} else {
+			_, _ = fmt.Fprintf(table, "\tACCURACY(%s)", p.Engine)
+		}
+	}
+	_, _ = fmt.Fprintln(table)
+	for _, metric := range names {
+		_, _ = fmt.Fprint(table, metric)
+		for _, column := range columns {
+			if row, ok := column[metric]; ok {
+				_, _ = fmt.Fprintf(table, "\t%g", row.Predicted)
+			} else {
+				_, _ = fmt.Fprint(table, "\t—")
+			}
+		}
+		_, _ = fmt.Fprintf(table, "\t%g", measured[metric])
+		for _, column := range columns {
+			if row, ok := column[metric]; ok {
+				_, _ = fmt.Fprintf(table, "\t%.1f%%", row.Accuracy*100)
+			} else {
+				_, _ = fmt.Fprint(table, "\t—")
+			}
+		}
+		_, _ = fmt.Fprintln(table)
+	}
+	_ = table.Flush()
+	_, _ = fmt.Fprintln(a.out, "accuracy = 1 − |predicted − measured| / max(|predicted|, |measured|). Accuracy is reported for tracking.")
 }
 
 // printChecks prints the checks table of a real run: status, value, the estimate label and the first witness.

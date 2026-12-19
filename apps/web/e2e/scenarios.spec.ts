@@ -1,3 +1,4 @@
+import { GIANT } from "@failcraft/sim-flashsale-ui";
 import { expect, test } from "@playwright/test";
 import { PRESETS } from "../lib/content/presets";
 import { stories } from "./content";
@@ -21,6 +22,23 @@ test("library lists every story and every preset", async ({ page }) => {
   for (const id of ["09-waiting-room", "10-lottery"]) await expect(soon(page, id)).toHaveCount(1);
   for (const { id } of PRESETS.filter((p) => p.available))
     await expect(soon(page, id)).toHaveCount(0);
+});
+
+test("giant scale cards link into the workspace", async ({ page }) => {
+  await page.goto("/scenarios/");
+  const giant = page.getByRole("region", { name: "Giant scale" });
+  await expect(giant.getByRole("listitem")).toHaveCount(GIANT.length);
+  for (const { preset, scenario, title, teaches } of GIANT) {
+    const card = giant
+      .getByRole("listitem")
+      .filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+    await expect(card.getByText(`Teaches: ${teaches}`, { exact: true })).toBeVisible();
+    await expect(card.getByText("Flow engine · estimated", { exact: true })).toBeVisible();
+    await expect(card.getByRole("link", { name: "Open in workspace" })).toHaveAttribute(
+      "href",
+      `/sim/flashsale/#preset=${preset}&scenario=${scenario}`,
+    );
+  }
 });
 
 test("a tag filters the stories and deep-links", async ({ page }) => {

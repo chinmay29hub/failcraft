@@ -25,11 +25,13 @@ import (
 
 type Config struct {
 	Target        string        // http://127.0.0.1:<lb port>
+	Origin        string        // HTTP base URL for plans bypassing admission services
 	MaxLag        time.Duration // default 50 ms
 	ClientTimeout time.Duration // the buyers' timeout: Execute sets it from BuyerSchedule.timeout_ns (scenario buyers.timeout_ms, P2a D3)
 	MaxInFlight   int           // default 20000
 	Lookahead     time.Duration // default 200 ms: buyer goroutines start this early
 	End           time.Duration // the request's duration; attempts intended at or after End are skipped, as in the model
+	ledgerLimit   uint64        // zero uses the production limit
 }
 
 // Observer is called concurrently, once per completed request.
@@ -44,13 +46,17 @@ type Result struct {
 }
 
 var (
-	ErrBehind   = errors.New("traffic generator fell behind schedule")
-	ErrOverload = errors.New("too many requests in flight")
+	ErrBehind     = errors.New("traffic generator fell behind schedule")
+	ErrOverload   = errors.New("too many requests in flight")
+	ErrLedgerFull = errors.New("the ledger limit (1,000,000 requests) was reached: lower buyers or raise poll_ms")
 )
+
+const gateCookieName = "fc_gate"
 
 type runner struct {
 	cfg      Config
 	endpoint string
+	origin   string
 	t0       time.Time
 	obs      Observer
 	client   *http.Client
@@ -63,18 +69,48 @@ type runner struct {
 	res Result
 }
 
+type gateSession struct {
+	mu     sync.Mutex
+	cookie *http.Cookie
+}
+
+func (s *gateSession) attach(r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cookie != nil {
+		r.AddCookie(s.cookie)
+	}
+}
+
+func (s *gateSession) update(resp *http.Response) {
+	for _, cookie := range resp.Cookies() {
+		if cookie.Name == gateCookieName {
+			s.mu.Lock()
+			s.cookie = cookie
+			s.mu.Unlock()
+			return
+		}
+	}
+}
+
 type checkoutBody struct {
 	Buyer uint32 `json:"buyer"`
 	SKU   string `json:"sku"`
 	Qty   uint32 `json:"qty"`
 }
 
-// Run sends plans to cfg.Target with t0 as time zero. It returns when every buyer is done, or with
-// ErrBehind, ErrOverload or the context's error once the run was cancelled.
+// Run sends plans with t0 as time zero. It returns when every buyer is done or the run is cancelled.
 func Run(ctx context.Context, plans []engine.BuyerPlan, cfg Config, t0 time.Time, obs Observer) (Result, error) {
-	u, err := url.Parse(cfg.Target)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return Result{}, fmt.Errorf("loadgen: target %q is not an http(s) base URL", cfg.Target)
+	target, err := checkoutURL("target", cfg.Target)
+	if err != nil {
+		return Result{}, err
+	}
+	var origin string
+	if cfg.Origin != "" || slices.ContainsFunc(plans, func(p engine.BuyerPlan) bool { return p.Direct }) {
+		origin, err = checkoutURL("origin", cfg.Origin)
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	if cfg.MaxLag <= 0 {
 		cfg.MaxLag = 50 * time.Millisecond
@@ -85,12 +121,15 @@ func Run(ctx context.Context, plans []engine.BuyerPlan, cfg Config, t0 time.Time
 	if cfg.Lookahead <= 0 {
 		cfg.Lookahead = 200 * time.Millisecond
 	}
+	if cfg.ledgerLimit == 0 {
+		cfg.ledgerLimit = 1_000_000
+	}
 	tr := &http.Transport{MaxIdleConnsPerHost: 4096, ForceAttemptHTTP2: false, DisableCompression: true}
 	defer tr.CloseIdleConnections()
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	r := &runner{
-		cfg: cfg, endpoint: u.JoinPath("checkout").String(), t0: t0, obs: obs, ctx: ctx, cancel: cancel,
+		cfg: cfg, endpoint: target, origin: origin, t0: t0, obs: obs, ctx: ctx, cancel: cancel,
 		client: &http.Client{Transport: tr, Timeout: cfg.ClientTimeout},
 	}
 
@@ -109,71 +148,103 @@ func Run(ctx context.Context, plans []engine.BuyerPlan, cfg Config, t0 time.Time
 			break
 		}
 		body, _ := json.Marshal(checkoutBody{Buyer: p.Buyer, SKU: p.SKU, Qty: 1}) // cannot fail
-		wg.Go(func() { r.buyer(p, body) })
+		session := &gateSession{}
+		wg.Go(func() { r.buyer(p, body, session) })
 		if p.DoubleClickNs != nil {
 			// one shot with the same key, never retried (A7)
-			wg.Go(func() { r.send(p, body, 0, engine.KindDoubleClick, *p.DoubleClickNs) })
+			wg.Go(func() { r.send(p, body, session, 0, engine.KindDoubleClick, *p.DoubleClickNs) })
 		}
 	}
 	wg.Wait()
 	return r.res, context.Cause(ctx)
 }
 
-// buyer runs the primary chain: the first send, then a retry with the same key after each error
-// or timeout, while backoffs remain (P2a D3).
-func (r *runner) buyer(p *engine.BuyerPlan, body []byte) {
+func checkoutURL(kind, raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("loadgen: %s %q is not an http(s) base URL", kind, raw)
+	}
+	return u.JoinPath("checkout").String(), nil
+}
+
+// buyer preserves the idempotency key across admission polls and checkout retries.
+func (r *runner) buyer(p *engine.BuyerPlan, body []byte, session *gateSession) {
 	intended, kind := p.SendNs, engine.KindFirst
-	for n := uint32(0); ; n++ {
-		e, sent := r.send(p, body, n, kind, intended)
-		if !sent || (e.Outcome != engine.OutcomeError && e.Outcome != engine.OutcomeTimeout) || int(n) >= len(p.RetryBackoffNs) {
+	var n uint32
+	for {
+		e, response, sent := r.send(p, body, session, n, kind, intended)
+		if !sent {
 			return
 		}
-		intended, kind = e.DoneNs+p.RetryBackoffNs[n], engine.KindRetry
+		switch e.Outcome {
+		case engine.OutcomeQueued:
+			intended, kind = e.DoneNs+uint64(response.PollAfterMS)*uint64(time.Millisecond), engine.KindPoll
+		case engine.OutcomeEntered:
+			intended = max(e.DoneNs, uint64(*response.RetryAtMS)*uint64(time.Millisecond))
+			kind = engine.KindPoll
+		case engine.OutcomeError, engine.OutcomeTimeout:
+			if int(n) >= len(p.RetryBackoffNs) {
+				return
+			}
+			intended, kind = e.DoneNs+p.RetryBackoffNs[n], engine.KindRetry
+			n++
+		default:
+			return
+		}
+		if kind == engine.KindPoll && p.PatienceNs != nil && max(intended, p.ArriveNs)-p.ArriveNs >= *p.PatienceNs {
+			return
+		}
 	}
 }
 
 // send makes one attempt intended at intendedNs. sent is false when nothing was recorded: the
 // attempt falls after End, or the run is ending.
-func (r *runner) send(p *engine.BuyerPlan, body []byte, attempt uint32, kind string, intendedNs uint64) (e engine.LedgerEntry, sent bool) {
+func (r *runner) send(p *engine.BuyerPlan, body []byte, session *gateSession, attempt uint32, kind string, intendedNs uint64) (e engine.LedgerEntry, rep reply, sent bool) {
 	intended := dur(intendedNs)
 	if r.cfg.End > 0 && intended >= r.cfg.End {
 		r.mu.Lock()
 		r.res.SkippedAfterEnd++
 		r.mu.Unlock()
-		return e, false
+		return e, rep, false
 	}
 	if sleepUntil(r.ctx, r.t0.Add(intended)) != nil {
-		return e, false
+		return e, rep, false
 	}
 	req := r.nextReq.Add(1)
+	if req > r.cfg.ledgerLimit {
+		r.cancel(ErrLedgerFull)
+		return e, rep, false
+	}
 	at := time.Since(r.t0)
 	lag := at - intended
 	if lag > r.cfg.MaxLag {
 		r.cancel(fmt.Errorf("%w: request %d late by %s (limit %s)", ErrBehind, req, lag, r.cfg.MaxLag))
-		return e, false
+		return e, rep, false
 	}
 	if n := r.inflight.Add(1); n > int64(r.cfg.MaxInFlight) {
 		r.cancel(fmt.Errorf("%w: request %d would be number %d (limit %d)", ErrOverload, req, n, r.cfg.MaxInFlight))
-		return e, false
+		return e, rep, false
 	}
 	defer r.inflight.Add(-1)
 	r.mu.Lock()
 	r.res.MaxLag = max(r.res.MaxLag, lag)
 	r.mu.Unlock()
 
-	status, resp, err := r.post(p.Key, req, attempt, body)
+	status, resp, err := r.post(p, req, attempt, body, session)
 	done := time.Since(r.t0)
 	if r.ctx.Err() != nil {
-		return e, false // the run failed or was cancelled: no partial ledger
+		return e, rep, false // the run failed or was cancelled: no partial ledger
 	}
 	e = engine.LedgerEntry{
 		Req: req, Buyer: p.Buyer, Attempt: attempt, Kind: kind, Key: p.Key,
 		IntendedNs: intendedNs, SentNs: nanos(at), DoneNs: nanos(done),
 		Status: uint16(status), //nolint:gosec // an HTTP status code, or 0
 	}
-	e.Outcome, e.Code = Classify(status, resp, err)
-	var rep reply
-	if json.Unmarshal(resp, &rep) == nil && rep.OrderID != 0 {
+	if json.Unmarshal(resp, &rep) != nil {
+		rep = reply{}
+	}
+	e.Outcome, e.Code = classify(status, rep, err)
+	if rep.OrderID != 0 {
 		e.Order = &rep.OrderID
 	}
 	r.mu.Lock()
@@ -183,24 +254,35 @@ func (r *runner) send(p *engine.BuyerPlan, body []byte, attempt uint32, kind str
 	if r.obs != nil {
 		r.obs(e)
 	}
-	return e, true
+	return e, rep, true
 }
 
 // post sends one checkout request. A transport or body-read error comes back with status 0.
-func (r *runner) post(key string, req uint64, attempt uint32, body []byte) (int, []byte, error) {
-	hr, err := http.NewRequestWithContext(r.ctx, http.MethodPost, r.endpoint, bytes.NewReader(body))
+func (r *runner) post(p *engine.BuyerPlan, req uint64, attempt uint32, body []byte, session *gateSession) (int, []byte, error) {
+	endpoint := r.endpoint
+	if p.Direct {
+		endpoint = r.origin
+	}
+	hr, err := http.NewRequestWithContext(r.ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
 	}
-	hr.Header.Set("Idempotency-Key", key)
+	hr.Header.Set("Idempotency-Key", p.Key)
 	hr.Header.Set("X-Request-Id", strconv.FormatUint(req, 10))
 	hr.Header.Set("X-Attempt", strconv.FormatUint(uint64(attempt), 10))
 	hr.Header.Set("Content-Type", "application/json")
+	hr.Header.Set("Failcraft-Bot-Score", strconv.FormatUint(uint64(p.BotScore), 10))
+	hr.Header.Set("Failcraft-Actor", "human")
+	if p.Bot {
+		hr.Header.Set("Failcraft-Actor", "bot")
+	}
+	session.attach(hr)
 	resp, err := r.client.Do(hr)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	session.update(resp)
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if err != nil {
 		return 0, nil, err

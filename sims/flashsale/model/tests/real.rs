@@ -78,7 +78,30 @@ fn fixture_checks_match_expected() {
         (s.initial, s.confirmed, s.true_remaining, s.row_value),
         (2, 3, -1, 0)
     );
-    assert_eq!(sim.latency.count, 5);
+    assert_eq!(sim.latency.count, 6);
+}
+
+#[test]
+fn gate_replies_leave_purchase_checks_unchanged() {
+    let mut v = fixture();
+    let (_, with_poll) = judge(v.clone());
+    let ledger = v["ledger"].as_array_mut().unwrap();
+    let gate = ledger.remove(3);
+    let (_, old) = judge(v.clone());
+    assert_eq!(old.checks, with_poll.checks);
+    assert_eq!(old.skus, with_poll.skus);
+    for (i, outcome) in ["queued", "entered", "not_drawn", "blocked"]
+        .iter()
+        .enumerate()
+    {
+        let mut entry = gate.clone();
+        entry["req"] = (7 + i as u64).into();
+        entry["outcome"] = (*outcome).into();
+        v["ledger"].as_array_mut().unwrap().push(entry);
+    }
+    let (_, with_gate) = judge(v);
+    assert_eq!(old.checks, with_gate.checks);
+    assert_eq!(old.skus, with_gate.skus);
 }
 
 #[test]
@@ -190,7 +213,7 @@ fn rejects_bad_input() {
 fn real_summary_fields() {
     let (a, _) = judge(fixture());
     let (b, _) = judge(fixture());
-    assert_eq!(a.events_processed, 5);
+    assert_eq!(a.events_processed, 6);
     assert_eq!(a.end_time_ns, 10_000_000_000);
     assert!(!a.truncated);
     assert_eq!(
@@ -280,6 +303,31 @@ fn real_summary_counts_only_captured_payments() {
     assert_eq!((c.status, c.value), (CheckStatus::Pass, 0.0));
     let c = mk("confirmed", &["captured", "refunded"]);
     assert_eq!((c.status, c.value), (CheckStatus::Pass, 0.0));
+}
+
+#[test]
+fn async_real_summary_reports_cache_and_worker_payments() {
+    let mut v = fixture();
+    v["request"]["params"]["design"] = preset("08-redis-queue");
+    v["db"]["skus"][0]["cache"] = json!(7);
+    let (_, sim) = judge(v);
+    assert_eq!(sim.skus[0].cache_value, Some(7));
+    assert_eq!(sim.skus[0].row_value, 0);
+    let check = sim
+        .checks
+        .iter()
+        .find(|c| c.id == CheckId::PaymentOrderMatch)
+        .unwrap();
+    assert_eq!((check.status, check.value), (CheckStatus::Fail, 1.0));
+}
+
+#[test]
+fn stock_cache_is_optional_in_legacy_input() {
+    let mut v = fixture();
+    v["db"]["skus"][0].as_object_mut().unwrap().remove("cache");
+    let (_, sim) = judge(v);
+    assert_eq!(sim.skus[0].cache_value, None);
+    assert_eq!(sim.skus[0].row_value, 0);
 }
 
 #[test]

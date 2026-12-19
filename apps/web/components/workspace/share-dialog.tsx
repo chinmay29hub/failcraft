@@ -11,7 +11,6 @@ import {
 } from "@/components/ui/dialog";
 import { EmbedSnippet } from "@/components/workspace/embed-snippet";
 import { useWorkspace, useWorkspaceStore } from "@/components/workspace/workspace-provider";
-import { ENGINE_VERSION } from "@/lib/engine-version.generated";
 import { download, encodeFile, exportName, toDesignFile } from "@/lib/workspace/files";
 import { encodeShare, MAX_SHARE_URL, shareUrl } from "@/lib/workspace/share";
 
@@ -31,6 +30,7 @@ export function ShareDialog({
 }) {
   const store = useWorkspaceStore();
   const name = useWorkspace((s) => s.doc.name);
+  const engineVersion = useWorkspace((s) => s.engineVersion);
   const [link, setLink] = useState<Link>(null);
   const [copy, setCopy] = useState<Copy>("idle");
   const input = useRef<HTMLInputElement>(null);
@@ -40,7 +40,7 @@ export function ShareDialog({
     let live = true;
     setLink(null);
     setCopy("idle");
-    encodeShare({ v: 1, engine_version: ENGINE_VERSION, doc: store.getState().doc }).then(
+    encodeShare({ v: 1, engine_version: engineVersion, doc: store.getState().doc }).then(
       (encoded) =>
         live && setLink({ url: shareUrl(location.origin + location.pathname, encoded), encoded }),
       () => live && setLink("error"),
@@ -48,7 +48,7 @@ export function ShareDialog({
     return () => {
       live = false;
     };
-  }, [open, store]);
+  }, [open, store, engineVersion]);
 
   const copyLink = async () => {
     if (!link || link === "error") return;

@@ -2,6 +2,7 @@ import { DocsBody, DocsDescription, DocsPage, DocsTitle } from "fumadocs-ui/layo
 import defaultMdxComponents from "fumadocs-ui/mdx";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { XvalTable } from "@/components/docs/xval-table";
 import { DocsContainer } from "@/components/docs-container";
 import { pageMetadata } from "@/lib/seo";
 import { docsSource } from "@/lib/source";
@@ -31,7 +32,7 @@ export default async function Page({ params }: { params: Promise<{ slug?: string
       <DocsTitle>{page.data.title}</DocsTitle>
       <DocsDescription>{page.data.description}</DocsDescription>
       <DocsBody>
-        <MDX components={defaultMdxComponents} />
+        <MDX components={{ ...defaultMdxComponents, XvalTable }} />
       </DocsBody>
     </DocsPage>
   );

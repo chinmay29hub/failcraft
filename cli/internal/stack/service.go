@@ -29,11 +29,12 @@ type Service struct {
 	CapAdd          []string // capabilities added back after the drop; each one is justified where it is set
 
 	// Kubernetes only: RenderCompose refuses Replicas > 1 and ignores the rest.
-	Replicas int  // 0 or 1 = one pod
-	Entry    bool // its first port is NodePort 30080
-	Stateful bool // StatefulSet; Volumes become 1 GiB volumeClaimTemplates (default StorageClass)
-	Headless bool // also Service "<name>-pods", clusterIP None
-	PodName  bool // env FAILCRAFT_POD_NAME from fieldRef metadata.name
+	Replicas int           // 0 or 1 = one pod
+	Entry    bool          // its first port is NodePort 30080
+	Stateful bool          // StatefulSet; Volumes become 1 GiB volumeClaimTemplates (default StorageClass)
+	Headless bool          // also Service "<name>-pods", clusterIP None
+	PodName  bool          // env FAILCRAFT_POD_NAME from fieldRef metadata.name
+	Kube     *KubeWorkload // explicitly modelled Kubernetes workload settings
 }
 
 type Health struct {
@@ -45,20 +46,55 @@ type File struct{ Target, Content string }
 
 type Volume struct{ Name, Target string }
 
-// Secrets are the two database passwords of one stack: 32 lowercase hex characters each.
+// Secrets are the per-stack database, broker and gate credentials in lowercase hex.
 type Secrets struct {
-	PGSuper string `json:"pg_super"`
-	PGApp   string `json:"pg_app"`
+	PGSuper  string `json:"pg_super"`
+	PGApp    string `json:"pg_app"`
+	Valkey   string `json:"valkey,omitempty"`
+	RabbitMQ string `json:"rabbitmq,omitempty"`
+	GateKey  string `json:"gate_key,omitempty"`
 }
 
 func NewSecrets() (Secrets, error) {
 	var s Secrets
-	for _, p := range []*string{&s.PGSuper, &s.PGApp} {
-		b := make([]byte, 16)
-		if _, err := rand.Read(b); err != nil {
-			return Secrets{}, fmt.Errorf("generate secret: %w", err)
-		}
-		*p = hex.EncodeToString(b)
+	if err := fillSecrets(16, &s.PGSuper, &s.PGApp); err != nil {
+		return Secrets{}, err
+	}
+	if err := s.fillAsyncSecrets(); err != nil {
+		return Secrets{}, err
 	}
 	return s, nil
+}
+
+func (s Secrets) hasAsyncSecrets() bool {
+	return s.Valkey != "" && s.RabbitMQ != "" && s.gateKeyValid()
+}
+
+func (s Secrets) gateKeyValid() bool {
+	decoded, err := hex.DecodeString(s.GateKey)
+	return err == nil && len(decoded) == 32
+}
+
+func (s *Secrets) fillAsyncSecrets() error {
+	if err := fillSecrets(16, &s.Valkey, &s.RabbitMQ); err != nil {
+		return err
+	}
+	if !s.gateKeyValid() {
+		s.GateKey = ""
+	}
+	return fillSecrets(32, &s.GateKey)
+}
+
+func fillSecrets(size int, fields ...*string) error {
+	for _, field := range fields {
+		if *field != "" {
+			continue
+		}
+		b := make([]byte, size)
+		if _, err := rand.Read(b); err != nil {
+			return fmt.Errorf("generate secret: %w", err)
+		}
+		*field = hex.EncodeToString(b)
+	}
+	return nil
 }

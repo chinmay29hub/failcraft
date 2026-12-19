@@ -59,14 +59,19 @@ func sweepDesign(t *testing.T, n, replicas, threads int) []byte {
 	})
 }
 
-func TestPreset2ThroughputCollapses(t *testing.T) {
-	scenario := patch(t, defaultScenario(t), map[string]any{
+func sweepScenario(t *testing.T) []byte {
+	t.Helper()
+	return patch(t, defaultScenario(t), map[string]any{
 		"/skus/0/stock":             3000,
 		"/skus/0/per_user_limit":    nil,
 		"/buyers/count":             3000,
 		"/buyers/arrival":           map[string]any{"kind": "uniform", "window_ms": 3000},
 		"/buyers/double_click_prob": 0,
 	})
+}
+
+func TestPreset2ThroughputCollapses(t *testing.T) {
+	scenario := sweepScenario(t)
 	runs := []struct {
 		name                 string
 		preset, rep, threads int
@@ -132,28 +137,36 @@ func TestPreset4NeverOversells(t *testing.T) {
 func TestConformanceVectorsHoldOnRealInfra(t *testing.T) {
 	for _, c := range loadConformance(t) {
 		t.Run(c.Name, func(t *testing.T) {
-			up(t, c.Design)
-			rf, _ := runReal(t, c.Scenario, c.Seed, "--duration-ms", strconv.FormatUint(c.DurationMS, 10))
-			for id, want := range c.Expect.Checks {
-				got := check(t, rf, id)
-				if got.Estimate { // ruling P6a-15: a real-mode estimate is never judged against the model's status
-					t.Logf("%s is an estimate in real mode (%s, value %g); expected %s is skipped", id, got.Status, got.Value, want)
-					continue
-				}
-				if got.Status != want {
-					t.Errorf("%s = %s (value %g), want %s", id, got.Status, got.Value, want)
-				}
-			}
-			for _, id := range c.Expect.CountersGT0 {
-				if sumCounter(rf, id) == 0 {
-					t.Errorf("%s = 0, want > 0", id)
-				}
-			}
-			if c.Expect.LostUpdateWitnesses {
-				if w := check(t, rf, "oversold").Witnesses; len(w) == 0 {
-					t.Error("oversold has no witness")
-				}
-			}
+			checkRealConformance(t, c)
 		})
+	}
+}
+
+func checkRealConformance(t *testing.T, c conformanceCase) {
+	t.Helper()
+	up(t, c.Design)
+	checkConformanceRun(t, c)
+}
+
+func checkConformanceRun(t *testing.T, c conformanceCase) {
+	t.Helper()
+	rf, _ := runReal(t, c.Scenario, c.Seed, "--duration-ms", strconv.FormatUint(c.DurationMS, 10))
+	for id, want := range c.Expect.Checks {
+		got := check(t, rf, id)
+		if got.Estimate { // ruling P6a-15: a real-mode estimate is never judged against the model's status
+			t.Logf("%s is an estimate in real mode (%s, value %g), expected %s is skipped", id, got.Status, got.Value, want)
+			continue
+		}
+		if got.Status != want {
+			t.Errorf("%s = %s (value %g), want %s", id, got.Status, got.Value, want)
+		}
+	}
+	for _, id := range c.Expect.CountersGT0 {
+		if sumCounter(rf, id) == 0 {
+			t.Errorf("%s = 0, want > 0", id)
+		}
+	}
+	if c.Expect.LostUpdateWitnesses && len(check(t, rf, "oversold").Witnesses) == 0 {
+		t.Error("oversold has no witness")
 	}
 }

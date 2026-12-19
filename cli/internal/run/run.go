@@ -43,7 +43,11 @@ const restartHint = "run `failcraft down` then `failcraft up`"
 // Endpoints are base URLs. Fakepay is "" when the design has no payment box.
 type Endpoints struct {
 	LB        string
+	Entry     string
+	Origin    string
 	Checkouts []string
+	Jobs      []JobEndpoint
+	Gates     []JobEndpoint
 	Fakepay   string
 	// ListCheckouts lists the ready checkout replicas (Kubernetes, where pods come and go); nil means Checkouts
 	// is fixed. When set, a run lists them at reset time (into Checkouts), at every bucket and when it settles.
@@ -51,13 +55,15 @@ type Endpoints struct {
 }
 
 type Deps struct {
-	Engine    *engine.Engine
-	DB        *pgx.Conn // superuser, direct to the published Postgres port (not through Toxiproxy)
-	Endpoints Endpoints
-	Design    flashsale.Design
-	Env       engine.Environment
-	HTTP      *http.Client
-	Faults    *faults.Executor // nil: the stack cannot inject faults
+	Engine      *engine.Engine
+	DB          *pgx.Conn // superuser, direct to the published Postgres port (not through Toxiproxy)
+	Endpoints   Endpoints
+	Design      flashsale.Design
+	Env         engine.Environment
+	HTTP        *http.Client
+	Async       *AsyncStores
+	Faults      *faults.Executor // nil: the stack cannot inject faults
+	KubeMetrics func(ctx context.Context) (KubeMetrics, error)
 	// Reconnect opens a fresh superuser connection. A kill or restart of the stock store drops DB (pgx does not
 	// reconnect) and with it the advisory lock; nil means a dropped DB fails the run.
 	Reconnect func(ctx context.Context) (*pgx.Conn, error)
@@ -67,6 +73,8 @@ type Options struct {
 	Request   []byte
 	Gen       loadgen.Config
 	OnPlanned func(int) // optional notification of the number of scheduled requests
+	Profile   *engine.Profile
+	Warn      func(string)
 }
 
 // Publisher receives RunUpdate JSON values as the run goes.
@@ -174,7 +182,13 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 	}
 	gen := o.Gen
 	if gen.Target == "" {
-		gen.Target = d.Endpoints.LB
+		gen.Target = d.Endpoints.Entry
+		if gen.Target == "" {
+			gen.Target = d.Endpoints.LB
+		}
+	}
+	if gen.Origin == "" {
+		gen.Origin = d.Endpoints.Origin
 	}
 	gen.ClientTimeout = time.Duration(sched.TimeoutNs)         //nolint:gosec // at most 2^53-1
 	gen.End = time.Duration(req.DurationMS) * time.Millisecond //nolint:gosec // validated by the engine
@@ -184,7 +198,7 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 		return engine.RunFile{}, nil, err
 	}
 	rctx, cancelReset := context.WithTimeout(ctx, resetMax)
-	err = flashsale.ResetForRun(rctx, d.DB, params.Scenario)
+	err = d.resetStack(rctx, params.Scenario, req.Seed)
 	cancelReset()
 	if err != nil {
 		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
@@ -192,26 +206,19 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 		}
 		return engine.RunFile{}, nil, err
 	}
-	resetBody, _ := json.Marshal(map[string]string{"seed": req.Seed}) // cannot fail
-	if d.Endpoints.Checkouts, err = d.checkouts(ctx); err != nil {
-		return engine.RunFile{}, nil, err
-	}
-	targets := append([]string{}, d.Endpoints.Checkouts...)
-	if d.Endpoints.Fakepay != "" {
-		targets = append(targets, d.Endpoints.Fakepay)
-	}
-	for _, u := range targets {
-		if err := d.post(ctx, u+"/admin/reset", resetBody); err != nil {
-			return engine.RunFile{}, nil, err
-		}
-	}
 	offset, err := flashsale.ClockOffset(ctx, d.DB)
 	if err != nil {
 		return engine.RunFile{}, nil, err
 	}
 
 	// 4. Start.
+	if err := d.startJobs(ctx); err != nil {
+		return engine.RunFile{}, nil, err
+	}
 	t0 := time.Now().Add(startDelay)
+	if err := d.startGates(ctx, t0); err != nil {
+		return engine.RunFile{}, nil, err
+	}
 	buyers, store := first(d.Design, "buyers"), first(d.Design, "postgres")
 	bucketNs := uint64(req.Options.BucketMS) * uint64(time.Millisecond)
 	if bucketNs == 0 {
@@ -221,13 +228,41 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 	// advisory lock lives on d.DB. The collector runs one gauge query at a time, so gaugeDB is never shared.
 	gaugeCfg := d.DB.Config().Copy()
 	var gaugeDB *pgx.Conn
+	var col *Collector
+	var lastDead int
+	var skus []string
+	if d.Async != nil {
+		skus, err = scenarioSKUs(params.Scenario)
+		if err != nil {
+			return engine.RunFile{}, nil, err
+		}
+	}
+	drains := make([]string, 0, len(d.Endpoints.Jobs)+len(d.Endpoints.Gates))
+	for _, job := range d.Endpoints.Jobs {
+		drains = append(drains, job.URL)
+	}
+	for _, gate := range d.Endpoints.Gates {
+		drains = append(drains, gate.URL)
+	}
+	bots := first(d.Design, "bots")
+	var botBuyers map[uint32]bool
+	if bots != "" {
+		botBuyers = make(map[uint32]bool)
+		for _, plan := range sched.Plans {
+			if plan.Bot {
+				botBuyers[plan.Buyer] = true
+			}
+		}
+	}
 	defer func() {
 		if gaugeDB != nil {
 			_ = gaugeDB.Close(context.WithoutCancel(ctx))
 		}
 	}()
-	col := NewCollector(CollectorConfig{
-		BuyersBox: buyers, Checkouts: d.Endpoints.Checkouts, ListCheckouts: d.Endpoints.ListCheckouts, BucketNs: bucketNs, HTTP: d.HTTP,
+	col = NewCollector(CollectorConfig{
+		BuyersBox: buyers, BotsBox: bots, BotBuyers: botBuyers, Checkouts: d.Endpoints.Checkouts, Drains: drains,
+		ListCheckouts: d.Endpoints.ListCheckouts, BucketNs: bucketNs, HTTP: d.HTTP,
+		KubeMetrics: d.KubeMetrics,
 		DBGauges: func(ctx context.Context) (map[string]float64, error) {
 			ctx, cancel := context.WithTimeout(ctx, gaugeMax) // only a hung database ever reaches this
 			defer cancel()
@@ -238,7 +273,11 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 				}
 				gaugeDB = c
 			}
-			return flashsale.Gauges(ctx, gaugeDB, store)
+			values, err := flashsale.Gauges(ctx, gaugeDB, store)
+			if err == nil && d.Async != nil {
+				err = d.Async.gauges(ctx, gaugeDB, values, skus, &lastDead, col.Add)
+			}
+			return values, err
 		},
 	})
 	publishBucket := func(b engine.BucketSnapshot) {
@@ -273,8 +312,14 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 	finishFaults := func() error { return nil }
 	if len(fs) > 0 {
 		faultCtx, stopFaults := context.WithCancel(ctx)
+		executor := *d.Faults
+		if d.Async != nil && d.Async.Valkey != nil {
+			executor.Valkey = d.Async.Valkey
+			executor.SKUs = skus
+			executor.Counter = col.Add
+		}
 		var fw sync.WaitGroup
-		fw.Go(func() { applied = d.Faults.Run(faultCtx, t0, fs) })
+		fw.Go(func() { applied = executor.Run(faultCtx, t0, fs) })
 		var once sync.Once
 		var cleanErr error
 		finishFaults = func() error {
@@ -298,7 +343,10 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 	// state, and an order inserted after the snapshot would leave an orphan capture.
 	var unsettledPayments uint64
 	if runErr == nil {
-		unsettledPayments, runErr = d.settle(ctx, settleMax)
+		runErr = d.waitForJobs(ctx, settleMax)
+		if runErr == nil {
+			unsettledPayments, runErr = d.settle(ctx, settleMax)
+		}
 	}
 	stopTicks()
 	ticks.Wait()
@@ -326,7 +374,7 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 	col.Wait()
 
 	// 6. Summary.
-	db, err := flashsale.Snapshot(ctx, d.DB, t0, offset)
+	db, err := d.queryStockSnapshot(ctx, params.Scenario, t0, offset)
 	if err != nil {
 		return engine.RunFile{}, nil, err
 	}
@@ -354,7 +402,7 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 	if applied != nil {
 		rf.LedgerSummary.Faults = applied
 	}
-	pub([]json.RawMessage{Done(summary)})
+	publishResult(ctx, d.Engine.Run, o, &rf, pub)
 	return rf, res.Ledger, nil
 }
 
@@ -414,7 +462,7 @@ func (d Deps) post(ctx context.Context, url string, body []byte) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("reset %s: status %d", url, resp.StatusCode)
 	}
 	return nil
@@ -459,6 +507,11 @@ func (d Deps) readAdmin(ctx context.Context, base, endpoint string, value any) e
 		return fmt.Errorf("%s %s: %w", endpoint, base, err)
 	}
 	return nil
+}
+
+// Drain waits for abandoned in-flight requests before calibration.
+func (d Deps) Drain(ctx context.Context) error {
+	return d.drain(ctx, drainMax)
 }
 
 // Recovery only drains in-flight requests; reset cancels the previous run's scheduled work.

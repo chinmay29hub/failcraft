@@ -1,17 +1,20 @@
-import { SIM_ID } from "@failcraft/sim-flashsale-ui";
+import { PUBLISHED_PROFILE, SIM_ID } from "@failcraft/sim-flashsale-ui";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   type DesignRecord,
   deleteDesign,
+  deleteProfile,
   deleteRun,
   getDesign,
   getRun,
   listDesigns,
+  listProfiles,
   listRuns,
   MAX_RUNS,
   recentDesigns,
   renameDesign,
   saveDesign,
+  saveProfile,
   saveRun,
 } from "@/lib/workspace/storage";
 import { env, ledger, presetDoc, runRecord, wipeStorage } from "./fixtures";
@@ -45,6 +48,19 @@ test("designs round-trip", async () => {
   await saveDesign(design({ id: "a", name: "mine" }));
   expect((await getDesign("a"))?.name).toBe("mine");
   expect(await getDesign("missing")).toBeUndefined();
+});
+
+test("profiles round-trip newest first and same-id saves replace", async () => {
+  const a = { id: "local-a", profile: { ...PUBLISHED_PROFILE, id: "local-a" }, importedAt: 1 };
+  const b = { id: "local-b", profile: { ...PUBLISHED_PROFILE, id: "local-b" }, importedAt: 2 };
+  await saveProfile(a);
+  await saveProfile(b);
+  expect(await listProfiles()).toEqual([b, a]);
+  const updated = { ...a, importedAt: 3, profile: { ...a.profile, name: "Updated" } };
+  await saveProfile(updated);
+  expect(await listProfiles()).toEqual([updated, b]);
+  await deleteProfile(a.id);
+  expect(await listProfiles()).toEqual([b]);
 });
 
 test("designs list newest first, at most ten", async () => {
@@ -130,6 +146,29 @@ test("storage unavailable rejects with StorageUnavailable", async () => {
 });
 
 // Last: it deletes the database under the module's open connection.
+test("a v2 database keeps its runs and designs when profiles are added", async () => {
+  const { Dexie } = await import("dexie");
+  await Dexie.delete("failcraft");
+  const v2 = new Dexie("failcraft");
+  v2.version(2).stores({
+    designs: "id, [sim+updatedAt]",
+    runs: "id, [sim+createdAt]",
+    runBuckets: "id",
+  });
+  const savedDesign = design({ id: "old-design" });
+  const rec = runRecord({ id: "old-run" });
+  const { buckets, ...meta } = rec;
+  await v2.table("designs").put(savedDesign);
+  await v2.table("runs").put(meta);
+  await v2.table("runBuckets").put({ id: meta.id, buckets });
+  v2.close();
+  vi.resetModules();
+  const upgraded = await import("@/lib/workspace/storage");
+  expect(await upgraded.getDesign(savedDesign.id)).toEqual(savedDesign);
+  expect(await upgraded.getRun(rec.id)).toEqual(rec);
+  expect(await upgraded.listProfiles()).toEqual([]);
+});
+
 test("a v1 database upgrades with its buckets moved", async () => {
   const { Dexie } = await import("dexie");
   await Dexie.delete("failcraft");

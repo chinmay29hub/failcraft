@@ -44,7 +44,17 @@ export function toDesignFile(doc: WorkspaceDoc): DesignFile {
 }
 
 export function toRunFile(
-  r: Pick<RunRecord, "doc" | "summary" | "buckets" | "mode" | "environment" | "ledger_summary">,
+  r: Pick<
+    RunRecord,
+    | "doc"
+    | "summary"
+    | "buckets"
+    | "mode"
+    | "environment"
+    | "ledger_summary"
+    | "profile"
+    | "predictions"
+  >,
 ): RunFile {
   return {
     schema_version: 1,
@@ -54,6 +64,8 @@ export function toRunFile(
     buckets: r.buckets,
     ...(r.environment && { environment: r.environment }),
     ...(r.ledger_summary && { ledger_summary: r.ledger_summary }),
+    ...(r.profile && { profile: r.profile }),
+    ...(r.predictions && { predictions: r.predictions }),
   };
 }
 
@@ -156,7 +168,9 @@ function importRun(v: Record<string, unknown>, file: File, now: () => number): I
   const doc = docWithAutoLayout({ v: 1, name, request }, "");
   // parseDoc checked bucket_ms is a positive integer.
   const { bucket_ms } = doc.request.options as { bucket_ms: number };
-  if (buckets.length > Math.ceil(doc.request.duration_ms / bucket_ms))
+  // Real runs collect metrics while active requests settle after the planned load ends.
+  const measuredMS = f.mode === "real" ? summary.end_time_ns / 1e6 : 0;
+  if (buckets.length > Math.ceil(Math.max(doc.request.duration_ms, measuredMS) / bucket_ms))
     throw invalid("This run file has more metric buckets than its run length allows.");
   const record: RunRecord = {
     id: crypto.randomUUID(),
@@ -169,6 +183,8 @@ function importRun(v: Record<string, unknown>, file: File, now: () => number): I
     mode: f.mode,
     ...(f.environment && { environment: f.environment }),
     ...(f.ledger_summary && { ledger_summary: f.ledger_summary }),
+    ...(f.profile && { profile: f.profile }),
+    ...(f.predictions && { predictions: f.predictions }),
   };
   return { kind: "run", record };
 }

@@ -3,9 +3,18 @@
 import type { RunSummary } from "@failcraft/schema-ts";
 import { fmtCount, MODE_LABEL, parseSummary, SIM_ID } from "@failcraft/sim-flashsale-ui";
 import { CircleCheck, OctagonX } from "lucide-react";
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { ImportButton } from "@/components/workspace/import-button";
 import type { WorkspaceDoc } from "@/lib/workspace/doc";
 import { download, encodeFile, exportName, type Imported, toRunFile } from "@/lib/workspace/files";
@@ -19,6 +28,11 @@ import {
   saveRun,
 } from "@/lib/workspace/storage";
 import { relativeTime } from "@/lib/workspace/time";
+
+const PredictionPanel = dynamic(
+  () => import("@/components/real/prediction-table").then((mod) => mod.PredictionTable),
+  { ssr: false },
+);
 
 type Rows =
   | { status: "loading" }
@@ -175,7 +189,24 @@ export function RunsTab({
                   </td>
                   <td className={`${TD} font-mono tabular-nums`}>{r.summary.engine_version}</td>
                   <td className={`${TD} text-right whitespace-nowrap`}>
-                    {mode !== "real" && (
+                    {mode === "real" ? (
+                      <Dialog>
+                        <DialogTrigger asChild>
+                          <Button variant="outline" size="sm">
+                            Accuracy
+                          </Button>
+                        </DialogTrigger>
+                        <DialogContent className="max-h-[75vh] overflow-y-auto sm:max-w-5xl">
+                          <DialogHeader>
+                            <DialogTitle>Accuracy</DialogTitle>
+                            <DialogDescription className="wrap-anywhere">
+                              {r.name}
+                            </DialogDescription>
+                          </DialogHeader>
+                          <PredictionPanel profile={r.profile} predictions={r.predictions ?? []} />
+                        </DialogContent>
+                      </Dialog>
+                    ) : (
                       <Button
                         variant="outline"
                         size="sm"

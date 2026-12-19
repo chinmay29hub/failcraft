@@ -37,11 +37,11 @@ test("workspace tabs render with Workspace selected and arrow keys move between 
   expect(screen.queryByText("Not available yet.")).toBeNull();
 });
 
-test("the Calibration empty state links to the local-run guide", async () => {
+test("Calibration links to the local-run guide and Runs", async () => {
   const user = userEvent.setup();
   render(<Workspace />);
   await user.click(screen.getByRole("tab", { name: "Calibration" }));
-  expect(screen.getByRole("link", { name: "Run locally" })).toHaveAttribute(
+  expect(await screen.findByRole("link", { name: "Run locally" })).toHaveAttribute(
     "href",
     "/docs/run-locally/",
   );

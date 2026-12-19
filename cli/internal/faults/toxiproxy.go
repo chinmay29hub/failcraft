@@ -23,17 +23,22 @@ type Toxiproxy struct {
 var defaultHTTP = &http.Client{Timeout: 10 * time.Second}
 
 func (t *Toxiproxy) do(ctx context.Context, method, path string, body any) error {
+	_, err := t.request(ctx, method, path, body)
+	return err
+}
+
+func (t *Toxiproxy) request(ctx context.Context, method, path string, body any) ([]byte, error) {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		rd = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(t.Base, "/")+path, rd)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -44,14 +49,14 @@ func (t *Toxiproxy) do(ctx context.Context, method, path string, body any) error
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return fmt.Errorf("toxiproxy %s %s: %w", method, path, err)
+		return nil, fmt.Errorf("toxiproxy %s %s: %w", method, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("toxiproxy %s %s: status %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(msg)))
+		return nil, fmt.Errorf("toxiproxy %s %s: status %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
-	return nil
+	return msg, nil
 }
 
 func proxyPath(proxy string) string { return "/proxies/" + url.PathEscape(proxy) }
@@ -73,6 +78,24 @@ func (t *Toxiproxy) RemoveToxic(ctx context.Context, proxy, toxic string) error 
 // SetEnabled false drops the proxy's connections and refuses new ones.
 func (t *Toxiproxy) SetEnabled(ctx context.Context, proxy string, enabled bool) error {
 	return t.do(ctx, http.MethodPost, proxyPath(proxy), map[string]bool{"enabled": enabled})
+}
+
+// SetUpstream redirects an existing stack proxy to another managed container endpoint.
+func (t *Toxiproxy) SetUpstream(ctx context.Context, proxy, upstream string) error {
+	path := proxyPath(proxy)
+	err := t.do(ctx, http.MethodPost, path, map[string]string{"upstream": upstream})
+	if err == nil {
+		return nil
+	}
+	// A proxy update can commit after closing old TCP streams even if its response is lost.
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	data, readErr := t.request(readCtx, http.MethodGet, path, nil)
+	var actual struct{ Upstream string }
+	if readErr == nil && json.Unmarshal(data, &actual) == nil && actual.Upstream == upstream {
+		return nil
+	}
+	return err
 }
 
 // Reset enables every proxy and removes every toxic.

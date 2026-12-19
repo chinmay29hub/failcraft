@@ -45,6 +45,7 @@ func run(port string) error {
 		return err
 	}
 	cfg.PodName = os.Getenv("FAILCRAFT_POD_NAME")
+	cfg.GateKey = os.Getenv("FAILCRAFT_GATE_KEY")
 	dsn := os.Getenv("FAILCRAFT_DSN") // kept out of the config so the fixture holds no secret
 	if dsn == "" {
 		return errors.New("FAILCRAFT_DSN is required")
@@ -56,7 +57,11 @@ func run(port string) error {
 		return err
 	}
 	defer func() { _ = shutdown(context.WithoutCancel(ctx)) }() // flush after SIGTERM too
-	s, err := checkout.NewServer(ctx, cfg, dsn)
+	s, err := checkout.NewServerWithEndpoints(ctx, cfg, dsn, checkout.StockEndpoints{
+		ValkeyAddr:     os.Getenv("FAILCRAFT_VALKEY"),
+		ValkeyPassword: os.Getenv("FAILCRAFT_VALKEY_PASSWORD"),
+		AMQPURL:        os.Getenv("FAILCRAFT_AMQP"),
+	})
 	if err != nil {
 		return err
 	}

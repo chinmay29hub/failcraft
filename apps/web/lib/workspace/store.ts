@@ -5,12 +5,14 @@ import type {
   CheckId,
   Design,
   FlashSaleSummary,
+  Profile,
   Role,
   RunMode,
   RunRequest,
   RunSummary,
 } from "@failcraft/schema-ts";
 import {
+  applyProfile,
   type BoxKind,
   CHECK_ORDER,
   type ConnectResult,
@@ -21,9 +23,11 @@ import {
   newBox,
   parseSummary,
   validateDesign,
+  validateParams,
   witnessGroups,
 } from "@failcraft/sim-flashsale-ui";
 import { createStore, type StoreApi } from "zustand/vanilla";
+import { ENGINE_VERSION } from "../engine-version.generated";
 import { type Layout, sameInputs, toRunRequest, type WorkspaceDoc } from "./doc";
 import { params } from "./load";
 import { advance, frontierNs, type Speed } from "./playback";
@@ -31,7 +35,7 @@ import { TokenTrack } from "./tokens";
 
 export type Selection = { kind: "box"; id: string } | { kind: "link"; key: string } | null;
 export type Focus = { check: CheckId; group: number } | null;
-export type Notice = { tone: "info" | "error"; text: string } | null;
+export type Notice = { tone: "info" | "error"; text: string; action?: "rerun-current" } | null;
 export type RunState = {
   status: "idle" | "running" | "done" | "error" | "cancelled";
   request?: RunRequest;
@@ -57,6 +61,7 @@ export interface WorkspaceState {
   selection: Selection;
   focus: Focus;
   notice: Notice;
+  engineVersion: string;
   run: RunState;
   playback: Playback;
 
@@ -68,6 +73,7 @@ export interface WorkspaceState {
   setRequestField(path: Path, value: unknown): void;
   /** The only way the UI changes the engine; an edit like any other. */
   setEngine(engine: "exact" | "flow"): void;
+  applyProfile(profile: Profile): void;
   moveBox(id: string, pos: { x: number; y: number }): void;
   autoLayout(): void;
   /** An edit, so autosave writes it. Callers pass a name `checkName` accepted. */
@@ -82,6 +88,7 @@ export interface WorkspaceState {
   select(s: Selection): void;
   setFocus(f: Focus): void;
   setNotice(n: Notice): void;
+  setEngineVersion(version: string): void;
 
   // A call that names a `runId` other than the current one is ignored (a superseded run).
   runStarted(req: RunRequest, runId: string): void;
@@ -143,6 +150,7 @@ function firstFailing(parsed: FlashSaleSummary | null): Focus {
 /** What opening another doc resets: selection, focus, run and playback. */
 const opened = (doc: WorkspaceDoc) => ({
   doc,
+  engineVersion: ENGINE_VERSION,
   selection: null,
   focus: null,
   run: idleRun(),
@@ -164,8 +172,31 @@ export function createWorkspaceStore(doc: WorkspaceDoc): StoreApi<WorkspaceState
       selection: null,
       focus: null,
       notice: null,
+      engineVersion: ENGINE_VERSION,
       run: idleRun(),
       playback: stopped(),
+
+      applyProfile(profile) {
+        const { design: next, changed } = applyProfile(design(), profile);
+        if (changed === 0) {
+          set({
+            notice: { tone: "info", text: `"${profile.name}" changes nothing in this design.` },
+          });
+          return;
+        }
+        const doc = withDesign(get().doc, next);
+        const error = validateParams(doc.request.params);
+        if (error) {
+          set({ notice: { tone: "error", text: `Could not apply "${profile.name}": ${error}` } });
+          return;
+        }
+        edit(doc, {
+          notice: {
+            tone: "info",
+            text: `Applied "${profile.name}": ${changed} ${changed === 1 ? "setting" : "settings"} changed.`,
+          },
+        });
+      },
 
       addBox(kind, at) {
         const d = design();
@@ -264,6 +295,7 @@ export function createWorkspaceStore(doc: WorkspaceDoc): StoreApi<WorkspaceState
       select: (selection) => set({ selection }),
       setFocus: (focus) => set({ focus }),
       setNotice: (notice) => set({ notice }),
+      setEngineVersion: (engineVersion) => set({ engineVersion }),
 
       runStarted(request, runId) {
         set({
@@ -332,6 +364,7 @@ export function createWorkspaceStore(doc: WorkspaceDoc): StoreApi<WorkspaceState
           selection: null,
           focus: firstFailing(parsed),
           notice: null,
+          engineVersion: ENGINE_VERSION,
           run: { status: "done", request: next.request, runId, buckets, summary, parsed, mode },
           playback: { t_ns: frontierNs(buckets), playing: false, speed: 1 },
         });

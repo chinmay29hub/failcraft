@@ -49,7 +49,7 @@ func (a *app) confirm(prompt string, yes bool) error {
 
 // realDesign resolves a design for a sim and refuses one that cannot run for real, naming every reason.
 // The sim check comes first: until P2b, the engine would reject an unknown box kind with a schema error.
-func realDesign(sim, design string) (id string, raw json.RawMessage, d flashsale.Design, err error) {
+func realDesign(sim, design, target string) (id string, raw json.RawMessage, d flashsale.Design, err error) {
 	if sim != flashsale.SimID {
 		return "", nil, d, fmt.Errorf("unknown sim %q: only %q runs for real", sim, flashsale.SimID)
 	}
@@ -64,7 +64,7 @@ func realDesign(sim, design string) (id string, raw json.RawMessage, d flashsale
 	if d, err = flashsale.ParseDesign(raw); err != nil {
 		return "", nil, d, err
 	}
-	if msgs := d.Unsupported(); len(msgs) > 0 {
+	if msgs := d.UnsupportedFor(target); len(msgs) > 0 {
 		return "", nil, d, fmt.Errorf("this design cannot run for real:\n  %s", strings.Join(msgs, "\n  "))
 	}
 	return id, raw, d, nil
@@ -77,7 +77,11 @@ func defaultRequest(sim string, design json.RawMessage) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	scenario, err := flashsale.ResolveScenario(simFS, "")
+	d, err := flashsale.ParseDesign(design)
+	if err != nil {
+		return nil, err
+	}
+	scenario, err := defaultRunScenario(simFS, d)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +132,7 @@ func newUpCmd(a *app) *cobra.Command {
 			default:
 				return fmt.Errorf("unknown target %q: use docker or k8s", target)
 			}
-			id, raw, d, err := realDesign(sim, design)
+			id, raw, d, err := realDesign(sim, design, target)
 			if err != nil {
 				return err
 			}

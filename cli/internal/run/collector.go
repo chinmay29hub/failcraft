@@ -32,13 +32,23 @@ const (
 
 type CollectorConfig struct {
 	BuyersBox string
+	BotsBox   string
+	BotBuyers map[uint32]bool
 	Checkouts []string // base URLs of the checkout replicas
+	Drains    []string // job and gate metrics endpoints
 	// ListCheckouts, when set, lists the replicas again at every tick (Kubernetes); an error keeps the last list.
 	ListCheckouts func(ctx context.Context) ([]string, error)
 	BucketNs      uint64
 	HTTP          *http.Client
 	// DBGauges reads the database gauges; nil means none. A slow call never blocks a tick.
 	DBGauges func(ctx context.Context) (map[string]float64, error)
+	// KubeMetrics reads a workload snapshot and restart deltas from the Kubernetes target.
+	KubeMetrics func(ctx context.Context) (KubeMetrics, error)
+}
+
+type KubeMetrics struct {
+	Gauges   map[string]float64
+	Counters map[string]uint64
 }
 
 // Collector turns the traffic generator's observations and the services' drained metrics into the
@@ -47,18 +57,21 @@ type Collector struct {
 	cfg          CollectorConfig
 	gaugeTimeout time.Duration
 
-	mu        sync.Mutex // guards everything below
-	counters  map[string]uint64
-	latency   *hdrhistogram.Histogram
-	completed uint64
-	last      uint64 // end of the last closed bucket
-	buckets   []engine.BucketSnapshot
-	checkouts []string                      // the replicas drained at the last tick
-	replica   map[string]map[string]float64 // last gauges per checkout replica URL
-	dbGauges  map[string]float64
+	mu         sync.Mutex // guards everything below
+	counters   map[string]uint64
+	latency    *hdrhistogram.Histogram
+	completed  uint64
+	last       uint64 // end of the last closed bucket
+	buckets    []engine.BucketSnapshot
+	checkouts  []string                      // the replicas drained at the last tick
+	replica    map[string]map[string]float64 // last gauges per checkout replica URL
+	dbGauges   map[string]float64
+	kubeGauges map[string]float64
 
-	dbBusy atomic.Bool
-	dbWG   sync.WaitGroup
+	dbBusy   atomic.Bool
+	dbWG     sync.WaitGroup
+	kubeBusy atomic.Bool
+	kubeWG   sync.WaitGroup
 }
 
 func NewCollector(cfg CollectorConfig) *Collector {
@@ -76,9 +89,20 @@ func record(h *hdrhistogram.Histogram, ns int64) { _ = h.RecordValue(min(max(ns,
 func (c *Collector) Observe(e engine.LedgerEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.counters[flashsale.MetricID("requests_total", "box", c.cfg.BuyersBox, "outcome", e.Outcome)]++
-	record(c.latency, int64(e.DoneNs)-int64(e.IntendedNs)) //nolint:gosec // schedule nanoseconds are at most 2^53-1
 	c.completed++
+	if e.Outcome == engine.OutcomeQueued {
+		return // the buyer is waiting for an outcome; the gate reports queue depth
+	}
+	box, outcome := c.cfg.BuyersBox, e.Outcome
+	if c.cfg.BotBuyers[e.Buyer] {
+		box = c.cfg.BotsBox
+	} else {
+		record(c.latency, int64(e.DoneNs)-int64(e.IntendedNs)) //nolint:gosec // schedule nanoseconds are at most 2^53-1
+	}
+	if outcome == engine.OutcomeNotDrawn {
+		outcome = "not_selected"
+	}
+	c.counters[flashsale.MetricID("requests_total", "box", box, "outcome", outcome)]++
 }
 
 // Completed is the number of requests observed so far.
@@ -88,6 +112,13 @@ func (c *Collector) Completed() uint64 {
 	return c.completed
 }
 
+// Add records a counter sourced from a stack component outside the service drains.
+func (c *Collector) Add(id string, n uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.counters[id] += n
+}
+
 // Buckets returns the buckets closed so far.
 func (c *Collector) Buckets() []engine.BucketSnapshot {
 	c.mu.Lock()
@@ -95,8 +126,11 @@ func (c *Collector) Buckets() []engine.BucketSnapshot {
 	return append([]engine.BucketSnapshot(nil), c.buckets...)
 }
 
-// Wait blocks until a database query that outlived its tick has finished.
-func (c *Collector) Wait() { c.dbWG.Wait() }
+// Wait joins metric queries that outlived their ticks.
+func (c *Collector) Wait() {
+	c.dbWG.Wait()
+	c.kubeWG.Wait()
+}
 
 type drained struct {
 	Counters   map[string]uint64  `json:"counters"`
@@ -142,10 +176,11 @@ func (c *Collector) Tick(ctx context.Context, endNs uint64) (b engine.BucketSnap
 		cancel()
 	}
 
-	results := make([]drained, len(checkouts))
-	failed := make([]bool, len(checkouts))
+	drains := append(slices.Clone(checkouts), c.cfg.Drains...)
+	results := make([]drained, len(drains))
+	failed := make([]bool, len(drains))
 	var wg sync.WaitGroup
-	for i, u := range checkouts {
+	for i, u := range drains {
 		wg.Go(func() {
 			var err error
 			if results[i], err = c.drain(ctx, u); err != nil {
@@ -154,7 +189,12 @@ func (c *Collector) Tick(ctx context.Context, endNs uint64) (b engine.BucketSnap
 		})
 	}
 	wg.Wait()
+	var kubeTick sync.WaitGroup
+	if c.cfg.KubeMetrics != nil {
+		kubeTick.Go(func() { c.fetchKubeMetrics(ctx) })
+	}
 	db := c.fetchDBGauges(ctx)
+	kubeTick.Wait()
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -179,7 +219,7 @@ func (c *Collector) Tick(ctx context.Context, endNs uint64) (b engine.BucketSnap
 				b.Counters[id] += n
 			}
 		}
-		u := checkouts[i]
+		u := drains[i]
 		if c.replica[u] == nil {
 			c.replica[u] = map[string]float64{}
 		}
@@ -203,13 +243,14 @@ func (c *Collector) Tick(ctx context.Context, endNs uint64) (b engine.BucketSnap
 		b.Histograms[id] = Summary(h)
 	}
 	// ponytail: metrics of a deleted pod since its last drain are lost; add a preStop drain push if it matters
-	maps.DeleteFunc(c.replica, func(u string, _ map[string]float64) bool { return !slices.Contains(checkouts, u) })
+	maps.DeleteFunc(c.replica, func(u string, _ map[string]float64) bool { return !slices.Contains(drains, u) })
 	for _, g := range c.replica { // the replicas' gauges add up (queue_depth)
 		for id, v := range g {
 			b.Gauges[id] += v
 		}
 	}
 	maps.Copy(b.Gauges, db)
+	maps.Copy(b.Gauges, c.kubeGauges)
 	c.last, c.checkouts = endNs, checkouts
 	c.buckets = append(c.buckets, b)
 	return b, true

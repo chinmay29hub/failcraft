@@ -59,12 +59,11 @@ func (s *Server) claim(ctx context.Context, key string) (owner bool, status int,
 	}
 }
 
-// finish stores a business outcome for replay, or deletes the key after an error so a retry
-// re-executes (P2a D8). The write lands like a compensation: a key left in flight would answer
-// every later retry 503 timeout. Only shutdown stops it.
+// finish preserves business outcomes and unconfirmed claims to replay. A definite failure forgets
+// the key so the next attempt can re-execute (P2a D8).
 func (s *Server) finish(key string, status int, rep reply) {
 	sql, args := sqlForget, []any{key}
-	if rep.Outcome != "error" {
+	if rep.Outcome != "error" || unconfirmedClaim(rep.Code) {
 		body, _ := json.Marshal(rep) // a flat struct of strings and ints cannot fail
 		sql, args = sqlDone, []any{key, status, body}
 	}

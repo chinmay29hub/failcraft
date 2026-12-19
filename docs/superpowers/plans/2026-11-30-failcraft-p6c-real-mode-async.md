@@ -129,9 +129,9 @@ Two more cases are pinned too:
 - **E2. Support rule.**
   - A design runs for real when it has at most one box of each kind (generalizing P6a-16); every box's kind, flavor, strategy and settings are on the P6c list; and the engine validates it. The engine already enforces P2b's role table and graph rules.
   - `topologyOK` is deleted: shape rules belong to the engine, and real mode adds only its own limits.
-- **E3. Gates keep their state in memory and run one replica.** A `waiting_room` or `lottery` with `replicas > 1` (shared admission state, the overshoot lesson) is named simulation only. `ponytail: single instance; Valkey-backed shared state when a preset needs replicas > 1`. **Ruling needed.**
-- **E4. The bot filter is Failcraft's own score gate** (`botfilter`, threshold on a per-buyer score).
-  - The generator sends the engine-drawn score in the header `Failcraft-Bot-Score` (0–100), a documented stand-in for a real detector's signal.
+- **E3. Gates keep their state in memory and run one replica.** Real mode initially supports a single waiting-room datacenter. Multi-datacenter synchronization and overshoot remain simulation features.
+- **E4. The bot filter uses Failcraft's probability-based detector.**
+  - The controlled traffic generator supplies the actor type. The gate uses P2c's detection and false-positive probabilities with seeded identity draws.
   - CrowdSec (the §7.3 default) needs minutes of logs and cannot act on a 10 s spike deterministically. It lands with the edge alternatives in P9 (§12 step 8). **Ruling needed.**
 - **E5. Valkey failover, with no Sentinel.**
   - Every replica replicates through a Toxiproxy proxy `replication-<kv>-r<i>`. At each run start, a latency toxic equal to the design's `replication.lag` mean (the jitter is its standard deviation, capped at the mean) makes the lag real.
@@ -163,7 +163,7 @@ Two more cases are pinned too:
 - **E10. Gate wire protocol.** The generator and the three gates agree on it; the spec leaves it to the builder:
   - `202 {"outcome":"queued","poll_after_ms":N}` with `Set-Cookie: fc_gate=<ticket>; HttpOnly; SameSite=Strict; Path=/`.
   - `202 {"outcome":"entered","retry_at_ms":T}`, where `T` is ms since the run start, with the cookie.
-  - `200 {"outcome":"not_drawn"}` and `403 {"outcome":"blocked"}` are terminal for the buyer.
+  - `200 {"outcome":"not_selected"}` and `403 {"outcome":"blocked"}` are terminal for the buyer.
   - An admitted request is proxied to the gate's `http` downstream unchanged, cookie stripped, under `context.WithoutCancel` (P6a-11).
   - The generator keeps one cookie value per buyer and re-sends the same checkout request, kind `poll`, at the hinted time.
 - **E11. Gate run start.** The CLI sends `POST /admin/start` to each gate exactly at `t0`, and the gate takes its own receive time as time zero. No host and container clock comparison is needed: the error is the request latency, a few ms.
@@ -192,11 +192,11 @@ Two more cases are pinned too:
 | B4 | Group commit (D7): FIFO members, a window of `max_wait_us` from the first arrival, closed early at `max_batch`; at commit, unique violators first, then the first `min(remaining, row)` members get orders, the rest `sold_out`; `batch_size{box=<store>}` | Holds; real deviation E8 | 3 |
 | B5 | Row per unit (D5): program `[CountUserOrders, ClaimSkipLocked, App, MarkReserved, InsertOrder, Commit]`; lowest free unit; `on_empty`; the restore frees only the order's unit | Holds | 4, 10 |
 | B6 | Bucketed (D6): bucket `i` holds `stock/buckets` plus 1 when `i < stock % buckets`; the start bucket comes from a uniform draw; up to `probes` sequential conditional decrements; the restore goes to the order's own bucket | Holds | 3, 10 |
-| B7 | KV (D13):<br>• `lua_reservation` = `if stock >= 1 then stock -= 1; return 1 else return 0`<br>• the order write is sync (`order_store`) with an `INCR` compensation on failure, or async<br>• failover promotes replica 0; acked but unapplied writes are lost → `failover_lost_writes_total{box}`<br>• `stock_drift{sku}` = kv value − true_remaining (registered only for kv stock)<br>• `SkuOutcome.cache_value` | Holds. **Assumed:** for a kv stock store `row_value` = the kv value (P2b Task 23 unwritten) | 6, 7, 14, 16, 17 |
+| B7 | Valkey atomically reserves requested stock. The synchronous and outbox paths retain that claim through order-store retries. The direct queue path retains it through producer retries. Terminal failures compensate the claim. Failover and drift use the separate `SkuOutcome.cache_value` and `stock_drift{sku}` fields. | Keep the SQL row observation separate from the cache value, as the Exact summary does. Retrying a known committed cancellation uses order-scoped compensation, and a broker NACK is distinguishable from a lost confirm. | 6, 7, 14, 16, 17 |
 | B8 | Async paths and jobs:<br>• paths (D17): sync, direct (`OrderRequested`; the worker inserts) and outbox (`OrderCreated`; the worker pays)<br>• worker (D18), relay `polling` (D19), expiry (D20: `expires_at = commit + payment_window_ms`; status-guarded confirm; a capture on an expired order → refund)<br>• RabbitMQ row of D16 | Holds | 7–10 |
-| B9 | Reconciler: P2b Task 22 is unwritten. **Assumed:**<br>• every `interval_ms`, `repair_stock` sets each kv `stock:{sku}` to `initial − live claims` (pending + confirmed orders) with a compare-and-set;<br>• `repair_payments` takes pending orders older than `settle_after_ms`: provider captured → confirm; declined, failed or unknown key → cancel + restore; and a cancelled order with an unrefunded capture → refund;<br>• counters `reconciled_total{box,kind=stock\|confirm\|cancel\|refund}` (D23) | Assumed | 11 |
+| B9 | P2b Task 22 reconciles from SQL-visible claims and deliberately exposes the risk of repairing during an outstanding Valkey-only reservation. Payment repair confirms captures, cancels declines, failures and missing payments after `settle_after_ms`, and refunds cancelled captures. | Real mode uses a quantity-aware compare-and-set, counts committed but unreleased KV cancellations as holds, and explicitly requests in-flight provider status. A later retry resumes interrupted KV compensation from Postgres. | 11 |
 | B10 | Refunds (D15): `OrderFacts.refunds`; mismatch iff cancelled ∧ captures > refunds, confirmed ∧ captures − refunds = 0, or captures − refunds > 1 | Holds | 5, 14 |
-| B11 | **Assumed** (P2b Tasks 16 and 21 unwritten): the buyer outcome is `payment_failed` both for a payment timeout that leaves the order pending under expiry and for a capture refunded after expiry | Assumed | 4 |
+| B11 | Landed P2b D15 and D20 leave an order pending after an unknown payment outcome with expiry enabled. Exact replies `pending` in that case. A captured payment that reaches an expired order is refunded. | Return `pending` for the unknown outcome. Report a captured-then-refunded checkout as `payment_failed` in real mode so the caller sees the order's final disposition. Compare Exact's guarded confirmation reply separately from the final order and refund facts. | 4 |
 | B12 | `Scenario.faults: [{at_ms, target: Role, kind: {kind:"failover"}}]` (D21) | Holds | 17 |
 | B13 | Metric IDs from D23 (real mode emits these exact names) | Holds | 3–11, 16 |
 | B14 | Conformance file `testdata/conformance/flashsale-stores-async.json` in format A8 (the P2b file structure) | Assumed format | 18 |
@@ -210,17 +210,17 @@ Two more cases are pinned too:
   - `up --design 8` prints the box line `orders: broker kafka runs for real in P9 (named swap: set broker to rabbitmq)`.
   - The DoD tests apply the named swap (§7.7 "Queue: Kafka ↔ RabbitMQ") as a patch on `/boxes/6/broker`.
 
-### From P2c (no plan exists; every row is assumed; reconcile before Gate C2)
+### From landed P2c (reconciled 2026-12-19)
 
-| # | Assumed contract | If P2c differs | Used by |
+| # | Landed contract | Real-mode follow-up | Used by |
 | --- | --- | --- | --- |
-| C1 | Kinds:<br>• `waiting_room { mode: fifo \| random \| fair_timestamp \| shuffled_prequeue, admit_per_s, max_active, session_ttl_ms, poll_ms, prequeue_ms, replicas }`<br>• `lottery { entry_window_ms, tokens_per_unit: f64, dedupe: bool, token_ttl_ms, replicas }`<br>• `bot_filter { threshold: u8, action: deny \| tarpit, tarpit_ms }` | Rename the fields in the config structs of Tasks 12, 13 and 20. A new mode or action becomes a named simulation-only line until a task implements it | 12, 13, 20 |
-| C2 | Gates chain with `http` links: preset 09 `buyers→wr→lb→checkout…` (with preset 06's back end), preset 10 `buyers→filter→lottery→lb→checkout…` (preset 06's back end) | The renderer follows links, so only the DoD indices change | 20, 21 |
-| C3 | P2c extends PD1's `PlannedBuyer` with `bot: bool`, `bot_score: u8` (humans too), `direct: bool` (skip the gates) and `patience_ns: Option<u64>` (stop polling after `arrive_ns + patience`). A bot with several purchase intents appears as several plans with keys `b{buyer}-i{n}` | Task 19 maps whatever P2c's schedule carries; a missing field is a ruling (a model change is P2c's) | 19, 20 |
-| C4 | Buyer protocol: `queued` → poll every `poll_ms` until admitted, the patience ends or the run ends; `entered` → return at the draw; `not_drawn` and `blocked` end the buyer; an admitted buyer's checkout follows P2a's retry rules | Adjust E10 and Task 20 | 12, 13, 20 |
+| C1 | Waiting room uses `outflow_per_s`, optional `max_active`, `session_ms`, `poll_ms`, `datacenters`, `sync_ms` and `verify_at_checkout`. Lottery uses `entry_window_ms`, absolute `tokens`, `dedupe`, `token_ttl_ms`, `notify` and `verify_at_checkout`. Bot filter uses `inspect_time`, `detect_prob`, `false_positive_prob` and the tagged `deny`, `challenge` or `tarpit` action. | Start with one datacenter. Model wait and notification from the configured distributions and validate later-stage verification at checkout. | 12, 13, 20 |
+| C2 | Preset 09 follows `buyers→cdn→room→lb→checkout`. Preset 10 follows `buyers/bots→filter→limiter→lottery→lb→checkout`, with a token-bucket limiter. | Tasks 20–21 also depend on real CDN and token-bucket coverage for these routes. Track the additional coverage through the edge catalogue work. | 20, 21 |
+| C3 | The landed `PlannedBuyer` has arrival, send time, honest time, rank and retry draws. `traffic::bot_schedule` provides bot arrival plans. The scenario supplies bot intents, bypass behavior and buyer patience. | Task 19 assembles real plans from these sources. Pass controlled human or bot identity to the filter, and preserve distinct keys for bot intents. | 19, 20 |
+| C4 | The waiting room opens at `scenario.sale.start_ms`, accrues a cumulative budget, expires sessions and abandons buyers when their patience expires. Lottery entries wait for a draw and winners wait through their notification delay. `not_selected` and `blocked` are terminal. | Keep `queued` and `entered` internal to the E10 poll protocol. Task 20 sends opening and identity data, enforces patience, and retains checkout retry behavior. | 12, 13, 20 |
 | C5 | Fairness stays the P2a definition over first-arrival ranks | — | 21 |
-| C6 | Metric IDs:<br>• `requests_total{box=<buyers>,outcome=queued\|entered\|not_drawn\|blocked}`<br>• `admitted_total{box=<wr>}`, gauge `waiting{box=<wr>}`<br>• `requests_total{box=<lottery>,outcome=entered\|won\|not_drawn}`<br>• `requests_total{box=<filter>,outcome=passed\|blocked}` | Rename in Tasks 12, 13 and 20; `TestRealMetricsMatchModel` (Task 20) catches drift | 12, 13, 20 |
-| C7 | Presets `09-waiting-room`, `10-lottery`; P2c's conformance file `testdata/conformance/flashsale-edge.json` (format A8) | Follow the files | 21 |
+| C6 | Use the IDs in P2c D15 and `sims/flashsale/model/src/metrics.rs`. Waiting room reports `queue_depth`, `active_sessions`, `overshoot`, `admitted_total`, `sessions_expired_total`, and `wait_ns`. Lottery outcomes are `entered\|pass\|not_selected\|token_expired`. Filter outcomes are `pass\|deny\|challenge\|tarpit`. | Emit edge-owned metrics at the gate and buyer-owned outcomes in the generator. Compare both through `TestRealMetricsMatchModel`. | 12, 13, 20 |
+| C7 | The presets are `09-waiting-room` and `10-lottery`, with conformance vectors in `testdata/conformance/flashsale-edge.json`. | Keep Task 21 acceptance against the landed files. | 21 |
 
 ### From P6b (reconciled on 2026-11-30 against its plan)
 
@@ -496,7 +496,7 @@ func TestConfirmReportsExpired(t *testing.T) // landed *Store: Confirm on a canc
   - The reset body becomes `{"seed": "<hex>", "payment_window_ms": <u64>}`, decoded strictly (`payment_window_ms` is optional, default 0).
   - With `Expiry` set, every purchase stamps `expires_at = clock_timestamp() + payment_window_ms`.
   - `execute` with `Expiry` set (B8, B11):
-    - payment timeout → leave the order pending, reply `payment_failed`;
+    - payment timeout with an unknown outcome → leave the order pending, reply `pending`;
     - captured, but `Confirm` returns false → `refund` (`POST /v1/payments/{payment id}/refund`), then `UPDATE orders SET refund_id = <payment id>`, reply `payment_failed`;
     - declined → `Cancel(order, "payment_failed")`.
 
@@ -508,7 +508,7 @@ func TestUnitsOnEmptySoldOutVsWaitLocked(t *testing.T) // stock 1, unit 0 locked
     // on_empty sold_out → sold_out at once; wait_locked → blocks, then ok on unit 0 after the rollback
 func TestUnitsNeverOversellUnderLoad(t *testing.T) // stock 100, 400 concurrent buyers → 100 ok, 300 sold_out, units sold+reserved == 100
 func TestExpiryStampAndTimeoutLeavesPending(t *testing.T) // Expiry true, reset payment_window_ms 60000, fakepay latency 3 s, payment timeout 100 ms
-    // → reply payment_failed; order pending with expires_at ≈ created_at + 60 s (±1 s); unit still reserved
+    // → reply pending; order pending with expires_at ≈ created_at + 60 s (±1 s); unit still reserved
 func TestConfirmAfterExpiryRefunds(t *testing.T) // capture succeeds but the order was cancelled meanwhile (cancel it from the test inside the fake's handler)
     // → reply payment_failed; fakepay snapshot status refunded for order-<id>; order cancelled with refund_id set; unit free
 func TestResetBodyRejectsUnknownField(t *testing.T) // unit: {"seed":"…","bogus":1} → 400
@@ -813,7 +813,7 @@ func TestRespectsSettleAfter(t *testing.T) // settle_after 60000 → a fresh pen
 
 ### Task 12: Gate core and the waiting room
 
-**Gate R2, Group 1a.** Before dispatch, the controller reconciles C1, C4 and C6 against P2c's plan.
+**Gate R2, Group 1a.** Uses the reconciled C1, C4 and C6 above.
 
 **Files:**
 - Create: `services/internal/gate/gate.go`, `ticket.go`, `waitingroom.go`, `gate_test.go`, `ticket_test.go`, `waitingroom_test.go`, `services/cmd/waitingroom/main.go`
@@ -823,35 +823,35 @@ func TestRespectsSettleAfter(t *testing.T) // settle_after 60000 → a fresh pen
 
 ```go
 // ticket.go — fc_gate cookie value = base64url(payload) + "." + base64url(HMAC-SHA256(key, payload))
-type Ticket struct { Box string; Buyer uint32; Seq uint64; FirstNs int64; Admitted bool; ExpNs int64 } // ns since gate start
+type Ticket struct { Box string; Buyer uint32; Seq uint64; FirstNs int64; Admitted bool; ExpNs int64; Run string } // ns since gate start
 func Sign(key []byte, t Ticket) string
 func Verify(key []byte, s string, box string, buyer uint32, nowNs int64) (Ticket, error) // bad MAC, other box, other buyer, expired → error
 // gate.go
 type Decision struct { Pass bool; Status int; Body any; Ticket *Ticket } // Pass → proxy upstream
-type Policy interface { Decide(buyer uint32, t *Ticket, nowNs int64) Decision; Done(buyer uint32, outcome string); Reset(seed uint64, stock int64) }
+type Policy interface { Advance(nowNs int64); Decide(buyer uint32, t *Ticket, nowNs int64) Decision; Done(buyer uint32, t *Ticket, outcome string); Reset(seed uint64, stock int64, openNs int64) }
 type Config struct { BoxID string; Kind string; Policy json.RawMessage; Upstream string } // Upstream = the http downstream base URL
-func New(cfg Config, key []byte, p Policy) *Gate // reads the buyer from the JSON body (buffered, ≤ 4 KiB, restored for proxying)
-func (g *Gate) Handler() http.Handler // POST /checkout → Decide; Pass → httputil.ReverseProxy under context.WithoutCancel (P6a-11), cookie stripped; /admin/reset {seed, stock}, /admin/start, drain, health
+func New(cfg Config, key []byte, p Policy, metrics *svc.Metrics) (*Gate, error) // reads the buyer from the JSON body (buffered, ≤ 4 KiB, restored for proxying)
+func (g *Gate) Handler() http.Handler // POST /checkout → Decide; Pass → httputil.ReverseProxy under context.WithoutCancel (P6a-11), gate cookie stripped; /admin/reset {seed, stock, open_ms}, /admin/start, drain, health
 ```
 
 - **Waiting room** (C1, C4; E3: one replica, in memory):
-  - **Admission budget:** a token bucket of `admit_per_s` (burst 1), and at most `max_active` admitted sessions. A session ends when the proxied request returns a terminal outcome (`ok | sold_out | limit_exceeded | payment_failed`) or `session_ttl_ms` passes.
+  - **Admission budget.** Accrue `outflow_per_s` slots from the configured opening time and cap admitted sessions at `max_active` when present. A session ends on a terminal checkout outcome (`ok | sold_out | limit_exceeded | payment_failed`) or after `session_ms`.
   - **`fifo`:** the first visit gets `Seq` from a counter. Admit a poll only when its `Seq` is the lowest among live waiters (waiters expire after `2 × poll_ms` without a poll) and budget is free.
-  - **`fair_timestamp`:** the same rule ordered by the cookie-carried `FirstNs`, with the server keeping only a min-heap of the timestamps seen (the stateless Shopify queue).
+  - **`fair_timestamp`.** An identity's first visit assigns its sequence. Its signed poll can admit when its sequence is below the cumulative budget and capacity is available.
   - **`random`:** any poll is admitted when budget is free. Unfairness comes from poll timing, as at Shopify.
-  - **`shuffled_prequeue`:** visits before `prequeue_ms` get `Seq` from a `PCG(seed)` shuffle at `prequeue_ms`; later ones FIFO.
+  - **`shuffled_prequeue`.** Shuffle waiting visits once at the sale opening, then append later arrivals in FIFO order.
   - **Responses:** not admitted → E10 `queued` with `poll_after_ms = poll_ms` and a refreshed ticket. An admitted ticket passes until it expires.
-- **Metrics (C6):** `admitted_total{box}`, gauge `waiting{box}`; the generator counts the buyer-side outcomes.
-- **Reset** clears all state, reseeds, and waits for `/admin/start` (E11). Requests before start get `503`.
+- **Metrics (C6).** Report admission, expiry, queue depth, active sessions, overshoot, and the hold duration. The generator counts buyer-side outcomes.
+- **Reset** clears all state, invalidates prior-run tickets, reseeds, and waits for `/admin/start` (E11). Requests before start get `503`.
 
 - [ ] **Step 1: Write the failing tests** (unit, `httptest`, upstream is a fake recording requests):
 
 ```go
 func TestTicketForgeryAndReplay(t *testing.T) // tampered payload, wrong key, other buyer's cookie, other box, expired → each refused (queued again, never proxied)
-func TestFifoAdmitsInArrivalOrder(t *testing.T) // admit_per_s 1000, max_active 1; buyers 1..5 visit in order, all poll every 10 ms;
+func TestFifoAdmitsInArrivalOrder(t *testing.T) // outflow_per_s 1000, max_active 1; buyers 1..5 visit in order, all poll every 10 ms;
     // the upstream sees buyers in order 1,2,3,4,5 (each completes before the next)
 func TestRandomAdmitsByPollTiming(t *testing.T) // max_active 1; buyer 5 polls right after a slot frees, buyer 1 later → buyer 5 admitted first
-func TestFairTimestampOrdersByFirstVisit(t *testing.T) // like fifo, with the gate restarted mid-test (new Gate, same key) → order still by first visit
+func TestFairTimestampOrdersByFirstVisit(t *testing.T) // the later visitor cannot claim the first accrued slot
 func TestShuffledPrequeueIsSeeded(t *testing.T) // 20 pre-queue visitors, seed s → same admission order twice; another seed → a different order
 func TestBudgetAndSessionTTL(t *testing.T) // max_active 2: a third admitted only after one session ends or session_ttl passes
 func TestProxyKeepsWorkOnClientAbort(t *testing.T) // client cancels mid-request → the upstream request completes (its ctx not cancelled)
@@ -875,24 +875,22 @@ func TestNotStartedReturns503(t *testing.T)
 **Interfaces:**
 - **Lottery** (C1, C4, E11), as a `Policy`:
   - **During the entry window** `[0, entry_window_ms)`: record the entry (with `dedupe`, one entry per buyer; without it, every visit is an entry) and reply E10 `entered` with `retry_at_ms = entry_window_ms`.
-  - **At the window's end, the draw:** entrants are sorted by buyer id, then Fisher–Yates shuffled with `PCG(seed, 0)`. Winners are the first `ceil(stock × tokens_per_unit)`, and each gets a ticket with `Admitted` and `ExpNs = draw + token_ttl_ms`.
-  - **A revisit after the draw:** a winner's ticket passes (repeat visits allowed while it is valid, so checkout retries work); a loser or a non-entrant gets `not_drawn`.
-  - **Visits after the window and before the draw ends** are `entered` with the same `retry_at_ms`.
-  - **Metrics:** `requests_total{box,outcome=entered|won|not_drawn}` (C6).
+  - **At the window's end**, draw `min(tokens, entries)` positions via seeded partial Fisher–Yates. When dedupe is off, a duplicate win consumes its position and leaves one token per identity. An issued token expires at `draw + token_ttl_ms`, and the winner becomes eligible to pass at `draw + notify`.
+  - **After the draw**, provide a winner's remaining notification delay through `entered` and `retry_at_ms`. Allow a valid winner to pass repeatedly until expiry. Expired winners are blocked and count as `token_expired`. Losing or late identities get `not_selected`.
+  - **Metrics.** Emit the lottery metrics from C6 and P2c D15, including human and bot token counts.
 - **Bot filter** (E4):
-  - The header `Failcraft-Bot-Score` (an integer 0–100; missing or invalid → 0) at or above `threshold` → `deny` gives `403 blocked`; `tarpit` sleeps `tarpit_ms`, then replies `403 blocked`.
-  - Below the threshold → pass.
-  - **Metrics:** `requests_total{box,outcome=passed|blocked}`.
+  - The simulation traffic generator supplies each attempt's actor type. Use seeded per-identity draws and the configured `detect_prob` or `false_positive_prob`. Apply `inspect_time` to screened traffic.
+  - A flagged `deny` results in `403 blocked`. A flagged `tarpit` passes after `delay_ms`. Challenge completion and abandonment follow P2c D8, including the bot solve probability supplied with run configuration. The same identity can reuse a solved challenge during the run.
+  - **Metrics.** Emit `pass|deny|challenge|tarpit`, actor-specific blocked counts and abandonment as in C6 and P2c D15.
 
 - [ ] **Step 1: Write the failing tests:**
 
 ```go
-func TestLotteryDrawIsSeededAndBounded(t *testing.T) // 100 entrants (random order), stock 10, tokens_per_unit 1.5 → 15 winners;
-    // same entrants in another order + same seed → identical winner set; another seed → a different set
+func TestLotteryDrawIsSeededAndBounded(t *testing.T) // 100 entries, tokens: 15 → 15 winners; same entries + seed → same draw
 func TestLotteryDedupe(t *testing.T) // dedupe true: buyer 7 enters 5 times → one entry; dedupe false → 5 entries (better odds)
-func TestLotteryTokenSingleBuyer(t *testing.T) // a winner's cookie presented by another buyer id → not proxied; expired token → not_drawn
-func TestLotteryLateEntrantNotDrawn(t *testing.T) // a first visit after the draw → not_drawn
-func TestBotFilterThresholdAndTarpit(t *testing.T) // threshold 80: score 79 passes, 80 blocked; tarpit_ms 100 → the reply takes ≥ 100 ms; missing header → passes
+func TestLotteryTokenSingleBuyer(t *testing.T) // another buyer's token is refused; an expired winner is blocked
+func TestLotteryLateEntrantNotSelected(t *testing.T) // a first visit after the draw yields not_selected
+func TestBotFilterActions(t *testing.T) // fixed detect/false-positive probabilities cover deny, tarpit delay and challenge outcomes by actor
 ```
 
 - [ ] **Step 2:** Run `cd services && go test -race ./internal/gate/... -run 'Lottery|BotFilter'`. Expected: FAIL.
@@ -917,7 +915,7 @@ func TestBotFilterThresholdAndTarpit(t *testing.T) // threshold 80: score 79 pas
 - `real_summary`:
   - a `Refunded` payment is one capture plus one refund for its order (`OrderFacts.refunds`, B10). A refunded payment whose order is missing is not an orphan. This gives the same check results as P6b's rule (only `Captured` counts as a capture); if P6b landed first, keep its mapping and add only the `refunds` count;
   - `Authorized`, `Pending` and `Canceled` never count as captures (P6b);
-  - with `cache` set, `SkuOutcome.cache_value = cache` and `row_value = cache` (B7, assumed);
+  - with `cache` set, report it through `SkuOutcome.cache_value`. Preserve the SQL observation in `row_value`, as in the Exact model (B7).
   - every check still goes through `checks::evaluate`.
 - Events: an order created on the direct path is attributed to the worker box; on the other paths, to the checkout box.
 
@@ -926,7 +924,7 @@ func TestBotFilterThresholdAndTarpit(t *testing.T) // threshold 80: score 79 pas
 ```rust
 #[test] fn refunded_capture_on_cancelled_order_matches() // order cancelled + payment refunded → payment_order_match pass
 #[test] fn captured_on_cancelled_without_refund_fails()   // order cancelled + payment captured → payment_order_match fail 1
-#[test] fn cache_value_is_reported()                       // preset 08 request, SkuRow.cache Some(7) → summary skus[0].cache_value Some(7), row_value 7
+#[test] fn cache_value_is_reported()                       // preset 08 request, SkuRow.cache Some(7) → summary cache Some(7), row_value remains the SQL observation
 #[test] fn old_input_without_new_fields_parses()           // the P6a fixture literal (no cache, no refunded) → same summary as before this task
 ```
 

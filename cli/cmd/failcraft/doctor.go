@@ -23,7 +23,7 @@ func newDoctorCmd(a *app) *cobra.Command {
 			if len(args) == 1 {
 				sim = args[0]
 			}
-			_, _, d, err := realDesign(sim, design)
+			_, _, d, err := realDesign(sim, design, target)
 			if err != nil {
 				return err
 			}

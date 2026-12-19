@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"hash/fnv"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
@@ -12,6 +14,16 @@ import (
 
 	"github.com/chinmay29hub/failcraft/services/internal/dist"
 )
+
+func TestResetBodyRejectsUnknownField(t *testing.T) {
+	s := &Server{}
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/admin/reset", strings.NewReader(`{"seed":"0000000000000001","bogus":1}`))
+	w := httptest.NewRecorder()
+	s.reset(w, r)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("reset status = %d, want 400", w.Code)
+	}
+}
 
 func TestConfigFixtureDecodesStrictly(t *testing.T) {
 	raw, err := os.ReadFile("../../../testdata/real/checkout-config.json")

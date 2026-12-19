@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{k8s_preset_request, preset, request, run, scenario_file};
+use common::{giant_request, k8s_preset_request, preset, request, run, run_flow, scenario_file};
 
 #[test]
 #[ignore]
@@ -76,6 +76,29 @@ fn preset09_and_10_finish_under_a_second() {
         assert!(
             elapsed < std::time::Duration::from_secs(1),
             "{stem}: {elapsed:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn flow_giant_under_two_seconds() {
+    let timings = ["double11-peak", "double11-2012", "double11-waves"].map(|id| {
+        let request = giant_request(id);
+        let start = std::time::Instant::now();
+        let run = run_flow(&request);
+        let elapsed = start.elapsed();
+        println!(
+            "{id}: {} events in {elapsed:?}",
+            run.summary.events_processed
+        );
+        assert!(!run.summary.truncated, "{id} truncated");
+        (id, elapsed)
+    });
+    for (id, elapsed) in timings {
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "{id}: {elapsed:?}"
         );
     }
 }

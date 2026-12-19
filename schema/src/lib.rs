@@ -3,6 +3,7 @@
 mod design_file;
 mod dist;
 pub mod flashsale;
+mod profile;
 mod run;
 mod run_file;
 mod seed;
@@ -29,11 +30,15 @@ pub use flashsale::{
     Sku, SkuId, SkuOutcome, SkuRow, StatusCheck, StockCheck, StockStrategy, Swr, Termination,
     Uncertainty, WaitingRoomConfig, Webhooks, WorkerConfig, no_retry,
 };
+pub use profile::{ComponentProfile, Measurement, PostgresProfile, Profile, ProfileSource, Source};
 pub use run::{
     BucketSnapshot, EngineInfo, EngineKind, HistSummary, RunOptions, RunRequest, RunSummary,
     RunUpdate,
 };
-pub use run_file::{AppliedFault, Environment, KubeEnvironment, LedgerSummary, RunFile, RunMode};
+pub use run_file::{
+    AppliedFault, Environment, KubeEnvironment, LedgerSummary, MetricAccuracy, Prediction,
+    ProfileRef, RunFile, RunMode,
+};
 pub use seed::Seed;
 pub use toy::ToyParams;
 

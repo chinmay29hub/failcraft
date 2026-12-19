@@ -2,7 +2,12 @@
 import { expect, test, vi } from "vitest";
 import { EMBED_ONLY, embedHref, embedLoad, embedSnippet, embedState } from "@/lib/workspace/embed";
 
-const noDeps = () => ({ getRun: vi.fn(), getDesign: vi.fn(), recentDesigns: vi.fn() });
+const noDeps = () => ({
+  getRun: vi.fn(),
+  getDesign: vi.fn(),
+  recentDesigns: vi.fn(),
+  engineAvailable: vi.fn(async () => false),
+});
 
 test("embedState reads the fragment, then the query", () => {
   expect(embedState("#preset=01-naive-rmw", "")).toEqual({ kind: "preset", id: "01-naive-rmw" });

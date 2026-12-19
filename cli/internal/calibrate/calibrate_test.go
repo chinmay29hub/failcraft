@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -16,6 +17,7 @@ type fakeFakepay struct {
 	posts     []string // POST /admin/config bodies
 	payments  int
 	payStatus int
+	keys      []string
 }
 
 func (f *fakeFakepay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -29,9 +31,33 @@ func (f *fakeFakepay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.posts = append(f.posts, string(b))
 	case "POST /v1/payments":
 		f.payments++
+		f.keys = append(f.keys, r.Header.Get("Idempotency-Key"))
 		w.WriteHeader(f.payStatus)
 	default:
 		http.NotFound(w, r)
+	}
+}
+
+func TestFakepayOverheadKeysAreFresh(t *testing.T) {
+	f := &fakeFakepay{payStatus: http.StatusOK}
+	ts := httptest.NewServer(f)
+	defer ts.Close()
+	for range 2 {
+		if _, err := FakepayOverhead(t.Context(), ts.Client(), ts.URL, 3); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	seen := make(map[string]bool)
+	for _, key := range f.keys {
+		if !strings.HasPrefix(key, "calib-") || seen[key] {
+			t.Fatalf("invalid or repeated payment key %q in %v", key, f.keys)
+		}
+		seen[key] = true
+	}
+	if len(seen) != 6 {
+		t.Fatalf("keys = %v, want six", f.keys)
 	}
 }
 

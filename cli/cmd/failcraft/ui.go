@@ -169,16 +169,28 @@ func (a *app) serveUI(ctx context.Context, sim string, f uiFlags) error {
 
 // runFromUI is one run started from the web UI: fresh connections to the stack, the run, and its saved file.
 func (a *app) runFromUI(ctx context.Context, sim string, request []byte, pub realrun.Publisher) error {
+	home, err := stack.Home()
+	if err != nil {
+		return err
+	}
+	simFS, err := assets.Sim(sim)
+	if err != nil {
+		return err
+	}
+	profile, err := loadPredictionProfile(simFS, home, "auto")
+	if err != nil {
+		return err
+	}
 	deps, st, closeDB, err := a.deps(ctx, sim)
 	if err != nil {
 		return err
 	}
 	defer closeDB()
-	rf, ledger, err := realrun.Execute(ctx, deps, realrun.Options{Request: request}, pub)
-	if err != nil {
-		return err
-	}
-	home, err := stack.Home()
+	rf, ledger, err := realrun.Execute(ctx, deps, realrun.Options{
+		Request: request,
+		Profile: &profile,
+		Warn:    func(warning string) { _, _ = fmt.Fprintln(a.errOut, "warning:", warning) },
+	}, pub)
 	if err != nil {
 		return err
 	}

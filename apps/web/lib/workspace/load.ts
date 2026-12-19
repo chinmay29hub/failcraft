@@ -17,6 +17,7 @@ import {
   validateDesign,
   validateParams,
 } from "@failcraft/sim-flashsale-ui";
+import { engineAvailable, unavailableEngineNotice } from "../engine";
 import { ENGINE_VERSION } from "../engine-version.generated";
 import { DocError, parseDoc, type WorkspaceDoc } from "./doc";
 import type { FragmentState } from "./fragment";
@@ -71,13 +72,15 @@ export interface LoadResult {
   designId?: string;
   run?: { runId: string; summary: RunSummary; buckets: BucketSnapshot[]; mode?: RunMode };
   autoRun: boolean;
-  notice?: { tone: "info" | "error"; text: string };
+  engineVersion?: string;
+  notice?: { tone: "info" | "error"; text: string; action?: "rerun-current" };
 }
 
 export interface LoadDeps {
   getDesign(id: string): Promise<DesignRecord | undefined>;
   getRun(id: string): Promise<RunRecord | undefined>;
   recentDesigns(sim: string, limit: number): Promise<DesignRecord[]>;
+  engineAvailable(version: string): Promise<boolean>;
 }
 
 // Arrows, so storage is touched only when called.
@@ -85,6 +88,7 @@ const DEPS: LoadDeps = {
   getDesign: (id) => getDesign(id),
   getRun: (id) => getRun(id),
   recentDesigns: (sim, n) => recentDesigns(sim, n),
+  engineAvailable,
 };
 
 const fallback = (text: string): LoadResult => ({
@@ -102,19 +106,25 @@ const SHARE_TEXT = {
 
 const STALE_FORMAT = "A saved design could not be opened because its format changed.";
 
-async function fromShare(payload: string): Promise<LoadResult> {
+async function fromShare(payload: string, deps: LoadDeps): Promise<LoadResult> {
   try {
     const p = await decodeShare(payload, validateParams);
     const result: LoadResult = {
       doc: p.doc,
       autoRun: validateDesign(params(p.doc).design).length === 0,
     };
-    if (p.engine_version !== ENGINE_VERSION)
-      result.notice = {
+    if (p.engine_version === ENGINE_VERSION) return result;
+    if (!(await deps.engineAvailable(p.engine_version))) {
+      return { ...result, autoRun: false, notice: unavailableEngineNotice(p.engine_version) };
+    }
+    return {
+      ...result,
+      engineVersion: p.engine_version,
+      notice: {
         tone: "info",
-        text: `This link was made with engine ${p.engine_version}. This site runs ${ENGINE_VERSION}, so results are recomputed with it and may differ.`,
-      };
-    return result;
+        text: `This link was made with engine ${p.engine_version}. It replays on that engine, so the results match the original.`,
+      },
+    };
   } catch (e) {
     const code = e instanceof ShareError ? e.code : "malformed";
     return fallback(SHARE_TEXT[code](e instanceof Error ? e.message : String(e)));
@@ -151,7 +161,7 @@ export async function loadFromFragment(
 ): Promise<LoadResult> {
   switch (state.kind) {
     case "share":
-      return fromShare(state.payload);
+      return fromShare(state.payload, deps);
     case "preset":
       return fromPreset(state.id, state.scenario);
     case "run": {

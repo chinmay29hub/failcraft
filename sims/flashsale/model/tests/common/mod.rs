@@ -702,6 +702,25 @@ pub fn scenario_file(name: &str) -> Value {
     testdata(&format!("flashsale/scenarios/{name}.json"))
 }
 
+/// Build a Flow request from the same case data used by the giant scenario picker.
+pub fn giant_request(id: &str) -> RunRequest {
+    let manifest = testdata("flashsale/giant.json");
+    let case = manifest["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["id"] == id)
+        .unwrap_or_else(|| panic!("unknown giant scenario {id}"));
+    let mut design = preset(case["preset"].as_str().unwrap());
+    for (path, value) in case["design_patch"].as_object().unwrap() {
+        set(&mut design, path, value.clone());
+    }
+    let scenario = scenario_file(case["scenario"].as_str().unwrap());
+    let mut request = flow_request(design, scenario, case["duration_ms"].as_u64().unwrap());
+    request.options.bucket_ms = case["bucket_ms"].as_u64().unwrap().try_into().unwrap();
+    request
+}
+
 /// The run's `sim_summary`, parsed.
 pub fn summary(r: &Run) -> FlashSaleSummary {
     serde_json::from_value(r.summary.sim_summary.clone())

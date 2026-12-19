@@ -236,16 +236,51 @@ pub(crate) fn check_edge_routes(p: &FlashSaleParams, topo: &Topology) -> Result<
                     .any(|relay| relay.source == topo.order_store)
                     || topo.checkouts.iter().any(|checkout| {
                         checkout.db != Some(topo.order_store)
-                            || checkout.payment.is_some()
                             || checkout.queue.is_some()
                             || checkout.pooler.is_some()
-                            || checkout.cfg.retry.max_attempts > 1
                             || checkout.cfg.per_user_limit_check
                                 != failcraft_schema::PerUserLimitCheck::None
                     }))
             {
                 return Err(
-                    "scenario: separate SQL order-store faults require direct checkout without SQL retries or per-user order checks"
+                    "scenario: separate SQL order-store faults require direct checkout without per-user order checks"
+                        .into(),
+                );
+            }
+            if split_order_store
+                && topo.checkouts.iter().any(|checkout| {
+                    checkout.payment.is_some_and(|pay| {
+                        let config = &topo.payments[pay].1;
+                        !matches!(config.capture, failcraft_schema::Capture::Immediate {})
+                            || !matches!(config.pending, failcraft_schema::PendingMode::Off {})
+                            || !matches!(config.webhooks, failcraft_schema::Webhooks::Off {})
+                            || config.error_prob > 0.0
+                            || config.unknown_outcome_prob > 0.0
+                            || config.rate_limit_per_s > 0
+                            || !matches!(
+                                checkout.cfg.retry.backoff,
+                                failcraft_schema::Backoff::None {}
+                                    | failcraft_schema::Backoff::Fixed { .. }
+                                    | failcraft_schema::Backoff::Exponential { .. }
+                            )
+                            || topo.expiry.is_some()
+                            || !topo.reconcilers.is_empty()
+                    })
+                })
+            {
+                return Err(
+                    "scenario: paid separate SQL order-store faults require synchronous payments, no, fixed, or exponential SQL backoff, and no expiry or reconciliation"
+                        .into(),
+                );
+            }
+            if split_order_store
+                && topo.checkouts.iter().enumerate().any(|(c, checkout)| {
+                    (checkout.cfg.retry.max_attempts > 1 || checkout.payment.is_some())
+                        && topo.k8s.managing(c).is_some()
+                })
+            {
+                return Err(
+                    "scenario: separate SQL order-store retries need stable checkout replicas"
                         .into(),
                 );
             }

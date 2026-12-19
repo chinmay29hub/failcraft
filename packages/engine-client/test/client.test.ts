@@ -88,7 +88,10 @@ describe("engine client", () => {
   });
 
   for (const g of goldens) {
-    test(`golden ${g.name} matches`, async () => {
+    // The full Flow lottery exercises the draw and all notice probes for SNKRS mini.
+    const options =
+      g.name === "flashsale-flow.json: flow-preset-10-lottery-seed42" ? { timeout: 60_000 } : {};
+    test(`golden ${g.name} matches`, options, async () => {
       const s = await createEngineClient(fakeWorker()).run(g.request, () => {}).done;
       expect(s.result_hash).toBe(g.result_hash);
       expect(s.output_hash).toBe(g.output_hash);

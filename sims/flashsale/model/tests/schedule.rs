@@ -63,6 +63,54 @@ fn plans_are_sorted_and_complete() {
 }
 
 #[test]
+fn lottery_schedules_bot_accounts_without_shifting_human_draws() {
+    let mut scenario = scenario_file("snkrs-draw-mini");
+    set(&mut scenario, "/buyers/patience_ms", json!(1250));
+    let mut p = params("10-lottery", scenario);
+    let whole = sched(&p, SEED, u64::MAX);
+    let bot_config = p.scenario.bots.take().unwrap();
+    let humans = sched(&p, SEED, u64::MAX).plans;
+    assert!(whole.plans.iter().filter(|plan| !plan.bot).eq(&humans));
+    assert!(
+        humans
+            .iter()
+            .all(|plan| plan.patience_ns == Some(1_250_000_000))
+    );
+
+    let mut bots: Vec<_> = whole.plans.iter().filter(|p| p.bot).collect();
+    bots.sort_unstable_by_key(|p| p.buyer);
+    assert_eq!(
+        bots.len(),
+        (bot_config.count * bot_config.accounts_per_bot) as usize
+    );
+    for (i, bot) in bots.into_iter().enumerate() {
+        assert_eq!(bot.buyer, p.scenario.buyers.count + i as u32);
+        assert_eq!(bot.key, format!("b{}-i0", bot.buyer));
+        assert_eq!(bot.rank, u32::MAX);
+        assert_eq!(bot.bot_score, 100);
+        assert!(!bot.direct);
+        assert!(bot.patience_ns.is_none());
+        assert_eq!(bot.retry_backoff_ns, vec![50_000_000; 2]);
+    }
+
+    p.scenario.bots = Some(bot_config);
+    p.design
+        .links
+        .iter_mut()
+        .find(|l| l.from.as_str() == "bots")
+        .unwrap()
+        .to = "lb".try_into().unwrap();
+    let direct = sched(&p, SEED, 2_000_000_000);
+    assert!(direct.plans.iter().any(|p| p.bot));
+    assert!(
+        direct
+            .plans
+            .iter()
+            .all(|p| p.direct == p.bot && p.send_ns < 2_000_000_000)
+    );
+}
+
+#[test]
 fn backoffs_follow_the_policy() {
     let with = |max_attempts: u32, backoff: Value| {
         let mut sc = scenario_file("alibaba-2012-mini");

@@ -3,8 +3,8 @@
 use std::{fs, path::Path, process::ExitCode};
 
 use failcraft_schema::{
-    DesignFile, EngineInfo, FlashSaleParams, FlashSaleSummary, RunFile, RunRequest, RunSummary,
-    RunUpdate, ToyParams,
+    DesignFile, EngineInfo, FlashSaleParams, FlashSaleSummary, Profile, RunFile, RunRequest,
+    RunSummary, RunUpdate, ToyParams,
 };
 use schemars::{JsonSchema, schema_for};
 use serde_json::Value;
@@ -45,6 +45,7 @@ fn main() -> ExitCode {
             render::<FlashSaleSummary>(),
         ),
         ("run-file.schema.json", render::<RunFile>()),
+        ("profile.schema.json", render::<Profile>()),
         ("design-file.schema.json", render::<DesignFile>()),
     ];
     let mut stale = Vec::new();

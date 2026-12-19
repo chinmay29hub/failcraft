@@ -994,29 +994,59 @@ func TestRefundOfUncapturedPaymentIsDone(t *testing.T) {
 func TestWebhookUsesAThread(t *testing.T) {
 	cfg := testConfig()
 	cfg.Checkout.ThreadsPerReplica = 1
-	v := start(t, cfg, 3, payCfg(400, 0))
-	var buyDone, hookDone time.Time
+	cfg.Payment = &PaymentLink{BoxID: "pay", TimeoutMS: 10_000}
+	entered, release, hookDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	releasePayment := sync.OnceFunc(func() { close(release) })
+	v := startWrapped(t, cfg, 3, payCfg(1, 0), func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && r.URL.Path == "/v1/payments" {
+				close(entered)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			h.ServeHTTP(w, r)
+		})
+	})
+	wait, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	var wg sync.WaitGroup
+	defer func() {
+		releasePayment()
+		wg.Wait()
+	}()
 	wg.Go(func() {
 		if code, _, raw := v.buy(t, "k1", 1); code != http.StatusOK {
 			t.Errorf("buy: %d %s", code, raw)
 		}
-		buyDone = time.Now()
 	})
-	time.Sleep(100 * time.Millisecond) // the buy holds the only thread, waiting on the payment
+	select {
+	case <-entered: // checkout holds its only thread until this payment can finish
+	case <-wait.Done():
+		t.Fatal("checkout did not reach the payment provider")
+	}
 	wg.Go(func() {
+		defer close(hookDone)
 		if code := v.hook(t, event("payment.refunded", "pay_9", 9, "refunded")); code != http.StatusOK {
 			t.Errorf("webhook: %d, want 200", code)
 		}
-		hookDone = time.Now()
 	})
-	time.Sleep(100 * time.Millisecond)
-	if depth := v.drain(t).Gauges[queueID]; depth != 1 {
-		t.Errorf("%s = %v while the webhook waits, want 1", queueID, depth)
+	for v.drain(t).Gauges[queueID] != 1 {
+		select {
+		case <-hookDone:
+			t.Fatal("webhook completed while checkout still held the thread")
+		default:
+		}
+		if !sleep(wait, 5*time.Millisecond) {
+			t.Fatal("webhook did not appear in the checkout queue")
+		}
 	}
+	releasePayment()
 	wg.Wait()
-	if hookDone.Before(buyDone) {
-		t.Errorf("webhook answered %v before the buy freed the thread", buyDone.Sub(hookDone))
+	if depth := v.drain(t).Gauges[queueID]; depth != 0 {
+		t.Errorf("%s = %v after the webhook finishes, want 0", queueID, depth)
 	}
 }
 

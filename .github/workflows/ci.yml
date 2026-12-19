@@ -114,4 +114,34 @@ jobs:
             cli/go.sum
             services/go.sum
 
-      - run: make cli-assets services-image go-integration e2e-real
+      - name: Restore accuracy history
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/nightly/accuracy-history.jsonl
+          key: accuracy-history-${{ github.run_id }}
+          restore-keys: accuracy-history-
+
+      - run: make cli-assets services-image go-integration nightly-real NIGHTLY_DIR="${{ runner.temp }}/nightly"
+
+      - name: Publish accuracy summary
+        if: always()
+        run: |
+          summary="${{ runner.temp }}/nightly/summary.md"
+          if [ -f "$summary" ]; then cat "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Save accuracy history
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/nightly/accuracy-history.jsonl
+          key: accuracy-history-${{ github.run_id }}
+
+      - name: Upload accuracy files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: accuracy-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/nightly/
+            !${{ runner.temp }}/nightly/home/
+          retention-days: 90

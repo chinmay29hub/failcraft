@@ -44,6 +44,13 @@
       ],
       "type": "object"
     },
+    "EngineKind": {
+      "enum": [
+        "exact",
+        "flow"
+      ],
+      "type": "string"
+    },
     "HistSummary": {
       "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
       "properties": {
@@ -81,6 +88,88 @@
         "max_ns"
       ],
       "type": "object"
+    },
+    "MetricAccuracy": {
+      "properties": {
+        "accuracy": {
+          "format": "double",
+          "type": "number"
+        },
+        "measured": {
+          "format": "double",
+          "type": "number"
+        },
+        "metric": {
+          "type": "string"
+        },
+        "predicted": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "metric",
+        "predicted",
+        "measured",
+        "accuracy"
+      ],
+      "type": "object"
+    },
+    "Prediction": {
+      "properties": {
+        "engine": {
+          "$ref": "#/$defs/EngineKind"
+        },
+        "engine_version": {
+          "type": "string"
+        },
+        "metrics": {
+          "items": {
+            "$ref": "#/$defs/MetricAccuracy"
+          },
+          "type": "array"
+        },
+        "result_hash": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "engine",
+        "engine_version",
+        "result_hash",
+        "metrics"
+      ],
+      "type": "object"
+    },
+    "ProfileRef": {
+      "properties": {
+        "created": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ProfileSource"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "source",
+        "created"
+      ],
+      "type": "object"
+    },
+    "ProfileSource": {
+      "enum": [
+        "published",
+        "calibrated"
+      ],
+      "type": "string"
     },
     "RunSummary": {
       "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
@@ -210,6 +299,29 @@
       "required": [
         "type",
         "message"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "predictions": {
+          "items": {
+            "$ref": "#/$defs/Prediction"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "$ref": "#/$defs/ProfileRef"
+        },
+        "type": {
+          "const": "prediction",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "profile",
+        "predictions"
       ],
       "type": "object"
     }

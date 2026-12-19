@@ -24,14 +24,17 @@ export function TitleRow({
 }) {
   const store = useWorkspaceStore();
   const { setTab } = useWorkspaceTabs();
-  const [engine, setEngine] = useState<EngineStatus>({ ok: "pending" });
+  const version = useWorkspace((s) => s.engineVersion);
+  const needsRerun = useWorkspace((s) => s.notice?.action === "rerun-current");
+  const [checked, setChecked] = useState<{ version: string; status: EngineStatus }>();
+  const engine: EngineStatus = checked?.version === version ? checked.status : { ok: "pending" };
   useEffect(() => {
     let live = true;
-    controller.checkEngine().then((s) => live && setEngine(s));
+    controller.checkEngine().then((status) => live && setChecked({ version, status }));
     return () => {
       live = false;
     };
-  }, [controller]);
+  }, [controller, version]);
 
   const v = useWorkspace((s) => ({
     name: s.doc.name,
@@ -52,8 +55,13 @@ export function TitleRow({
 
   const running = v.status === "running";
   const failed = v.status === "error";
-  const blocked =
-    engine.ok === "pending" ? "Starting engine…" : engine.ok === false ? engine.reason : v.issue;
+  const blocked = needsRerun
+    ? "Confirm before re-running on the current engine."
+    : engine.ok === "pending"
+      ? "Starting engine…"
+      : engine.ok === false
+        ? engine.reason
+        : v.issue;
   // Only a finished run resumes: after a cancel or an error, Resume would only replay the
   // partial buckets, so Run (with its blocked reason) stays.
   const mode = v.playing

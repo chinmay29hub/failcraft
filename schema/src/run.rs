@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{MAX_DURATION_MS, Seed};
+use crate::{MAX_DURATION_MS, Prediction, ProfileRef, Seed};
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -94,10 +94,23 @@ pub struct EngineInfo {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RunUpdate {
-    Progress { now_ns: u64, events_processed: u64 },
-    Metrics { buckets: Vec<BucketSnapshot> },
-    Done { summary: RunSummary },
-    Error { message: String },
+    Progress {
+        now_ns: u64,
+        events_processed: u64,
+    },
+    Metrics {
+        buckets: Vec<BucketSnapshot>,
+    },
+    Done {
+        summary: RunSummary,
+    },
+    Error {
+        message: String,
+    },
+    Prediction {
+        profile: ProfileRef,
+        predictions: Vec<Prediction>,
+    },
 }
 
 #[cfg(test)]
@@ -115,6 +128,34 @@ mod tests {
             serde_json::json!({"type":"progress","now_ns":5,"events_processed":2})
         );
     }
+
+    #[test]
+    fn prediction_update_round_trips() {
+        let u = RunUpdate::Prediction {
+            profile: crate::ProfileRef {
+                id: "sample".into(),
+                name: "Local sample".into(),
+                source: crate::ProfileSource::Calibrated,
+                created: "2026-12-01T00:00:00Z".into(),
+            },
+            predictions: vec![crate::Prediction {
+                engine: EngineKind::Flow,
+                engine_version: "test".into(),
+                result_hash: "0000000000000003".into(),
+                metrics: vec![crate::MetricAccuracy {
+                    metric: "ok".into(),
+                    predicted: 90.0,
+                    measured: 100.0,
+                    accuracy: 0.9,
+                }],
+            }],
+        };
+        let raw = serde_json::to_value(&u).unwrap();
+        assert_eq!(raw["type"], "prediction");
+        assert_eq!(raw["profile"]["source"], "calibrated");
+        assert_eq!(serde_json::from_value::<RunUpdate>(raw).unwrap(), u);
+    }
+
     #[test]
     fn run_options_default_when_missing() {
         let r: RunRequest = serde_json::from_value(serde_json::json!({

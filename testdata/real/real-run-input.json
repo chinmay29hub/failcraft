@@ -126,6 +126,18 @@
       "req": 4,
       "buyer": 2,
       "attempt": 0,
+      "kind": "poll",
+      "key": "b2-i0",
+      "intended_ns": 3000000,
+      "sent_ns": 3001000,
+      "done_ns": 4000000,
+      "outcome": "queued",
+      "status": 202
+    },
+    {
+      "req": 5,
+      "buyer": 2,
+      "attempt": 0,
       "kind": "first",
       "key": "b2-i0",
       "intended_ns": 5000000,
@@ -136,7 +148,7 @@
       "code": "sold_out"
     },
     {
-      "req": 5,
+      "req": 6,
       "buyer": 3,
       "attempt": 0,
       "kind": "first",
@@ -150,7 +162,7 @@
     }
   ],
   "db": {
-    "skus": [{ "id": "sku-0", "stock_initial": 2, "stock": 0 }],
+    "skus": [{ "id": "sku-0", "stock_initial": 2, "stock": 0, "cache": 1 }],
     "orders": [
       {
         "id": 1,
@@ -237,6 +249,14 @@
       "key": "b2-i0",
       "status": "captured",
       "created_ns": 5000000
+    },
+    {
+      "id": "pay_5",
+      "order": 1,
+      "buyer": 0,
+      "key": "b0-i0",
+      "status": "refunded",
+      "created_ns": 5100000
     }
   ]
 }

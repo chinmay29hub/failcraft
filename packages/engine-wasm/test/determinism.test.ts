@@ -56,7 +56,10 @@ beforeAll(() => {
 
 describe("wasm matches native goldens", () => {
   for (const c of goldens) {
-    test(c.name, () => {
+    // The full Flow lottery exercises the draw and all notice probes for SNKRS mini.
+    const options =
+      c.name === "flashsale-flow.json: flow-preset-10-lottery-seed42" ? { timeout: 60_000 } : {};
+    test(c.name, options, () => {
       const s = run(c.request);
       expect(s.result_hash).toBe(c.result_hash);
       expect(s.output_hash).toBe(c.output_hash);

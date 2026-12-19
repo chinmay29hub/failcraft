@@ -19,6 +19,9 @@ type Store struct {
 	Direct    bool                     // no payment link: insert the order as confirmed (P2a D5)
 	AppTime   func() time.Duration     // one app_time sample; called once per transaction where P2a places it (A7); nil = none
 	OnAcquire func(wait time.Duration) // every connection acquisition, 0 included (pool_wait_ns); nil = none
+
+	waitAppTime  func(context.Context) error // app work provided by the server's stock factory
+	expiryWindow func() uint64               // current reset's payment window, nil when expiry is disabled
 }
 
 // Attempt is one purchase attempt of a buyer.
@@ -59,6 +62,8 @@ const (
 		WHERE id = $1 AND status = 'pending'`
 	sqlCancel = `UPDATE orders SET status = 'cancelled', cancelled_at = clock_timestamp()
 		WHERE id = $1 AND status = 'pending' RETURNING sku, qty`
+	sqlCancelWithReason = `UPDATE orders SET status = 'cancelled', cancelled_at = clock_timestamp(),
+		cancel_reason = NULLIF($2, '') WHERE id = $1 AND status = 'pending' RETURNING sku, qty`
 )
 
 // Reserve runs exactly one purchase transaction at s.Iso, acquire included. It never returns a Go
@@ -69,6 +74,10 @@ func (s *Store) Reserve(ctx context.Context, a Attempt) Result {
 		res, err = s.reserve(ctx, tx, a)
 		return err
 	})
+	return reserveResult(res, err)
+}
+
+func reserveResult(res Result, err error) Result {
 	if err == nil {
 		return res
 	}
@@ -83,15 +92,8 @@ func (s *Store) Reserve(ctx context.Context, a Attempt) Result {
 // decisions commit too; an error (errConflict included) rolls back.
 func (s *Store) reserve(ctx context.Context, tx pgx.Tx, a Attempt) (Result, error) {
 	qty := int64(a.Qty)
-	if s.Limit == "naive" { // the first statement (P2a D9)
-		var limit *int64
-		var held int64
-		if err := tx.QueryRow(ctx, sqlCount, a.Buyer, a.SKU).Scan(&limit, &held); err != nil {
-			return Result{}, err
-		}
-		if limit != nil && held+qty > *limit {
-			return Result{Outcome: "limit_exceeded"}, nil
-		}
+	if exceeded, err := s.limitExceeded(ctx, tx, a); err != nil || exceeded {
+		return Result{Outcome: "limit_exceeded"}, err
 	}
 	var (
 		read    *int64
@@ -136,33 +138,47 @@ func (s *Store) reserve(ctx context.Context, tx pgx.Tx, a Attempt) (Result, erro
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Outcome: "ok", Order: id}, nil
+	return Result{Outcome: "ok", Order: id}, s.stampExpiry(ctx, tx, id)
 }
 
-// Confirm moves a pending order to confirmed in one transaction; a no-op when not pending.
-func (s *Store) Confirm(ctx context.Context, order uint64, paymentID string) error {
-	_, err := s.confirmPending(ctx, order, paymentID)
-	return err
+// limitExceeded is the naive limit's first statement (P2a D9).
+func (s *Store) limitExceeded(ctx context.Context, tx pgx.Tx, a Attempt) (bool, error) {
+	if s.Limit != "naive" {
+		return false, nil
+	}
+	var limit *int64
+	var held int64
+	err := tx.QueryRow(ctx, sqlCount, a.Buyer, a.SKU).Scan(&limit, &held)
+	return limit != nil && held+int64(a.Qty) > *limit, err
 }
 
-func (s *Store) confirmPending(ctx context.Context, order uint64, paymentID string) (bool, error) {
+// Confirm moves a pending order to confirmed in one transaction and reports whether it changed.
+func (s *Store) Confirm(ctx context.Context, order uint64, paymentID string) (bool, error) {
 	var changed bool
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		result, err := tx.Exec(ctx, sqlConfirm, order, paymentID)
-		changed = result.RowsAffected() > 0
+	err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
+		changed, err = confirmPendingTx(ctx, tx, order, paymentID)
 		return err
 	})
-	return changed, err
+	return changed && err == nil, err
+}
+
+func confirmPendingTx(ctx context.Context, tx pgx.Tx, order uint64, paymentID string) (bool, error) {
+	result, err := tx.Exec(ctx, sqlConfirm, order, paymentID)
+	return result.RowsAffected() > 0, err
 }
 
 // Cancel marks a pending order cancelled and restores its qty with the strategy's own write, in
 // one transaction; a no-op when not pending. An optimistic conflict rolls both back and returns an
 // error, so a retry redoes the whole compensation.
-func (s *Store) Cancel(ctx context.Context, order uint64) error {
+func (s *Store) Cancel(ctx context.Context, order uint64, reason string) error {
 	return s.inTx(ctx, func(tx pgx.Tx) error {
 		var sku string
 		var qty int64
-		err := tx.QueryRow(ctx, sqlCancel, order).Scan(&sku, &qty)
+		query, args := sqlCancel, []any{order}
+		if s.expiryWindow != nil {
+			query, args = sqlCancelWithReason, append(args, reason)
+		}
+		err := tx.QueryRow(ctx, query, args...).Scan(&sku, &qty)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -225,6 +241,9 @@ func (s *Store) write(ctx context.Context, tx pgx.Tx, sku string, stock, version
 
 // appTime spends one app_time sample inside the transaction, cut short by the deadline.
 func (s *Store) appTime(ctx context.Context) error {
+	if s.waitAppTime != nil {
+		return s.waitAppTime(ctx)
+	}
 	if s.AppTime == nil {
 		return nil
 	}

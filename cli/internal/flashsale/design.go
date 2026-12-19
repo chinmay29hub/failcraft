@@ -13,8 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/chinmay29hub/failcraft/cli/internal/addons"
 )
 
 const SimID = "flashsale"
@@ -22,7 +20,6 @@ const SimID = "flashsale"
 const (
 	maxFileBytes    = 1 << 20 // a design or scenario file passed by path
 	defaultScenario = "alibaba-2012-mini"
-	topologyMsg     = "design: real mode runs buyers → one load_balancer → one checkout → one postgres, with at most one payment box (simulation only)"
 )
 
 // Box keeps the raw JSON of a box so each renderer reads only the fields it needs.
@@ -73,82 +70,208 @@ func (d Design) IDsOfKind(kind string) []string {
 	return ids
 }
 
-var realKinds = []string{"buyers", "load_balancer", "checkout", "postgres", "payment"}
+var legacyRealKinds = []string{"buyers", "load_balancer", "checkout", "postgres", "payment"}
+var asyncRealKinds = []string{"connection_pooler", "cache_kv", "queue_stream", "worker", "outbox_relay", "reservation_expiry", "reconciler"}
 
-// Unsupported lists, one line per problem, why this design cannot run for real. Empty means it runs.
-func (d Design) Unsupported() []string {
-	var out []string
-	kind := map[string]string{} // id → kind, supported boxes only
-	for _, b := range d.Boxes {
-		if b.Kind == "checkout" {
-			var fields struct {
-				GCPause struct {
-					Kind string `json:"kind"`
-				} `json:"gc_pause"`
-				StockCheck string `json:"stock_check"`
-			}
-			// The engine validates field types; this check only reports supported behaviour.
-			_ = json.Unmarshal(b.Raw, &fields)
-			if fields.GCPause.Kind != "" && fields.GCPause.Kind != "none" {
-				out = append(out, fmt.Sprintf("box %s: gc_pause runs in simulation only", b.ID))
-			}
-			if fields.StockCheck != "" && fields.StockCheck != "none" {
-				out = append(out, fmt.Sprintf("box %s: stock_check %s runs in simulation only", b.ID, fields.StockCheck))
-			}
-		}
-		if slices.Contains(realKinds, b.Kind) {
-			kind[b.ID] = b.Kind
-		} else {
-			out = append(out, fmt.Sprintf("box %s: kind %s has no real-mode implementation yet (simulation only)", b.ID, b.Kind))
-		}
+// IsAdmissionKind reports whether a box hosts an in-path admission service.
+func IsAdmissionKind(kind string) bool {
+	switch kind {
+	case "waiting_room", "lottery", "bot_filter":
+		return true
+	default:
+		return false
 	}
-	if !d.topologyOK(kind) {
-		out = append(out, topologyMsg)
+}
+
+// Unsupported lists real-mode limits on the default Docker target.
+func (d Design) Unsupported() []string {
+	return d.UnsupportedFor("docker")
+}
+
+// UnsupportedFor lists target-specific limits in design order. The engine validates the graph.
+func (d Design) UnsupportedFor(target string) []string {
+	var out []string
+	seen := map[string]bool{}
+	byID := make(map[string]Box, len(d.Boxes))
+	for _, b := range d.Boxes {
+		byID[b.ID] = b
+	}
+	for _, b := range d.Boxes {
+		kube := isKubeKind(b.Kind)
+		if kube && target != "k8s" {
+			out = append(out, fmt.Sprintf("box %s: kind %s runs only on the Kubernetes target (--target k8s)", b.ID, b.Kind))
+			continue
+		}
+		if !kube && !slices.Contains(legacyRealKinds, b.Kind) && !slices.Contains(asyncRealKinds, b.Kind) && !IsAdmissionKind(b.Kind) && b.Kind != "bots" {
+			out = append(out, fmt.Sprintf("box %s: kind %s has no real-mode implementation yet (simulation only)", b.ID, b.Kind))
+			continue
+		}
+		multiple := b.Kind == "deployment" || b.Kind == "autoscaler" || b.Kind == "health_probes" || b.Kind == "chaos"
+		if seen[b.Kind] && !multiple {
+			out = append(out, fmt.Sprintf("box %s: real mode runs at most one %s box", b.ID, b.Kind))
+		}
+		seen[b.Kind] = true
+		out = append(out, b.unsupportedFields()...)
+		out = append(out, d.unsupportedBindings(b, byID)...)
+	}
+	if target == "k8s" {
+		if err := kubeFront(d); err != nil {
+			out = append(out, err.Error())
+		}
 	}
 	return out
 }
 
-// AddonsFor lists the cluster add-ons a design needs on the Kubernetes target: the defaults for now.
-func AddonsFor(_ Design) []string { return slices.Clone(addons.DefaultAddons) }
-
-// topologyOK: one buyers, one load_balancer, one checkout, one postgres, at most one payment, and exactly
-// the links buyers→lb, lb→checkout, checkout→postgres and (with a payment box) checkout→payment.
-// Links to boxes of other kinds are reported by their own line and ignored here.
-func (d Design) topologyOK(kind map[string]string) bool {
-	one := map[string]string{} // kind → the id, when there is exactly one
-	count := map[string]int{}
-	for id, k := range kind {
-		count[k]++
-		one[k] = id
-	}
-	for _, k := range []string{"buyers", "load_balancer", "checkout", "postgres"} {
-		if count[k] != 1 {
-			return false
-		}
-	}
-	if count["payment"] > 1 {
-		return false
-	}
-	want := []Link{
-		{one["buyers"], one["load_balancer"], "http"},
-		{one["load_balancer"], one["checkout"], "http"},
-		{one["checkout"], one["postgres"], "stock_store"},
-	}
-	if p, ok := one["payment"]; ok {
-		want = append(want, Link{one["checkout"], p, "payment_provider"})
-	}
-	var have []Link
+func (d Design) linkTarget(from, role string) string {
 	for _, l := range d.Links {
-		if kind[l.From] != "" && kind[l.To] != "" {
-			have = append(have, l)
+		if l.From == from && l.Role == role {
+			return l.To
 		}
 	}
-	less := func(a, b Link) int {
-		return strings.Compare(a.From+"\x00"+a.To+"\x00"+a.Role, b.From+"\x00"+b.To+"\x00"+b.Role)
+	return ""
+}
+
+// HTTPNext is the box receiving requests from the caller on its HTTP link.
+func (d Design) HTTPNext(from string) string { return d.linkTarget(from, "http") }
+
+// unsupportedBindings checks combinations whose services cannot run the requested protocol.
+func (d Design) unsupportedBindings(b Box, byID map[string]Box) []string {
+	switch b.Kind {
+	case "checkout":
+		postgres := func(target string) string {
+			if byID[target].Kind == "connection_pooler" {
+				target = d.linkTarget(target, upstreamRole)
+			}
+			if byID[target].Kind == "postgres" {
+				return target
+			}
+			return ""
+		}
+		if pg := postgres(d.linkTarget(b.ID, storeRole)); pg != "" {
+			if d.linkTarget(b.ID, producerRole) != "" {
+				return []string{fmt.Sprintf("box %s: direct queue checkout requires cache_kv stock", b.ID)}
+			}
+			for _, l := range d.Links {
+				if l.Role == outboxRole && postgres(l.To) == pg {
+					return []string{fmt.Sprintf("box %s: outbox checkout requires cache_kv stock", b.ID)}
+				}
+			}
+		}
+	case "payment":
+		var fields struct{ Webhooks designKind }
+		_ = json.Unmarshal(b.Raw, &fields)
+		if fields.Webhooks.Kind == "on" {
+			var checkout, worker bool
+			for _, l := range d.Links {
+				if l.To == b.ID && l.Role == paymentRole {
+					checkout = checkout || byID[l.From].Kind == "checkout"
+					worker = worker || byID[l.From].Kind == "worker"
+				}
+			}
+			if worker && !checkout {
+				return []string{fmt.Sprintf("box %s: payment webhooks need a checkout payment link", b.ID)}
+			}
+		}
 	}
-	slices.SortFunc(want, less)
-	slices.SortFunc(have, less)
-	return slices.Equal(want, have)
+	return nil
+}
+
+type designKind struct {
+	Kind string `json:"kind"`
+}
+
+func (b Box) unsupportedFields() []string {
+	var fields struct {
+		GCPause           designKind      `json:"gc_pause"`
+		StockCheck        string          `json:"stock_check"`
+		PerUserLimit      string          `json:"per_user_limit_check"`
+		RejectBeforeStart bool            `json:"reject_before_start"`
+		Strategy          designKind      `json:"strategy"`
+		Replication       designKind      `json:"replication"`
+		Flavor            string          `json:"flavor"`
+		PinProb           float64         `json:"pin_prob"`
+		Broker            designKind      `json:"broker"`
+		Mode              json.RawMessage `json:"mode"`
+		Replicas          uint32          `json:"replicas"`
+		Datacenters       uint32          `json:"datacenters"`
+	}
+	// The engine validates field types. This check only reports unsupported behavior.
+	_ = json.Unmarshal(b.Raw, &fields)
+	var out []string
+	report := func(format string, args ...any) {
+		out = append(out, fmt.Sprintf("box %s: ", b.ID)+fmt.Sprintf(format, args...))
+	}
+	switch b.Kind {
+	case "waiting_room", "lottery", "bot_filter":
+		if fields.Replicas > 1 {
+			report("replicas > 1 needs shared admission state (simulation only)")
+		}
+		if fields.Datacenters > 1 {
+			report("datacenters > 1 needs shared admission state (simulation only)")
+		}
+	case "checkout":
+		if fields.GCPause.Kind != "" && fields.GCPause.Kind != "none" {
+			report("gc_pause runs in simulation only")
+		}
+		if fields.StockCheck != "" && fields.StockCheck != "none" {
+			report("stock_check %s runs in simulation only", fields.StockCheck)
+		}
+		if fields.PerUserLimit == "locking_read" {
+			report("per_user_limit_check locking_read runs in simulation only")
+		}
+		if fields.RejectBeforeStart {
+			report("reject_before_start runs in simulation only")
+		}
+	case "postgres":
+		if fields.Replication.Kind != "" && fields.Replication.Kind != "none" {
+			report("postgres replication runs in simulation only")
+		}
+	case "cache_kv":
+		if fields.Flavor != "valkey" {
+			report("flavor %s runs for real in P9", fields.Flavor)
+		}
+	case "connection_pooler":
+		if fields.Flavor != "pgbouncer" {
+			report("flavor %s runs for real in P9", fields.Flavor)
+		}
+		if fields.PinProb != 0 {
+			report("pin_prob runs in simulation only")
+		}
+	case "queue_stream":
+		if fields.Broker.Kind != "rabbitmq" {
+			report("broker %s runs for real in P9 (named swap: set broker to rabbitmq)", fields.Broker.Kind)
+		}
+	case "outbox_relay":
+		var mode designKind
+		_ = json.Unmarshal(fields.Mode, &mode)
+		if mode.Kind == "cdc" {
+			report("outbox_relay mode cdc runs for real in P9 (Debezium)")
+		}
+	}
+	switch fields.Strategy.Kind {
+	case "kv_decr", "redis_lock", "advisory_lock":
+		report("strategy %s runs for real in a later phase", fields.Strategy.Kind)
+	}
+	return out
+}
+
+func (d Design) requiresManagedCompose() bool {
+	for _, b := range d.Boxes {
+		if slices.Contains(asyncRealKinds, b.Kind) {
+			return true
+		}
+		if b.Kind == "postgres" {
+			var fields struct {
+				Strategy designKind `json:"strategy"`
+			}
+			_ = json.Unmarshal(b.Raw, &fields)
+			switch fields.Strategy.Kind {
+			case "group_commit", "bucketed", "row_per_unit":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Preset is one shipped design. ID is the file stem, e.g. "01-naive-rmw".

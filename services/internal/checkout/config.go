@@ -13,17 +13,22 @@ import (
 	"time"
 
 	"github.com/chinmay29hub/failcraft/services/internal/dist"
+	"github.com/chinmay29hub/failcraft/services/internal/mq"
 )
 
 // Config is FAILCRAFT_CONFIG: one checkout replica's view of the design.
 type Config struct {
-	BoxID    string       `json:"box_id"`
-	Replica  uint32       `json:"replica"`
-	Checkout CheckoutBox  `json:"checkout"` // the P2a checkout box without id/kind
-	Store    StoreLink    `json:"store"`
-	Payment  *PaymentLink `json:"payment"` // null when the design has no payment_provider link
+	BoxID     string       `json:"box_id"`
+	Replica   uint32       `json:"replica"`
+	Checkout  CheckoutBox  `json:"checkout"` // the P2a checkout box without id/kind
+	Store     StoreLink    `json:"store"`
+	Payment   *PaymentLink `json:"payment"` // null when the design has no payment_provider link
+	Orders    *OrderLink   `json:"orders,omitempty"`
+	Queue     *QueueLink   `json:"queue,omitempty"`
+	Admission []string     `json:"admission,omitempty"`
 
 	PodName string `json:"-"` // FAILCRAFT_POD_NAME; seeds the RNG when replica is 0 (Kubernetes)
+	GateKey string `json:"-"` // FAILCRAFT_GATE_KEY; signs admission proofs
 }
 
 // ReplicaSeed is the RNG's second PCG word: the replica number, or for replica 0 (a Kubernetes
@@ -64,11 +69,37 @@ type Backoff struct {
 	CapMS  uint32 `json:"cap_ms,omitempty"`
 }
 
-// StoreLink comes from the postgres box.
+// StoreLink describes the stock box and the SQL isolation used for its orders.
 type StoreLink struct {
 	BoxID     string          `json:"box_id"`
+	Kind      string          `json:"kind,omitempty"`
 	Strategy  json.RawMessage `json:"strategy"`
 	Isolation string          `json:"isolation"`
+}
+
+// QueueLink identifies the queue used by direct checkout.
+type QueueLink struct {
+	BoxID  string          `json:"box_id"`
+	Name   string          `json:"name"`
+	Broker json.RawMessage `json:"broker"`
+}
+
+// OrderLink describes the consumers of this checkout's orders.
+type OrderLink struct {
+	BoxID  string `json:"box_id"`
+	Outbox bool   `json:"outbox"`
+	Expiry bool   `json:"expiry"`
+}
+
+func (c Config) expiryEnabled() bool { return c.Orders != nil && c.Orders.Expiry }
+
+func (c Config) outboxEnabled() bool { return c.Orders != nil && c.Orders.Outbox }
+
+func (c Config) orderIsolation() string {
+	if c.Store.Kind == "cache_kv" && c.Store.Isolation == "" {
+		return "read_committed"
+	}
+	return c.Store.Isolation
 }
 
 // PaymentLink's timeout_ms, capture and status_check come from the payment box.
@@ -103,11 +134,32 @@ func LoadConfig(raw []byte) (Config, error) {
 }
 
 func (c Config) validate() error {
-	if _, err := ParseStrategy(c.Store.Strategy); err != nil {
+	strategy, err := ParseStrategy(c.Store.Strategy)
+	if err != nil {
 		return err
 	}
-	if _, err := ParseIsolation(c.Store.Isolation); err != nil {
+	if _, err := ParseIsolation(c.orderIsolation()); err != nil {
 		return err
+	}
+	switch c.Store.Kind {
+	case "", "postgres":
+		if strategy.Kind == "lua_reservation" || c.Queue != nil || c.outboxEnabled() {
+			return errors.New("cache_kv stock is required for Lua reservation, direct queue and outbox checkout")
+		}
+	case "cache_kv":
+		if strategy.Kind != "lua_reservation" {
+			return errors.New("cache_kv checkout requires lua_reservation")
+		}
+	default:
+		return fmt.Errorf("unknown stock store kind %q", c.Store.Kind)
+	}
+	if c.Queue != nil {
+		if c.Queue.Name == "" || c.outboxEnabled() {
+			return errors.New("direct queue checkout requires a queue name and cannot also use the outbox")
+		}
+		if _, err := mq.ParseBroker(c.Queue.Broker); err != nil {
+			return err
+		}
 	}
 	k := c.Checkout
 	for _, f := range []struct {

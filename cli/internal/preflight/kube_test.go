@@ -77,7 +77,7 @@ func TestKubeWarnsCgroupV1(t *testing.T) {
 }
 
 func TestClusterChecks(t *testing.T) {
-	ok := ClusterFacts{MetricsAPI: true, DefaultStorageClass: "standard", AllocatableMiB: 4096, GatewayClass: true}
+	ok := ClusterFacts{MetricsAPI: true, DefaultStorageClass: "standard", AllocatableMiB: 4096, GatewayAPI: true}
 	if r := EvaluateCluster(ok, 2000, true, true); r.Refused() {
 		t.Fatalf("all present: %+v", r.Items)
 	}
@@ -96,9 +96,9 @@ func TestClusterChecks(t *testing.T) {
 		t.Fatal("metrics not needed must pass")
 	}
 	noGW := ok
-	noGW.GatewayClass = false
+	noGW.GatewayAPI = false
 	if r := EvaluateCluster(noGW, 0, false, true); !r.Refused() {
-		t.Fatal("needGateway without GatewayClass must refuse")
+		t.Fatal("needGateway without the GatewayClass API must refuse")
 	}
 	small := ok
 	small.AllocatableMiB = 1000
@@ -129,13 +129,13 @@ func TestGatherCluster(t *testing.T) {
 		map[schema.GroupVersionResource]string{gvr: "GatewayClassList"}, gc)
 
 	got := GatherCluster(context.Background(), &kube.Cluster{Client: cs, Dynamic: dyn})
-	want := ClusterFacts{MetricsAPI: true, DefaultStorageClass: "standard", AllocatableMiB: 4096, GatewayClass: true}
+	want := ClusterFacts{MetricsAPI: true, DefaultStorageClass: "standard", AllocatableMiB: 4096, GatewayAPI: true}
 	if got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 
 	empty := GatherCluster(context.Background(), &kube.Cluster{Client: fake.NewClientset(), Dynamic: dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "GatewayClassList"})})
-	if empty != (ClusterFacts{}) {
+	if empty != (ClusterFacts{GatewayAPI: true}) {
 		t.Fatalf("empty cluster: %+v", empty)
 	}
 }

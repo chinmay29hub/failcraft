@@ -11,6 +11,7 @@ import {
   witnessGroups,
 } from "@failcraft/sim-flashsale-ui";
 import { useEffect, useRef, useState } from "react";
+import { PredictionTable } from "@/components/real/prediction-table";
 import { Stat } from "@/components/stat";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -64,6 +65,7 @@ export default function RealLab() {
   const [stats, setStats] = useState<Stats>(ZERO);
   const [stopping, setStopping] = useState(false);
   const [summary, setSummary] = useState<FlashSaleSummary | null | undefined>();
+  const [prediction, setPrediction] = useState<Extract<RunUpdate, { type: "prediction" }>>();
 
   useEffect(() => {
     const c = createRealClient();
@@ -91,10 +93,16 @@ export default function RealLab() {
     if (!(client.current && stack && buyers)) return;
     setStats(ZERO);
     setSummary(undefined);
+    setPrediction(undefined);
     setStatus("Running");
     const h = client.current.run(
       stack.default_request,
-      (u) => setStats((p) => addUpdates(p, u, buyers)),
+      (updates) => {
+        if (active.current !== h) return;
+        setStats((previous) => addUpdates(previous, updates, buyers));
+        const next = updates.findLast((u) => u.type === "prediction");
+        if (next) setPrediction(next);
+      },
       undefined,
       setStopping,
     );
@@ -188,7 +196,7 @@ export default function RealLab() {
           </CardContent>
         </Card>
 
-        <div className="grid gap-6">
+        <div className="grid min-w-0 gap-6">
           <Card>
             <CardHeader>
               <Badge variant="accent">measured (real)</Badge>
@@ -240,6 +248,14 @@ export default function RealLab() {
                   </p>
                 )}
               </CardContent>
+            </Card>
+          )}
+          {status === "Done" && (
+            <Card className="min-w-0 p-5">
+              <PredictionTable
+                profile={prediction?.profile}
+                predictions={prediction?.predictions ?? []}
+              />
             </Card>
           )}
         </div>

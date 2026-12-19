@@ -83,6 +83,42 @@ test("an empty list explains itself", async () => {
   expect(screen.queryByRole("table")).not.toBeInTheDocument();
 });
 
+test("a saved real run opens its accuracy table from the listing", async () => {
+  await storage.saveRun(
+    runRecord({
+      mode: "real",
+      profile: {
+        id: "local",
+        name: "Local setup",
+        source: "calibrated",
+        created: "2026-12-01T00:00:00Z",
+      },
+      predictions: [
+        {
+          engine: "exact",
+          result_hash: "e".repeat(16),
+          engine_version: "test",
+          metrics: [{ metric: "ok", predicted: 9, measured: 10, accuracy: 0.9 }],
+        },
+      ],
+    }),
+  );
+  await storage.saveRun(runRecord({ id: "legacy", name: "Legacy real run", mode: "real" }));
+  const readBuckets = vi.spyOn(storage, "getRun");
+  render(withStore(<RunsTab onOpen={vi.fn()} onOpenDesign={vi.fn()} />));
+  const user = userEvent.setup();
+  const record = await screen.findByRole("row", { name: /naive-checkout/ });
+  await user.click(within(record).getByRole("button", { name: "Accuracy" }));
+  const dialog = await screen.findByRole("dialog", { name: "Accuracy" });
+  expect(await within(dialog).findByText("90.0%")).toBeVisible();
+  expect(within(dialog).getByText("Profile: Local setup · calibrated")).toBeVisible();
+  expect(readBuckets).not.toHaveBeenCalled();
+  await user.keyboard("{Escape}");
+  const legacy = screen.getByRole("row", { name: /Legacy real run/ });
+  await user.click(within(legacy).getByRole("button", { name: "Accuracy" }));
+  expect(await screen.findByText("This run file has no prediction.")).toBeVisible();
+});
+
 test("unavailable storage shows its message", async () => {
   vi.spyOn(storage, "listRuns").mockRejectedValue(new storage.StorageUnavailable("no IndexedDB"));
   render(withStore(<RunsTab onOpen={vi.fn()} onOpenDesign={vi.fn()} />));

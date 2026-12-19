@@ -286,6 +286,88 @@
       ],
       "type": "object"
     },
+    "MetricAccuracy": {
+      "properties": {
+        "accuracy": {
+          "format": "double",
+          "type": "number"
+        },
+        "measured": {
+          "format": "double",
+          "type": "number"
+        },
+        "metric": {
+          "type": "string"
+        },
+        "predicted": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "metric",
+        "predicted",
+        "measured",
+        "accuracy"
+      ],
+      "type": "object"
+    },
+    "Prediction": {
+      "properties": {
+        "engine": {
+          "$ref": "#/$defs/EngineKind"
+        },
+        "engine_version": {
+          "type": "string"
+        },
+        "metrics": {
+          "items": {
+            "$ref": "#/$defs/MetricAccuracy"
+          },
+          "type": "array"
+        },
+        "result_hash": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "engine",
+        "engine_version",
+        "result_hash",
+        "metrics"
+      ],
+      "type": "object"
+    },
+    "ProfileRef": {
+      "properties": {
+        "created": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ProfileSource"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "source",
+        "created"
+      ],
+      "type": "object"
+    },
+    "ProfileSource": {
+      "enum": [
+        "published",
+        "calibrated"
+      ],
+      "type": "string"
+    },
     "RunMode": {
       "enum": [
         "exact",
@@ -442,6 +524,22 @@
     },
     "mode": {
       "$ref": "#/$defs/RunMode"
+    },
+    "predictions": {
+      "items": {
+        "$ref": "#/$defs/Prediction"
+      },
+      "type": "array"
+    },
+    "profile": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProfileRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "request": {
       "$ref": "#/$defs/RunRequest"

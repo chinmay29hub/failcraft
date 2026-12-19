@@ -1,4 +1,4 @@
-.PHONY: setup schema schema-check wasm engine-assets test e2e visual visual-update goldens ci cli go-test go-lint services-image go-integration perf cli-sims wasi cli-wasm cli-web cli-assets e2e-real scripts-test xval go-vet-k8s k8s-it
+.PHONY: setup schema schema-check wasm engine-assets test e2e lighthouse visual visual-update goldens ci cli go-test go-lint services-image go-integration perf cli-sims wasi cli-wasm cli-web cli-assets e2e-real nightly-real scripts-test xval go-vet-k8s k8s-it
 
 VERSION ?= dev
 GO_MODULES := cli services
@@ -32,6 +32,20 @@ test:
 
 e2e:
 	$(MAKE) engine-assets && pnpm --filter @failcraft/web build && pnpm --filter @failcraft/web e2e
+
+lighthouse:
+	@set -e; cd apps/web; test -f out/index.html; \
+	if curl --silent --output /dev/null http://127.0.0.1:4173/; then echo 'Port 4173 is already serving HTTP'; exit 1; fi; \
+	./node_modules/.bin/serve out --no-port-switching -l tcp://127.0.0.1:4173 & \
+	server=$$!; \
+	trap 'kill "$$server" 2>/dev/null || true; wait "$$server" 2>/dev/null || true' EXIT; \
+	for attempt in 1 2 3 4 5 6 7 8 9 10; do \
+		kill -0 "$$server"; \
+		if curl --silent --fail --output /dev/null http://127.0.0.1:4173/; then break; fi; \
+		sleep 1; \
+	done; \
+	curl --silent --show-error --fail --output /dev/null http://127.0.0.1:4173/; \
+	node scripts/lighthouse.mjs http://127.0.0.1:4173 ../../tmp/lighthouse
 
 visual:
 	$(MAKE) engine-assets && pnpm --filter @failcraft/web build && FAILCRAFT_VISUAL=1 pnpm --filter @failcraft/web exec playwright test e2e/visual.spec.ts --project=chromium
@@ -70,7 +84,7 @@ cli: cli-assets
 cli-sims:
 	rm -rf cli/internal/assets/dist/flashsale
 	mkdir -p cli/internal/assets/dist/flashsale
-	cp -R testdata/flashsale/presets testdata/flashsale/scenarios cli/internal/assets/dist/flashsale/
+	cp -R testdata/flashsale/presets testdata/flashsale/scenarios testdata/flashsale/profiles cli/internal/assets/dist/flashsale/
 
 cli-wasm: wasi
 	mkdir -p cli/internal/assets/dist
@@ -108,3 +122,17 @@ go-integration: services-image
 
 e2e-real: cli services-image
 	cd cli && go test -tags e2e -count=1 -timeout 45m ./e2e/...
+
+NIGHTLY_DIR ?= $(CURDIR)/tmp/nightly
+NIGHTLY_ENV = FAILCRAFT_HOME="$(NIGHTLY_DIR)/home" FAILCRAFT_PROJECT=failcraft-nightly
+
+nightly-real: cli services-image
+	mkdir -p "$(NIGHTLY_DIR)" && rm -f "$(NIGHTLY_DIR)/accuracy.jsonl" "$(NIGHTLY_DIR)/summary.md"
+	$(NIGHTLY_ENV) ./bin/failcraft up flashsale --design 4 --yes --no-ui && \
+	  $(NIGHTLY_ENV) ./bin/failcraft calibrate flashsale --quick --out "$(NIGHTLY_DIR)/profile.json"; status=$$?; \
+	  $(NIGHTLY_ENV) ./bin/failcraft down --purge --yes; cleanup=$$?; \
+	  if [ $$status -ne 0 ]; then exit $$status; fi; exit $$cleanup
+	cd cli && FAILCRAFT_PROFILE="$(NIGHTLY_DIR)/profile.json" FAILCRAFT_ACCURACY_OUT="$(NIGHTLY_DIR)/accuracy.jsonl" \
+	  go test -tags e2e -count=1 -timeout 45m ./e2e/...; gate=$$?; \
+	  go run ./cmd/accuracy-report -in "$(NIGHTLY_DIR)/accuracy.jsonl" -history "$(NIGHTLY_DIR)/accuracy-history.jsonl" \
+	    -summary "$(NIGHTLY_DIR)/summary.md" || exit 1; exit $$gate

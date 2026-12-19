@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gofrs/flock"
+
 	"github.com/chinmay29hub/failcraft/cli/internal/docker"
 )
 
@@ -149,6 +151,35 @@ func LoadState(home, sim string) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
+	s, err := readState(dir, sim)
+	if err != nil || s.Secrets.hasAsyncSecrets() {
+		return s, err
+	}
+	// A second CLI may be loading the same legacy state. Reread under the upgrade lock so
+	// each process uses the credentials that were persisted by the first successful upgrade.
+	lock := flock.New(filepath.Join(dir, "stack.json.lock"), flock.SetPermissions(0o600))
+	if err := lock.Lock(); err != nil {
+		return State{}, fmt.Errorf("lock legacy stack credentials: %w", err)
+	}
+	defer func() { _ = lock.Close() }()
+	s, err = readState(dir, sim)
+	if err != nil || s.Secrets.hasAsyncSecrets() {
+		return s, err
+	}
+	if err := s.Secrets.fillAsyncSecrets(); err != nil {
+		return State{}, err
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		return State{}, err
+	}
+	if err := writeAtomic(dir, "stack.json", append(b, '\n')); err != nil {
+		return State{}, fmt.Errorf("persist upgraded stack credentials: %w", err)
+	}
+	return s, nil
+}
+
+func readState(dir, sim string) (State, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "stack.json")) //nolint:gosec // dir is built from a validated sim id
 	if errors.Is(err, fs.ErrNotExist) {
 		return State{}, fmt.Errorf("%s: %w", sim, ErrNoStack)

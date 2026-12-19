@@ -278,8 +278,7 @@ fn flow_pooler_restart_aborts_live_sql_without_a_connection_outage() {
     }
 }
 
-#[test]
-fn flow_order_store_faults_preserve_separate_valkey_stock() {
+fn split_order_store_design() -> Value {
     let mut pg = common::pg_box(
         "order-db",
         json!({"kind":"conditional_update"}),
@@ -293,14 +292,19 @@ fn flow_order_store_faults_preserve_separate_valkey_stock() {
         "script_time":{"kind":"constant","ns":5_000_000},
         "strategy":{"kind":"lua_reservation"}
     });
-    let design = common::design(
+    common::design(
         vec![common::buyers(), common::checkout_box("checkout"), kv, pg],
         &[
             ("buyers", "checkout", "http"),
             ("checkout", "kv", "stock_store"),
             ("checkout", "order-db", "order_store"),
         ],
-    );
+    )
+}
+
+#[test]
+fn flow_order_store_faults_preserve_separate_valkey_stock() {
+    let design = split_order_store_design();
     let confirmed = r#"orders_confirmed_total{sku="sku-0"}"#;
     let unavailable = r#"errors_total{box="checkout",code="unavailable"}"#;
     let buyer_error = r#"requests_total{box="buyers",outcome="error"}"#;
@@ -397,6 +401,408 @@ fn flow_order_store_faults_preserve_separate_valkey_stock() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn flow_order_store_retry_retains_the_valkey_claim_until_terminal_result() {
+    let restart = |at_ms| json!({"at_ms":at_ms,"target":"order_store","kind":{"kind":"restart"}});
+    let down = |duration_ms| json!({"at_ms":350,"target":"order_store","kind":{"kind":"down","duration_ms":duration_ms}});
+    let terminal_restart =
+        json!({"at_ms":575,"target":"order_store","kind":{"kind":"restart","duration_ms":250}});
+    for (faults, backoff_ms, expected_confirmed, expected_failed_tries) in [
+        (vec![restart(530)], 20, 12, 4),
+        (vec![restart(530), terminal_restart], 20, 8, 8),
+        (vec![down(450)], 20, 8, 8),
+        (vec![down(250)], 120, 12, 4),
+    ] {
+        let mut design = split_order_store_design();
+        design["boxes"][1]["retry"] =
+            json!({"max_attempts":2,"backoff":{"kind":"fixed","ms":backoff_ms}});
+        let mut scenario = common::scenario(12, 100, 1);
+        scenario["buyers"]["arrival"] =
+            json!({"kind":"waves","count":3,"window_ms":1,"gap_ms":499});
+        scenario["faults"] = json!(faults);
+        let mut req = common::request(design, scenario, "000000000000002a", 2200);
+        req.options.bucket_ms = 5;
+        let exact = common::run(&req);
+        req.engine = failcraft_schema::EngineKind::Flow;
+        let flow = common::run_flow(&req);
+
+        assert_eq!(
+            counter(&exact, r#"orders_confirmed_total{sku="sku-0"}"#),
+            expected_confirmed
+        );
+        let facts = flow.engine.model().facts();
+        assert!(
+            (facts.confirmed - expected_confirmed as f64).abs() < 0.001,
+            "{faults:?} confirmed {}",
+            facts.confirmed
+        );
+        let expected_stock = exact.engine.model().stock_view(0).true_remaining as f64;
+        for stock in [facts.truth, facts.cache_value.unwrap()] {
+            assert!(
+                (stock - expected_stock).abs() < 0.001,
+                "{faults:?} stock {stock}"
+            );
+        }
+        // Aggregate admission can leave some of the initial wave outside a short fault window.
+        let sql_tolerance = if expected_confirmed == 12 { 2 } else { 1 };
+        for (counter_name, expected, tolerance) in [
+            (r#"requests_total{box="kv",outcome="reserved"}"#, 12, 1),
+            (r#"retries_total{box="checkout"}"#, 4, sql_tolerance),
+            (
+                r#"errors_total{box="checkout",code="unavailable"}"#,
+                expected_failed_tries,
+                sql_tolerance,
+            ),
+            (
+                r#"requests_total{box="buyers",outcome="error"}"#,
+                12 - expected_confirmed,
+                0,
+            ),
+        ] {
+            assert_eq!(
+                counter(&exact, counter_name),
+                expected,
+                "{faults:?} {counter_name}"
+            );
+            let modeled = flow.counters.get(counter_name).copied().unwrap_or(0);
+            assert!(
+                modeled.abs_diff(expected) <= tolerance,
+                "{faults:?} {counter_name} {modeled}"
+            );
+        }
+        let backoff_interval = if faults[0]["kind"]["kind"] == "restart" {
+            Some((530, 545))
+        } else if expected_confirmed == 12 {
+            Some((590, 610))
+        } else {
+            None
+        };
+        if let Some((held, retrying)) = backoff_interval {
+            for buckets in [&exact.buckets, &flow.buckets] {
+                let stock_at = |ms: u64| {
+                    buckets
+                        .iter()
+                        .find(|b| b.end_ns == ms * 1_000_000)
+                        .unwrap()
+                        .gauges[r#"stock_true{sku="sku-0"}"#]
+                };
+                assert!(stock_at(held) < 96.0, "claim held for SQL attempt");
+                assert!(
+                    stock_at(retrying) <= stock_at(held) + 0.001,
+                    "retained through backoff"
+                );
+                assert!(
+                    (stock_at(850) - (expected_stock + 4.0)).abs() < 0.001,
+                    "after retry settles"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn flow_paid_checkout_settles_separate_sql_writes_across_restart() {
+    const CAPTURED: &str = r#"requests_total{box="pay",outcome="captured"}"#;
+    const DECLINED: &str = r#"requests_total{box="pay",outcome="failed"}"#;
+    const SQL_COMMIT: &str = r#"requests_total{box="order-db",outcome="commit"}"#;
+    const SQL_RETRY: &str = r#"retries_total{box="checkout"}"#;
+    for (at_ms, duration_ms, backoff_ms, settle_start_ms, declined, buyer_timeout, outcome) in [
+        (30, 0, 0, 0, false, 500, "error"),
+        (185, 0, 0, 185, false, 500, "ok"),
+        (185, 0, 0, 185, true, 500, "payment_failed"),
+        (185, 100, 0, 285, true, 250, "timeout"),
+        (185, 0, 80, 265, false, 500, "ok"),
+        (185, 100, 80, 345, true, 375, "timeout"),
+    ] {
+        let mut design = common::with_pay(
+            split_order_store_design(),
+            100_000_000,
+            if declined { 1.0 } else { 0.0 },
+            2000,
+        );
+        design["boxes"][1]["threads_per_replica"] = json!(32);
+        design["boxes"][1]["pool_size"] = json!(32);
+        if backoff_ms > 0 {
+            design["boxes"][1]["retry"]["backoff"] = json!({"kind":"fixed","ms":backoff_ms});
+        }
+        let mut scenario = common::scenario(4, 100, 1);
+        scenario["buyers"]["timeout_ms"] = json!(buyer_timeout);
+        scenario["faults"] = json!([{
+            "at_ms":at_ms,"target":"order_store","kind":{"kind":"restart","duration_ms":duration_ms}
+        }]);
+        let mut req = common::request(design, scenario, "000000000000002a", 1000);
+        req.options.bucket_ms = 5;
+        let exact = common::run(&req);
+        req.engine = failcraft_schema::EngineKind::Flow;
+        let flow = common::run_flow(&req);
+        let stock = exact.engine.model().stock_view(0);
+        let modeled = flow.engine.model().facts();
+        let payment_started = at_ms > 30;
+        let expected_confirmed = if payment_started && !declined { 4 } else { 0 };
+        assert_eq!(stock.confirmed, expected_confirmed, "{outcome}");
+        assert!(
+            (modeled.confirmed - stock.confirmed as f64).abs() < 0.001,
+            "{outcome}"
+        );
+        assert_eq!(
+            stock.true_remaining,
+            100 - expected_confirmed as i64,
+            "{outcome}"
+        );
+        for model_stock in [modeled.truth, modeled.cache_value.unwrap()] {
+            assert!(
+                (model_stock - stock.true_remaining as f64).abs() < 0.001,
+                "{outcome} stock {model_stock}"
+            );
+        }
+
+        let buyer_reply = format!(r#"requests_total{{box="buyers",outcome="{outcome}"}}"#);
+        for (key, expected) in [
+            (CAPTURED, if payment_started && !declined { 4 } else { 0 }),
+            (DECLINED, if payment_started && declined { 4 } else { 0 }),
+            (SQL_COMMIT, if payment_started { 8 } else { 0 }),
+            (buyer_reply.as_str(), 4),
+        ] {
+            assert_eq!(counter(&exact, key), expected, "{outcome} {key}");
+            let actual = flow.counters.get(key).copied().unwrap_or(0);
+            assert!(
+                actual.abs_diff(expected) <= u64::from(expected > 0),
+                "{outcome} {key} {actual}"
+            );
+        }
+        let exact_retries = counter(&exact, SQL_RETRY);
+        let flow_retries = flow.counters.get(SQL_RETRY).copied().unwrap_or(0);
+        if payment_started {
+            assert!(
+                exact_retries >= 4 && flow_retries >= 3,
+                "{outcome} SQL retries"
+            );
+            for buckets in [&exact.buckets, &flow.buckets] {
+                let recovery_ns: u64 = settle_start_ms * 1_000_000;
+                let stock_before_commit = buckets
+                    .iter()
+                    .find(|b| b.end_ns == recovery_ns + 30_000_000)
+                    .unwrap();
+                assert!(
+                    (stock_before_commit.gauges[r#"stock_true{sku="sku-0"}"#] - 96.0).abs() < 0.001,
+                    "{outcome} claim while settlement retries"
+                );
+                assert!(
+                    buckets.iter().any(|b| {
+                        b.start_ns >= recovery_ns + 50_000_000
+                            && b.start_ns < recovery_ns + 65_000_000
+                            && b.counters.contains_key(SQL_COMMIT)
+                    }),
+                    "{outcome} settlement commit timing"
+                );
+            }
+            if backoff_ms > 0 {
+                let expected_retries = if duration_ms == 0 { 4 } else { 8 };
+                assert_eq!(
+                    exact_retries, expected_retries,
+                    "{outcome} fixed SQL retries"
+                );
+                assert!(
+                    flow_retries.abs_diff(expected_retries) <= 1,
+                    "{outcome} fixed SQL retries {flow_retries}"
+                );
+                let mut expected_retry_buckets = vec![at_ms as u64];
+                if duration_ms > 0 {
+                    expected_retry_buckets.push((at_ms + backoff_ms) as u64);
+                }
+                for buckets in [&exact.buckets, &flow.buckets] {
+                    let retry_buckets: Vec<_> = buckets
+                        .iter()
+                        .filter(|b| b.counters.contains_key(SQL_RETRY))
+                        .map(|b| b.start_ns / 1_000_000)
+                        .collect();
+                    assert_eq!(
+                        retry_buckets, expected_retry_buckets,
+                        "{outcome} SQL retry cadence"
+                    );
+                }
+            }
+        } else {
+            assert_eq!((exact_retries, flow_retries), (0, 0));
+        }
+    }
+}
+
+#[test]
+fn flow_paid_checkout_preserves_exponential_settlement_cadence() {
+    const CAPTURED: &str = r#"requests_total{box="pay",outcome="captured"}"#;
+    const DECLINED: &str = r#"requests_total{box="pay",outcome="failed"}"#;
+    const SQL_RETRY: &str = r#"retries_total{box="checkout"}"#;
+    const SQL_COMMIT: &str = r#"requests_total{box="order-db",outcome="commit"}"#;
+    const STOCK: &str = r#"stock_true{sku="sku-0"}"#;
+    let restart = |at_ms, duration_ms| json!({"at_ms":at_ms,"target":"order_store","kind":{"kind":"restart","duration_ms":duration_ms}});
+    for (name, declined, buyer_timeout, faults, retry_ms, commit_ms) in [
+        (
+            "capture",
+            false,
+            500,
+            vec![restart(185, 0)],
+            &[185][..],
+            320,
+        ),
+        (
+            "decline-cap",
+            true,
+            375,
+            vec![restart(185, 480)],
+            &[185, 265, 425, 585][..],
+            800,
+        ),
+        (
+            "capture-interrupted-retry",
+            false,
+            700,
+            vec![restart(185, 0), restart(280, 0)],
+            &[185, 280][..],
+            495,
+        ),
+        (
+            "decline-paused-retry",
+            true,
+            375,
+            vec![
+                restart(185, 0),
+                json!({"at_ms":275,"target":"order_store","kind":{"kind":"pause","duration_ms":120}}),
+            ],
+            &[185][..],
+            440,
+        ),
+    ] {
+        let mut design = common::with_pay(
+            split_order_store_design(),
+            100_000_000,
+            if declined { 1.0 } else { 0.0 },
+            2000,
+        );
+        design["boxes"][1]["threads_per_replica"] = json!(32);
+        design["boxes"][1]["pool_size"] = json!(32);
+        design["boxes"][1]["retry"]["backoff"] =
+            json!({"kind":"exponential","base_ms":80,"cap_ms":160});
+        let mut scenario = common::scenario(4, 100, 1);
+        scenario["buyers"]["timeout_ms"] = json!(buyer_timeout);
+        scenario["faults"] = json!(faults);
+        let mut req = common::request(design, scenario, "000000000000002a", 1100);
+        req.options.bucket_ms = 5;
+        let exact = common::run(&req);
+        req.engine = failcraft_schema::EngineKind::Flow;
+        let flow = common::run_flow(&req);
+        let stock = exact.engine.model().stock_view(0);
+        let facts = flow.engine.model().facts();
+        let confirmed = if declined { 0 } else { 4 };
+        assert_eq!(stock.confirmed, confirmed, "{name}");
+        assert!((facts.confirmed - confirmed as f64).abs() < 0.001, "{name}");
+        assert_eq!(stock.true_remaining, 100 - confirmed as i64, "{name}");
+        for remaining in [facts.truth, facts.cache_value.unwrap()] {
+            assert!(
+                (remaining - stock.true_remaining as f64).abs() < 0.001,
+                "{name}"
+            );
+        }
+
+        let reply = if declined { "timeout" } else { "ok" };
+        let reply = format!(r#"requests_total{{box="buyers",outcome="{reply}"}}"#);
+        for (key, expected) in [
+            (CAPTURED, confirmed),
+            (DECLINED, 4 - confirmed),
+            (SQL_COMMIT, 8),
+            (SQL_RETRY, retry_ms.len() as u64 * 4),
+            (reply.as_str(), 4),
+        ] {
+            assert_eq!(counter(&exact, key), expected, "{name} {key}");
+            let modeled = flow.counters.get(key).copied().unwrap_or(0);
+            assert!(
+                modeled.abs_diff(expected) <= u64::from(expected > 0),
+                "{name} {key} {modeled}"
+            );
+        }
+        for (engine, buckets) in [("Exact", &exact.buckets), ("Flow", &flow.buckets)] {
+            let retried: Vec<_> = buckets
+                .iter()
+                .filter(|bucket| bucket.counters.contains_key(SQL_RETRY))
+                .map(|bucket| bucket.start_ns / 1_000_000)
+                .collect();
+            assert_eq!(retried, retry_ms, "{name} retry buckets");
+            let before = buckets
+                .iter()
+                .find(|bucket| bucket.end_ns / 1_000_000 == commit_ms - 10)
+                .unwrap();
+            assert_eq!(
+                before.gauges[STOCK].round(),
+                96.0,
+                "{name} {engine} held stock, got {}",
+                before.gauges[STOCK]
+            );
+            let committed = buckets
+                .iter()
+                .find(|bucket| bucket.start_ns / 1_000_000 == commit_ms)
+                .unwrap();
+            assert_eq!(
+                committed.counters.get(SQL_COMMIT),
+                Some(&4),
+                "{name} settlement commit"
+            );
+        }
+    }
+}
+
+#[test]
+fn flow_paid_checkout_keeps_settlement_retries_across_local_pool_waits() {
+    const SQL_RETRY: &str = r#"retries_total{box="checkout"}"#;
+    const SQL_COMMIT: &str = r#"requests_total{box="order-db",outcome="commit"}"#;
+    const DECLINED: &str = r#"requests_total{box="pay",outcome="failed"}"#;
+    const STOCK: &str = r#"stock_true{sku="sku-0"}"#;
+    let mut design = common::with_pay(split_order_store_design(), 100_000_000, 1.0, 2000);
+    design["boxes"][1]["threads_per_replica"] = json!(32);
+    design["boxes"][1]["pool_size"] = json!(2);
+    design["boxes"][1]["retry"]["backoff"] =
+        json!({"kind":"exponential","base_ms":80,"cap_ms":160});
+    let mut scenario = common::scenario(4, 100, 1);
+    scenario["buyers"]["timeout_ms"] = json!(1000);
+    scenario["faults"] = json!([{
+        "at_ms":225,"target":"order_store","kind":{"kind":"restart","duration_ms":300}
+    }]);
+    let mut req = common::request(design, scenario, "000000000000002a", 1500);
+    req.options.bucket_ms = 5;
+    let exact = common::run(&req);
+    req.engine = failcraft_schema::EngineKind::Flow;
+    let flow = common::run_flow(&req);
+    assert_eq!(exact.engine.model().stock_view(0).true_remaining, 100);
+    let facts = flow.engine.model().facts();
+    assert!((facts.truth - 100.0).abs() < 0.001);
+    assert!((facts.cache_value.unwrap() - 100.0).abs() < 0.001);
+    assert_eq!(counter(&exact, SQL_COMMIT), 8);
+    assert_eq!(flow.counters.get(SQL_COMMIT), Some(&8));
+    assert_eq!(counter(&exact, DECLINED), 4);
+    let modeled_declines = flow.counters.get(DECLINED).copied().unwrap_or(0);
+    assert!(modeled_declines.abs_diff(4) <= 1);
+    for buckets in [&exact.buckets, &flow.buckets] {
+        for at_ms in [225, 305, 465] {
+            assert!(buckets.iter().any(|bucket| {
+                bucket.start_ns / 1_000_000 == at_ms && bucket.counters.contains_key(SQL_RETRY)
+            }));
+        }
+        let before_recovery = buckets
+            .iter()
+            .find(|bucket| bucket.end_ns / 1_000_000 == 525)
+            .unwrap();
+        assert!(before_recovery.gauges[STOCK].round() <= 98.0);
+    }
+    for kind in ["full_jitter", "decorrelated_jitter"] {
+        req.params["design"]["boxes"][1]["retry"]["backoff"] =
+            json!({"kind":kind,"base_ms":80,"cap_ms":160});
+        let error = common::try_build_flow(&req).err().expect("jitter guard");
+        assert!(
+            error.contains("no, fixed, or exponential SQL backoff"),
+            "{error}"
+        );
     }
 }
 

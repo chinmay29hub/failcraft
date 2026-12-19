@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -50,6 +51,50 @@ func TestParseStrategyAndIsolation(t *testing.T) {
 	for _, s := range []string{"", "read committed", "read_uncommitted", "snapshot"} {
 		if got, err := ParseIsolation(s); err == nil {
 			t.Errorf("ParseIsolation(%q) = %q, want an error", s, got)
+		}
+	}
+}
+
+func TestStrategyParsesNewKinds(t *testing.T) {
+	for _, raw := range []string{
+		`{"kind":"group_commit","max_batch":32,"max_wait_us":500}`,
+		`{"kind":"group_commit","max_batch":1,"max_wait_us":0}`,
+		`{"kind":"bucketed","buckets":8,"probes":1}`,
+		`{"kind":"row_per_unit","on_empty":"wait_locked"}`,
+		`{"kind":"lua_reservation"}`,
+	} {
+		if _, err := ParseStrategy(json.RawMessage(raw)); err != nil {
+			t.Errorf("ParseStrategy(%s): %v", raw, err)
+		}
+	}
+	for raw, want := range map[string]string{
+		`{"kind":"group_commit","max_batch":0,"max_wait_us":500}`: "max_batch must be in 1..4096",
+		`{"kind":"group_commit","max_batch":32}`:                  "max_wait_us must be a u32",
+		`{"kind":"bucketed","buckets":8,"probes":9}`:              "probes must be ≤ buckets",
+		`{"kind":"bucketed","buckets":8,"probes":0}`:              "probes must be positive",
+		`{"kind":"row_per_unit","on_empty":"nope"}`:               "on_empty must be sold_out or wait_locked",
+		`{"kind":"kv_decr"}`:                                      "strategy kv_decr runs for real in a later phase",
+	} {
+		if _, err := ParseStrategy(json.RawMessage(raw)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("ParseStrategy(%s) = %v, want error containing %q", raw, err, want)
+		}
+	}
+}
+
+func TestKVCommitFailureClassification(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		known bool
+	}{
+		{pgx.ErrTxCommitRollback, true},
+		{&pgconn.PgError{Code: "40001"}, true},
+		{&pgconn.PgError{Code: "23505"}, true},
+		{&pgconn.PgError{Code: "40003"}, false},
+		{&pgconn.PgError{Code: "57P01"}, false},
+		{context.DeadlineExceeded, false},
+	} {
+		if known := knownCommitFailure(tc.err); known != tc.known {
+			t.Errorf("knownCommitFailure(%v) = %t; want %t", tc.err, known, tc.known)
 		}
 	}
 }

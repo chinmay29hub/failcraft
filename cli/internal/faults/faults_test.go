@@ -114,6 +114,51 @@ func TestCancelBeforeApplyDoesNothing(t *testing.T) {
 	}
 }
 
+type failoverStock struct {
+	calls *[]string
+}
+
+func (s *failoverStock) Values(_ context.Context, _ []string) (map[string]int64, error) {
+	*s.calls = append(*s.calls, "read primary")
+	return map[string]int64{"sku-a": 6, "sku-b": 5}, nil
+}
+
+func (s *failoverStock) PromoteFirst(context.Context, []string) (map[string]int64, error) {
+	*s.calls = append(*s.calls, "promote replica", "read replica", "redirect stock route")
+	return map[string]int64{"sku-a": 9, "sku-b": 2}, nil
+}
+
+func TestFailoverSequence(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	var calls []string
+	var metric string
+	var lost uint64
+	x := Executor{
+		Project: "p", Valkey: &failoverStock{calls: &calls}, SKUs: []string{"sku-a", "sku-b"},
+		Targets: map[string]Target{"stock_store": {ReplicatedValkey: "kv"}},
+		Docker: docker.Client{Exec: func(_ context.Context, _ io.Writer, args ...string) ([]byte, error) {
+			calls = append(calls, strings.Join(args, " "))
+			return nil, nil
+		}},
+		Counter: func(id string, n uint64) {
+			metric, lost = id, n
+			cancel() // the driver cancels its faults at the end of the load
+		},
+	}
+	got := x.Run(ctx, time.Now(), []Fault{{Role: "stock_store", Kind: "failover"}})
+	want := []string{"read primary", "compose -p p kill -s SIGKILL kv", "promote replica", "read replica", "redirect stock route", "compose -p p start kv"}
+	if !slices.Equal(calls, want) {
+		t.Errorf("calls = %v, want %v", calls, want)
+	}
+	if metric != `failover_lost_writes_total{box="kv"}` || lost != 3 {
+		t.Errorf("counter %s = %d, want three lost writes for kv", metric, lost)
+	}
+	if len(got) != 2 || got[0].Kind != "failover" || got[1].Kind != "start" || got[0].Error != "" || got[1].Error != "" {
+		t.Errorf("applied: %+v", got)
+	}
+}
+
 func TestKindsApplyAndRevert(t *testing.T) {
 	x, fd, got := newExec(t)
 	applied := x.Run(t.Context(), time.Now(), []Fault{
@@ -246,18 +291,20 @@ func TestFromScenario(t *testing.T) {
 	const pause = `{"at_ms":500,"target":"stock_store","kind":{"kind":"pause","duration_ms":1000}}`
 	const latency = `{"at_ms":1500,"target":"payment_provider","kind":{"kind":"latency","duration_ms":300,"latency_ms":20,"jitter_ms":2}}`
 	const restart = `{"at_ms":2000,"target":"stock_store","kind":{"kind":"restart","duration_ms":500}}`
-	fs, err = FromScenario([]byte(`{"faults":[` + pause + "," + latency + "," + restart + `]}`))
+	const failover = `{"at_ms":900,"target":"stock_store","kind":{"kind":"failover"}}`
+	fs, err = FromScenario([]byte(`{"faults":[` + pause + "," + latency + "," + restart + "," + failover + `]}`))
 	want := []Fault{
 		{AtMS: 500, Role: "stock_store", Kind: "pause", DurationMS: 1000},
 		{AtMS: 1500, Role: "payment_provider", Kind: "latency", DurationMS: 300, LatencyMS: 20, JitterMS: 2},
 		{AtMS: 2000, Role: "stock_store", Kind: "restart", DurationMS: 500},
+		{AtMS: 900, Role: "stock_store", Kind: "failover"},
 	}
 	if err != nil || !slices.Equal(fs, want) {
 		t.Fatalf("FromScenario = %+v, %v; want %+v", fs, err, want)
 	}
 	for _, tc := range []struct{ name, list, want string }{
-		{"simulation only", `[` + pause + `,{"at_ms":900,"target":"stock_store","kind":{"kind":"failover"}}]`,
-			"fault 1: kind failover is simulation only (real mode runs latency, down, pause, kill, restart)"},
+		{"failover duration", `[{"at_ms":900,"target":"stock_store","kind":{"kind":"failover","duration_ms":5}}]`,
+			`fault 0: json: unknown field "duration_ms"`},
 		{"unknown param", `[{"at_ms":1,"target":"stock_store","kind":{"kind":"pause","duration_ms":1,"loss_pct":2}}]`,
 			`fault 0: json: unknown field "loss_pct"`},
 		{"flat kind", `[{"at_ms":1,"target":"stock_store","kind":"kill"}]`, "fault 0:"},
@@ -327,5 +374,27 @@ func TestValidateRefusesContainerFaultsOnOwnStore(t *testing.T) {
 		{Role: "payment_provider", Kind: "pause", DurationMS: 1}}
 	if err := Validate(good, own); err != nil {
 		t.Errorf("latency, down and a payment pause: %v", err)
+	}
+}
+
+func TestValidateFailoverTarget(t *testing.T) {
+	fault := []Fault{{Role: "stock_store", Kind: "failover"}}
+	store := os.DirFS("../../../testdata/flashsale")
+	for _, preset := range []string{"4", "8"} {
+		_, raw, err := flashsale.ResolveDesign(store, preset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := flashsale.ParseDesign(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = Validate(fault, TargetsFor(d, false))
+		if preset == "8" && err != nil {
+			t.Errorf("replicated Valkey: %v", err)
+		}
+		if preset == "4" && (err == nil || !strings.Contains(err.Error(), "failover needs a cache_kv with async replication on role stock_store")) {
+			t.Errorf("Postgres: %v", err)
+		}
 	}
 }

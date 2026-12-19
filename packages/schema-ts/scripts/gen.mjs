@@ -11,6 +11,7 @@ const outFile = new URL("../src/generated.ts", import.meta.url);
 // run-request and run-summary roots then replace.
 const names = [
   "run-file",
+  "profile",
   "design-file",
   "run-request",
   "run-update",

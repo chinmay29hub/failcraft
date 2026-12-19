@@ -1,3 +1,4 @@
+import { Analytics } from "@vercel/analytics/next";
 import { GeistMono } from "geist/font/mono";
 import { GeistSans } from "geist/font/sans";
 import type { Metadata, Viewport } from "next";
@@ -11,7 +12,7 @@ export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: { default: "Failcraft: break systems on purpose", template: "%s · Failcraft" },
   description:
-    "Failcraft is a set of interactive simulations for experienced engineers. Rebuild a real incident from smart boxes, run it in your browser, and see exactly where correctness breaks.",
+    "Rebuild real engineering incidents in your browser. Run deterministic simulations to see where stock, payment, and fairness guarantees break.",
   openGraph: {
     siteName: "Failcraft",
     type: "website",
@@ -36,6 +37,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <TopBar />
         <main id="main">{children}</main>
         <SiteFooter />
+        {process.env.NEXT_PUBLIC_FAILCRAFT_ANALYTICS === "1" && <Analytics />}
       </body>
     </html>
   );

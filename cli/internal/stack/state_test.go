@@ -1,21 +1,26 @@
 package stack
 
 import (
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/chinmay29hub/failcraft/cli/internal/docker"
 )
 
+var fakeAsyncSecrets = Secrets{PGSuper: "aa", PGApp: "bb", Valkey: "cc", RabbitMQ: "dd", GateKey: strings.Repeat("ee", 32)}
+
 func TestStateFilesArePrivate(t *testing.T) {
 	home := t.TempDir()
 	s := State{Sim: "flashsale", DesignID: "01-naive-rmw", Project: "failcraft-flashsale", Design: []byte(`{"boxes":[]}`), //nolint:gosec // a fake DSN
 		Secrets: Secrets{PGSuper: "aa", PGApp: "bb"}, OwnPostgres: "postgres://u:pw@127.0.0.1/d", CreatedAt: time.Unix(1700000000, 0).UTC()}
+	s.Secrets = fakeAsyncSecrets
 	if err := SaveState(home, s); err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +53,55 @@ func TestStateFilesArePrivate(t *testing.T) {
 func TestLoadStateMissingIsErrNoStack(t *testing.T) {
 	if _, err := LoadState(t.TempDir(), "flashsale"); !errors.Is(err, ErrNoStack) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSecretsGeneratedOnLoad(t *testing.T) {
+	home := t.TempDir()
+	s := State{Sim: "flashsale", Secrets: Secrets{PGSuper: "old-super", PGApp: "old-app", GateKey: strings.Repeat("ee", 16)}}
+	if err := SaveState(home, s); err != nil {
+		t.Fatal(err)
+	}
+	var group sync.WaitGroup
+	results := make(chan Secrets, 8)
+	for range 8 {
+		group.Go(func() {
+			got, err := LoadState(home, s.Sim)
+			if err != nil {
+				t.Errorf("load legacy state: %v", err)
+				return
+			}
+			results <- got.Secrets
+		})
+	}
+	group.Wait()
+	close(results)
+	persisted, err := readState(Dir(home, s.Sim), s.Sim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Secrets.PGSuper != s.Secrets.PGSuper || persisted.Secrets.PGApp != s.Secrets.PGApp {
+		t.Fatal("legacy database credentials changed")
+	}
+	for _, val := range []string{persisted.Secrets.Valkey, persisted.Secrets.RabbitMQ} {
+		if decoded, err := hex.DecodeString(val); err != nil || len(decoded) != 16 {
+			t.Fatal("missing or malformed async credential")
+		}
+	}
+	if !persisted.Secrets.gateKeyValid() {
+		t.Fatal("gate key was not upgraded to 32 bytes")
+	}
+	for got := range results {
+		if got != persisted.Secrets {
+			t.Fatal("concurrent reader did not receive the persisted credentials")
+		}
+	}
+	if got, err := LoadState(home, s.Sim); err != nil || got.Secrets != persisted.Secrets {
+		t.Fatal("later load did not keep the persisted credentials")
+	}
+	info, err := os.Stat(filepath.Join(Dir(home, s.Sim), "stack.json"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatal("upgraded state is not available with private permissions")
 	}
 }
 
@@ -149,7 +203,7 @@ func TestLoadStateCorruptIsDistinct(t *testing.T) {
 
 func TestKubeStateAndManifests(t *testing.T) {
 	home := t.TempDir()
-	s := State{Sim: "flashsale", Project: "failcraft-flashsale", Design: []byte(`{}`), Target: "k8s",
+	s := State{Sim: "flashsale", Project: "failcraft-flashsale", Design: []byte(`{}`), Target: "k8s", Secrets: fakeAsyncSecrets,
 		Kube: &KubeState{Cluster: "failcraft-flashsale", Namespace: "failcraft-flashsale", Profile: "lean", EntryPort: 41000, Addons: []string{"envoy-gateway", "metrics-server"}}}
 	if err := SaveState(home, s); err != nil {
 		t.Fatal(err)

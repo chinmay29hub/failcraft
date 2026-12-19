@@ -254,3 +254,30 @@ func TestEnvironmentKubernetesOmitted(t *testing.T) {
 		t.Fatalf("round trip: got %+v want %+v", got.Kubernetes, want.Kubernetes)
 	}
 }
+
+func TestRunFileDecodesCalibrationFields(t *testing.T) {
+	base := `{"schema_version":1,"mode":"real","request":{"schema_version":1,"sim":"flashsale","engine":"exact","seed":"000000000000002a","duration_ms":1000,"params":{}},"summary":{"engine_version":"test","sim":"flashsale","seed":"000000000000002a","end_time_ns":1000000000,"events_processed":1,"truncated":false,"result_hash":"result","output_hash":"output","sim_summary":{}},"buckets":[]}`
+	fields := `,"profile":{"id":"published","name":"Published defaults","source":"published","created":"2026-11-29T00:00:00Z"},"predictions":[{"engine":"exact","engine_version":"test","result_hash":"prediction","metrics":[{"metric":"orders_confirmed","predicted":12,"measured":10,"accuracy":0.83}]}]}`
+	for _, raw := range []string{base, strings.TrimSuffix(base, "}") + fields} {
+		decoder := json.NewDecoder(strings.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		var run RunFile
+		if err := decoder.Decode(&run); err != nil {
+			t.Fatal(err)
+		}
+		out, err := json.Marshal(run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var from, to map[string]any
+		if err := json.Unmarshal([]byte(raw), &from); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(out, &to); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(from, to) {
+			t.Fatalf("run file changed on round trip: %s", out)
+		}
+	}
+}

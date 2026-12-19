@@ -46,6 +46,115 @@ func RealMetricIDs(d flashsale.Design, skus []string) []string {
 			ids = append(ids, flashsale.MetricID(n, "sku", s))
 		}
 	}
+	ids = append(ids, asyncMetricIDs(d, skus)...)
+	for _, box := range d.Boxes {
+		switch box.Kind {
+		case "deployment":
+			ids = append(ids,
+				flashsale.MetricID("pods", "box", box.ID, "state", "ready"),
+				flashsale.MetricID("pods_desired", "box", box.ID),
+				flashsale.MetricID("restarts_total", "box", box.ID),
+			)
+		case "autoscaler":
+			ids = append(ids,
+				flashsale.MetricID("hpa_desired", "box", box.ID),
+				flashsale.MetricID("hpa_metric_pct", "box", box.ID),
+			)
+		}
+	}
+	return append(ids, admissionMetricIDs(d, b, c)...)
+}
+
+func admissionMetricIDs(d flashsale.Design, buyers, checkout string) []string {
+	var ids []string
+	add := func(box string, names ...string) {
+		for _, name := range names {
+			ids = append(ids, flashsale.MetricID(name, "box", box))
+		}
+	}
+	outcomes := func(box string, names ...string) {
+		for _, name := range names {
+			ids = append(ids, flashsale.MetricID("requests_total", "box", box, "outcome", name))
+		}
+	}
+	byActor := func(box, metric string) {
+		for _, who := range []string{"human", "bot"} {
+			ids = append(ids, flashsale.MetricID(metric, "box", box, "who", who))
+		}
+	}
+	var gated bool
+	for _, box := range d.Boxes {
+		switch box.Kind {
+		case "waiting_room":
+			gated = true
+			add(box.ID, "queue_depth", "active_sessions", "overshoot", "admitted_total", "sessions_expired_total", "wait_ns")
+		case "lottery":
+			gated = true
+			outcomes(box.ID, "entered", "pass", "not_selected", "token_expired")
+			add(box.ID, "entries_total", "losers_total")
+			byActor(box.ID, "tokens_issued_total")
+		case "bot_filter":
+			gated = true
+			outcomes(box.ID, "pass", "deny", "challenge", "tarpit")
+			add(box.ID, "abandoned_total")
+			byActor(box.ID, "blocked_total")
+		case "bots":
+			outcomes(box.ID, buyerOutcomes...)
+			outcomes(box.ID, "entered", "not_selected", "blocked")
+		}
+	}
+	if gated {
+		outcomes(buyers, "entered", "not_selected", "blocked")
+		outcomes(checkout, "blocked")
+	}
+	return ids
+}
+
+func asyncMetricIDs(d flashsale.Design, skus []string) []string {
+	var ids []string
+	add := func(box string, names ...string) {
+		for _, name := range names {
+			ids = append(ids, flashsale.MetricID(name, "box", box))
+		}
+	}
+	for _, box := range d.Boxes {
+		switch box.Kind {
+		case "cache_kv":
+			add(box.ID, "queue_depth", "failover_lost_writes_total")
+			for _, outcome := range []string{"reserved", "sold_out"} {
+				ids = append(ids, flashsale.MetricID("requests_total", "box", box.ID, "outcome", outcome))
+			}
+			for _, sku := range skus {
+				ids = append(ids, flashsale.MetricID("stock_drift", "sku", sku))
+			}
+		case "queue_stream":
+			add(box.ID, "queue_depth", "inflight", "published_total", "dead_letters_total")
+		case "connection_pooler":
+			add(box.ID, "server_connections", "client_connections")
+		case "outbox_relay":
+			add(box.ID, "outbox_pending", "published_total")
+		case "reservation_expiry":
+			add(box.ID, "expired_total")
+		case "worker":
+			add(box.ID, "crashes_total", "latency_ns")
+			for _, outcome := range []string{"ok", "failed", "duplicate", "poison"} {
+				ids = append(ids, flashsale.MetricID("requests_total", "box", box.ID, "outcome", outcome))
+			}
+		case "reconciler":
+			for _, kind := range []string{"stock", "confirm", "cancel", "refund"} {
+				ids = append(ids, flashsale.MetricID("reconciled_total", "box", box.ID, "kind", kind))
+			}
+		case "postgres":
+			var raw struct {
+				Strategy struct {
+					Kind string `json:"kind"`
+				} `json:"strategy"`
+			}
+			if json.Unmarshal(box.Raw, &raw) == nil && raw.Strategy.Kind == "group_commit" {
+				add(box.ID, "batch_size")
+			}
+		}
+	}
 	return ids
 }
 
@@ -104,6 +213,14 @@ func Done(s engine.RunSummary) json.RawMessage {
 		Type    string            `json:"type"`
 		Summary engine.RunSummary `json:"summary"`
 	}{"done", s})
+}
+
+func PredictionUpdate(ref engine.ProfileRef, preds []engine.Prediction) json.RawMessage {
+	return update(struct {
+		Type        string              `json:"type"`
+		Profile     engine.ProfileRef   `json:"profile"`
+		Predictions []engine.Prediction `json:"predictions"`
+	}{"prediction", ref, preds})
 }
 
 func Error(msg string) json.RawMessage {

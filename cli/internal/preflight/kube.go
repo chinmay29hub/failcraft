@@ -59,7 +59,7 @@ type ClusterFacts struct {
 	MetricsAPI          bool
 	DefaultStorageClass string
 	AllocatableMiB      int64
-	GatewayClass        bool
+	GatewayAPI          bool
 }
 
 var gatewayClasses = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gatewayclasses"}
@@ -85,8 +85,8 @@ func GatherCluster(ctx context.Context, c *kube.Cluster) ClusterFacts {
 		}
 	}
 	if c.Dynamic != nil {
-		if l, err := c.Dynamic.Resource(gatewayClasses).List(ctx, metav1.ListOptions{Limit: 1}); err == nil {
-			f.GatewayClass = len(l.Items) > 0
+		if _, err := c.Dynamic.Resource(gatewayClasses).List(ctx, metav1.ListOptions{Limit: 1}); err == nil {
+			f.GatewayAPI = true
 		}
 	}
 	return f
@@ -112,10 +112,10 @@ func EvaluateCluster(f ClusterFacts, needMiB int, needMetrics, needGateway bool)
 	}
 	switch {
 	case !needGateway:
-	case f.GatewayClass:
-		add(OK, "gateway class", "present", "")
+	case f.GatewayAPI:
+		add(OK, "gateway api", "GatewayClass API is served", "")
 	default:
-		add(Refuse, "gateway class", "the cluster has no GatewayClass", "the gateway add-on is not ready: failcraft down --purge, then up")
+		add(Refuse, "gateway api", "the GatewayClass API is unavailable", "the gateway add-on is not ready: failcraft down --purge, then up")
 	}
 	if f.AllocatableMiB < int64(needMiB) {
 		add(Refuse, "node memory", fmt.Sprintf("needs about %d MiB, the nodes allocate %d MiB", needMiB, f.AllocatableMiB), "raise Docker's memory limit and recreate the cluster: failcraft down --purge")

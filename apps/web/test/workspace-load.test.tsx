@@ -37,14 +37,13 @@ test("a preset link opens the preset, shows a dismissible notice and does not au
 
 test("a share link auto-runs once the engine is ready, and hashchange opens the next link", async () => {
   const doc = presetDoc("04-conditional-update");
-  const payload = await encodeShare({ v: 1, engine_version: "0.0.1", doc });
+  const payload = await encodeShare({ v: 1, engine_version: ENGINE_VERSION, doc });
   go(`#d=${payload}`);
   const ctl = fakeCtl();
   render(<Workspace controller={ctl} />);
   expect(
     await screen.findByRole("heading", { level: 1, name: "conditional-update" }),
   ).toBeVisible();
-  expect(screen.getByText(/This link was made with engine 0\.0\.1/)).toBeVisible();
   await waitFor(() => expect(ctl.run).toHaveBeenCalledOnce());
 
   go("#preset=03-optimistic-retry");
@@ -56,6 +55,17 @@ test("a share link auto-runs once the engine is ready, and hashchange opens the 
   ).toBeVisible();
   expect(ctl.cancel).toHaveBeenCalled();
   expect(ctl.run).toHaveBeenCalledOnce();
+});
+
+test("an unavailable share engine waits for an explicit rerun", async () => {
+  go(`#d=${await encodeShare({ v: 1, engine_version: "0.0.1", doc: presetDoc() })}`);
+  const ctl = fakeCtl();
+  render(<Workspace controller={ctl} />);
+  const rerun = await screen.findByRole("button", { name: "Re-run with the current engine" });
+  expect(ctl.run).not.toHaveBeenCalled();
+  await userEvent.click(rerun);
+  expect(ctl.run).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("button", { name: "Re-run with the current engine" })).toBeNull();
 });
 
 test("unmounting the workspace cancels the run in flight", async () => {

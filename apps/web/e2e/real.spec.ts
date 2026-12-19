@@ -1,3 +1,4 @@
+import type { RunUpdate } from "@failcraft/schema-ts";
 import { expect, type Page, test } from "@playwright/test";
 import preset01 from "../../../testdata/flashsale/presets/01-naive-rmw.json";
 
@@ -82,7 +83,7 @@ const done = {
 const sse = (...batches: unknown[]) =>
   batches.map((b) => `event: updates\ndata: ${JSON.stringify([b])}\n\n`).join("");
 
-async function mock(page: Page, sessionStatus = 200) {
+async function mock(page: Page, sessionStatus = 200, batches: unknown[] = [metrics, done]) {
   await page.route("**/api/session", (r) =>
     sessionStatus === 200
       ? r.fulfill({ json: { csrf: "c", cli_version: "0", engine, stack } })
@@ -90,7 +91,7 @@ async function mock(page: Page, sessionStatus = 200) {
   );
   await page.route("**/api/runs", (r) => r.fulfill({ status: 202, json: { id: "r1" } }));
   await page.route("**/api/runs/r1/events", (r) =>
-    r.fulfill({ contentType: "text/event-stream", body: sse(metrics, done) }),
+    r.fulfill({ contentType: "text/event-stream", body: sse(...batches) }),
   );
 }
 
@@ -110,6 +111,33 @@ test("real page runs and shows checks with the witness", async ({ page }) => {
   await expect(page.getByTestId("p99")).toHaveText("9ms");
   await expect(page.getByText("measured (real)")).toBeVisible();
   await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
+});
+
+test("real page shows predicted vs measured after done", async ({ page }) => {
+  const prediction: Extract<RunUpdate, { type: "prediction" }> = {
+    type: "prediction",
+    profile: {
+      id: "published",
+      name: "Published defaults",
+      source: "published",
+      created: "2026-11-29T00:00:00Z",
+    },
+    predictions: [
+      {
+        engine: "exact",
+        engine_version: "t",
+        result_hash: "1".repeat(16),
+        metrics: [{ metric: "orders_confirmed", predicted: 1, measured: 2, accuracy: 0.5 }],
+      },
+    ],
+  };
+  await mock(page, 200, [metrics, prediction, done]);
+  await page.goto("/lab/real/");
+  await page.getByRole("button", { name: "Run" }).click();
+  await expect(page.getByTestId("status")).toHaveText("Done");
+  const table = page.getByTestId("prediction-table");
+  await expect(table.getByText("exact (modelled)")).toBeVisible();
+  await expect(table.getByRole("row", { name: /Confirmed orders/ })).toContainText("50.0%");
 });
 
 test("without a session the page explains how to open it", async ({ page }) => {

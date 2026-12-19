@@ -1,0 +1,413 @@
+{
+  "$defs": {
+    "ComponentProfile": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "commit_time": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Dist"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "cpu_cores_cap": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "postgres",
+              "type": "string"
+            },
+            "method": {
+              "type": "string"
+            },
+            "sources": {
+              "items": {
+                "$ref": "#/$defs/Source"
+              },
+              "type": "array"
+            },
+            "stmt_time": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Dist"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "method"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Dist": {
+      "description": "Duration distribution; all values are integer nanoseconds.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "constant",
+              "type": "string"
+            },
+            "ns": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "ns"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "uniform",
+              "type": "string"
+            },
+            "max_ns": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "min_ns": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "min_ns",
+            "max_ns"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "exponential",
+              "type": "string"
+            },
+            "mean_ns": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "mean_ns"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "log_normal",
+              "type": "string"
+            },
+            "median_ns": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sigma": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "median_ns",
+            "sigma"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Environment": {
+      "properties": {
+        "cli_version": {
+          "type": "string"
+        },
+        "compose_version": {
+          "type": "string"
+        },
+        "docker_arch": {
+          "type": "string"
+        },
+        "docker_cpus": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "docker_mem_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "docker_os": {
+          "type": "string"
+        },
+        "docker_version": {
+          "type": "string"
+        },
+        "host_arch": {
+          "type": "string"
+        },
+        "host_os": {
+          "type": "string"
+        },
+        "images": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Image name to the digest it ran.",
+          "type": "object"
+        },
+        "kubernetes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KubeEnvironment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "own_postgres": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "cli_version",
+        "docker_version",
+        "compose_version",
+        "docker_os",
+        "docker_arch",
+        "docker_cpus",
+        "docker_mem_bytes",
+        "host_os",
+        "host_arch",
+        "images"
+      ],
+      "type": "object"
+    },
+    "HistSummary": {
+      "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
+      "properties": {
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p50_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p95_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p99_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "count",
+        "p50_ns",
+        "p95_ns",
+        "p99_ns",
+        "max_ns"
+      ],
+      "type": "object"
+    },
+    "KubeEnvironment": {
+      "properties": {
+        "addons": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "kind_version": {
+          "type": "string"
+        },
+        "node_image": {
+          "type": "string"
+        },
+        "nodes": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "server_version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind_version",
+        "node_image",
+        "server_version",
+        "nodes",
+        "profile",
+        "addons"
+      ],
+      "type": "object"
+    },
+    "Measurement": {
+      "additionalProperties": false,
+      "description": "One component benchmark result, matching the CLI's calibration output.",
+      "properties": {
+        "component": {
+          "type": "string"
+        },
+        "concurrency": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "latency": {
+          "$ref": "#/$defs/HistSummary"
+        },
+        "metric": {
+          "type": "string"
+        },
+        "ops_per_sec": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "component",
+        "metric",
+        "concurrency",
+        "latency",
+        "ops_per_sec"
+      ],
+      "type": "object"
+    },
+    "ProfileSource": {
+      "enum": [
+        "published",
+        "calibrated"
+      ],
+      "type": "string"
+    },
+    "Source": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "url"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "components": {
+      "items": {
+        "$ref": "#/$defs/ComponentProfile"
+      },
+      "type": "array"
+    },
+    "created": {
+      "description": "RFC 3339 timestamp.",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "machine": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Environment"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "measurements": {
+      "items": {
+        "$ref": "#/$defs/Measurement"
+      },
+      "type": "array"
+    },
+    "name": {
+      "type": "string"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "sim": {
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/$defs/ProfileSource"
+    }
+  },
+  "required": [
+    "schema_version",
+    "sim",
+    "id",
+    "name",
+    "source",
+    "created",
+    "components"
+  ],
+  "title": "Profile",
+  "type": "object"
+}

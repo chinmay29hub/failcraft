@@ -1,4 +1,5 @@
 import type { CheckId, FlashSaleSummary, RunSummary } from "@failcraft/schema-ts";
+import { PUBLISHED_PROFILE, parseProfile } from "@failcraft/sim-flashsale-ui";
 import { renderHook } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { useAutosave } from "@/lib/workspace/autosave";
@@ -7,8 +8,38 @@ import { params } from "@/lib/workspace/load";
 import * as storage from "@/lib/workspace/storage";
 import { createWorkspaceStore, designIssues, isStale } from "@/lib/workspace/store";
 import { boxId, framesBuffer, presetDoc } from "./fixtures";
+import calibrated from "./fixtures/profile-calibrated.json";
 
 const fresh = () => createWorkspaceStore(presetDoc());
+
+test("applying a profile edits Postgres settings and marks the design dirty", () => {
+  const before = presetDoc("04-conditional-update");
+  const s = createWorkspaceStore(before);
+  s.getState().applyProfile(parseProfile(calibrated));
+  expect(params(s.getState().doc).design.boxes[3]).toMatchObject({
+    kind: "postgres",
+    cpu_cores: 2,
+    stmt_time: { median_ns: 180000 },
+  });
+  expect(params(before).design.boxes[3]).toMatchObject({ cpu_cores: 4 });
+  expect(s.getState().dirty).toBe(true);
+  expect(s.getState().notice).toEqual({
+    tone: "info",
+    text: 'Applied "Local benchmark": 3 settings changed.',
+  });
+});
+
+test("applying published defaults retains an unchanged preset", () => {
+  const before = presetDoc("04-conditional-update");
+  const s = createWorkspaceStore(before);
+  s.getState().applyProfile(PUBLISHED_PROFILE);
+  expect(s.getState().doc).toBe(before);
+  expect(s.getState().dirty).toBe(false);
+  expect(s.getState().notice).toEqual({
+    tone: "info",
+    text: '"Published defaults" changes nothing in this design.',
+  });
+});
 
 test("addBox selects the new box and marks the doc dirty", () => {
   const s = fresh();

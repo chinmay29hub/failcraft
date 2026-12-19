@@ -2,6 +2,9 @@ import type {
   BucketSnapshot,
   Environment,
   LedgerSummary,
+  Prediction,
+  Profile,
+  ProfileRef,
   RunMode,
   RunSummary,
 } from "@failcraft/schema-ts";
@@ -19,6 +22,12 @@ export interface DesignRecord {
   updatedAt: number;
 }
 
+export interface ProfileRecord {
+  id: string;
+  profile: Profile;
+  importedAt: number;
+}
+
 export interface RunRecord {
   id: string;
   sim: string;
@@ -31,6 +40,8 @@ export interface RunRecord {
   mode?: RunMode;
   environment?: Environment;
   ledger_summary?: LedgerSummary;
+  profile?: ProfileRef;
+  predictions?: Prediction[];
 }
 
 /** A run without its buckets: what listings return. */
@@ -62,6 +73,7 @@ type Db = Dexie & {
   designs: Table<DesignRecord, string>;
   runs: Table<RunMeta, string>;
   runBuckets: Table<BucketsRow, string>;
+  profiles: Table<ProfileRecord, string>;
 };
 
 let opened: Promise<Db> | undefined;
@@ -91,6 +103,7 @@ function db(): Promise<Db> {
             delete r.buckets;
           });
         });
+      d.version(3).stores({ profiles: "id, importedAt" });
       await d.open();
       return d;
     } catch (e) {
@@ -102,6 +115,18 @@ function db(): Promise<Db> {
     opened = undefined;
   });
   return opened;
+}
+
+export async function saveProfile(record: ProfileRecord): Promise<void> {
+  await (await db()).profiles.put(record);
+}
+
+export async function listProfiles(): Promise<ProfileRecord[]> {
+  return (await db()).profiles.orderBy("importedAt").reverse().toArray();
+}
+
+export async function deleteProfile(id: string): Promise<void> {
+  await (await db()).profiles.delete(id);
 }
 
 export async function saveDesign(r: DesignRecord): Promise<void> {

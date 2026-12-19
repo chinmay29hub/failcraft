@@ -1,0 +1,18 @@
+{
+  "metrics": [
+    "orders_confirmed",
+    "sell_out_s",
+    "ok",
+    "sold_out",
+    "limit_exceeded",
+    "payment_failed",
+    "client_failures",
+    "latency_p50_ms",
+    "latency_p99_ms",
+    "retries_checkout",
+    "errors_40001",
+    "errors_timeout",
+    "peak_queue_depth",
+    "peak_db_connections"
+  ]
+}

@@ -2,6 +2,8 @@ import type { EngineClient, RunHandle } from "@failcraft/engine-client";
 import type { BucketSnapshot, RunSummary } from "@failcraft/schema-ts";
 import { SIM_ID } from "@failcraft/sim-flashsale-ui";
 import type { StoreApi } from "zustand";
+import { unavailableEngineNotice } from "../engine";
+import { ENGINE_VERSION } from "../engine-version.generated";
 import { prefersReducedMotion } from "../use-media";
 import { toRunRequest, type WorkspaceDoc } from "./doc";
 import { params } from "./load";
@@ -44,17 +46,31 @@ export function createRunController(
   const reduced = deps.reducedMotion ?? prefersReducedMotion;
   /** The run in flight; cancelling or finishing clears it, which turns late callbacks into no-ops. */
   let active: { runId: string; handle?: RunHandle; flush(): void } | undefined;
+  let verifiedArchive: { version: string; client: EngineClient } | undefined;
 
-  return {
+  const controller: RunController = {
     run() {
       const s = store.getState();
-      if (s.run.status === "running") return;
+      if (s.run.status === "running" || s.notice?.action === "rerun-current") return;
       const [issue] = designIssues(s);
       if (issue) {
         s.setNotice({ tone: "error", text: issue.message });
         return;
       }
       const doc = s.doc;
+      const version = s.engineVersion;
+      const archive =
+        verifiedArchive?.version === version && !verifiedArchive.client.crashed
+          ? verifiedArchive.client
+          : undefined;
+      if (version !== ENGINE_VERSION && !archive) {
+        void controller.checkEngine().then((status) => {
+          const current = store.getState();
+          if (status.ok === true && current.doc === doc && current.engineVersion === version)
+            controller.run();
+        });
+        return;
+      }
       // `randomUUID` needs a secure context, which an embed framed by an http page lacks.
       const runId =
         crypto.randomUUID?.() ?? `run-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -74,7 +90,7 @@ export function createRunController(
       if (!reduced()) store.getState().play();
 
       try {
-        const handle = deps.client().run(
+        const handle = (archive ?? deps.client()).run(
           toRunRequest(doc),
           (updates) => {
             if (!mine()) return;
@@ -127,17 +143,40 @@ export function createRunController(
     },
 
     async checkEngine() {
+      const version = store.getState().engineVersion;
+      const refuseArchive = () => {
+        const notice = unavailableEngineNotice(version);
+        store.setState({ engineVersion: ENGINE_VERSION, notice });
+        return { ok: false, reason: notice.text } as const;
+      };
       try {
-        const info = await deps.client().info();
-        return info.sims.includes(SIM_ID)
-          ? { ok: true, version: info.engine_version }
-          : {
-              ok: false,
-              reason: `This engine build (v${info.engine_version}) has no FlashSale simulation.`,
-            };
+        const client = deps.client();
+        const info = await client.info();
+        if (store.getState().engineVersion !== version) return { ok: "pending" };
+        if (info.engine_version !== version) {
+          return version === ENGINE_VERSION
+            ? {
+                ok: false,
+                reason: `Engine reported version ${info.engine_version}, expected ${version}.`,
+              }
+            : refuseArchive();
+        }
+        if (!info.sims.includes(SIM_ID)) {
+          return version === ENGINE_VERSION
+            ? {
+                ok: false,
+                reason: `This engine build (v${info.engine_version}) has no FlashSale simulation.`,
+              }
+            : refuseArchive();
+        }
+        if (version !== ENGINE_VERSION) verifiedArchive = { version, client };
+        return { ok: true, version: info.engine_version };
       } catch (e) {
+        if (store.getState().engineVersion !== version) return { ok: "pending" };
+        if (version !== ENGINE_VERSION) return refuseArchive();
         return { ok: false, reason: `Engine failed to start: ${messageOf(e)}` };
       }
     },
   };
+  return controller;
 }

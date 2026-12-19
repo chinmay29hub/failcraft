@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "sim": "flashsale",
+  "id": "cal-test-local",
+  "name": "Local benchmark",
+  "source": "calibrated",
+  "created": "2026-12-01T03:00:00Z",
+  "machine": {
+    "target": "docker",
+    "cli_version": "test",
+    "docker_version": "test",
+    "compose_version": "test",
+    "docker_os": "linux",
+    "docker_arch": "arm64",
+    "docker_cpus": 2,
+    "docker_mem_bytes": 2147483648,
+    "host_os": "darwin",
+    "host_arch": "arm64",
+    "images": {}
+  },
+  "components": [
+    {
+      "kind": "postgres",
+      "stmt_time": { "kind": "log_normal", "median_ns": 180000, "sigma": 0.6 },
+      "commit_time": { "kind": "log_normal", "median_ns": 450000, "sigma": 0.5 },
+      "cpu_cores_cap": 2,
+      "method": "Local test measurements",
+      "sources": [{ "title": "Local benchmark notes", "url": "https://example.com/calibration" }]
+    }
+  ],
+  "measurements": [
+    {
+      "component": "postgres",
+      "metric": "stmt_ns",
+      "concurrency": 1,
+      "latency": {
+        "count": 200,
+        "p50_ns": 180000,
+        "p95_ns": 480000,
+        "p99_ns": 730000,
+        "max_ns": 900000
+      },
+      "ops_per_sec": 556
+    }
+  ]
+}

@@ -30,8 +30,24 @@ test("docs render inside the Failcraft theme", async ({ page }) => {
 
 test("sidebar lists the docs sections", async ({ page }) => {
   await page.goto("/docs/");
-  for (const name of ["Concepts", "Run locally", "Box reference", "Contributing"])
+  for (const name of ["Concepts", "Flow engine", "Run locally", "Box reference", "Contributing"])
     await expect(page.locator("#nd-sidebar").getByText(name, { exact: true })).toBeVisible();
+});
+
+test("Flow engine docs show the cross-validation tolerances and known differences", async ({
+  page,
+}) => {
+  await page.goto("/docs/flow-engine/");
+  await expect(page.getByRole("heading", { level: 1, name: "Flow engine" })).toBeVisible();
+  const tolerances = page.getByRole("table", { name: "Cross-validation tolerances" });
+  const confirmed = page.getByRole("rowheader", { name: "orders_confirmed", exact: true });
+  await expect(tolerances.getByRole("row").filter({ has: confirmed })).toContainText(
+    "max(50, 5% × |Exact|)",
+  );
+  const gaps = page.getByRole("table", { name: "Known cross-validation differences" });
+  await expect(
+    gaps.getByRole("rowheader", { name: "100k · p1-rr sell_out_s", exact: true }),
+  ).toBeVisible();
 });
 
 test("box reference groups every box by category", async ({ page }) => {

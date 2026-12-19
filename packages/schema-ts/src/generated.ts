@@ -582,6 +582,14 @@ export type CheckId =
   | "payment_order_match"
   | "fairness";
 export type CheckStatus = "pass" | "fail" | "warn";
+export type ComponentProfile = {
+  commit_time?: Dist | null;
+  cpu_cores_cap?: number | null;
+  kind: "postgres";
+  method: string;
+  sources?: Source[];
+  stmt_time?: Dist | null;
+};
 export type Role =
   | "http"
   | "stock_store"
@@ -743,6 +751,7 @@ export type PodEventKind =
   | "killed"
   | "terminating"
   | "deleted";
+export type ProfileSource = "published" | "calibrated";
 export type RunMode = "exact" | "flow" | "real";
 /**
  * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
@@ -764,6 +773,11 @@ export type RunUpdate =
   | {
       message: string;
       type: "error";
+    }
+  | {
+      predictions: Prediction[];
+      profile: ProfileRef;
+      type: "prediction";
     };
 
 export interface AppliedFault {
@@ -887,6 +901,10 @@ export interface Check {
 export interface Uncertainty {
   hi: number;
   lo: number;
+}
+export interface Source {
+  title: string;
+  url: string;
 }
 export interface DeploymentOutcome {
   final_ready: number;
@@ -1080,6 +1098,48 @@ export interface LedgerSummary {
   unsettled_payments?: number;
 }
 /**
+ * One component benchmark result, matching the CLI's calibration output.
+ */
+export interface Measurement {
+  component: string;
+  concurrency: number;
+  latency: HistSummary;
+  metric: string;
+  ops_per_sec: number;
+}
+export interface MetricAccuracy {
+  accuracy: number;
+  measured: number;
+  metric: string;
+  predicted: number;
+}
+export interface Prediction {
+  engine: EngineKind;
+  engine_version: string;
+  metrics: MetricAccuracy[];
+  result_hash: string;
+}
+export interface Profile {
+  components: ComponentProfile[];
+  /**
+   * RFC 3339 timestamp.
+   */
+  created: string;
+  id: string;
+  machine?: Environment | null;
+  measurements?: Measurement[];
+  name: string;
+  schema_version: number;
+  sim: string;
+  source: ProfileSource;
+}
+export interface ProfileRef {
+  created: string;
+  id: string;
+  name: string;
+  source: ProfileSource;
+}
+/**
  * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
  */
 export interface RunFile {
@@ -1093,6 +1153,8 @@ export interface RunFile {
    */
   ledger_summary?: LedgerSummary | null;
   mode: RunMode;
+  predictions?: Prediction[];
+  profile?: ProfileRef | null;
   request: RunRequest;
   schema_version: number;
   summary: RunSummary;

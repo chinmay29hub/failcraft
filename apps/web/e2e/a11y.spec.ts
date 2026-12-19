@@ -1,28 +1,24 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
-import { boxes, stories } from "./content";
+import { boxes, sitemapPaths, stories } from "./content";
 import { naive, runAndWait } from "./helpers";
 
 test.skip(({ browserName }) => browserName !== "chromium", "axe runs once");
 
-const paths = [
-  "/",
-  "/scenarios/",
-  `/stories/${stories()[0].slug}/`,
-  "/docs/",
-  "/docs/boxes/",
-  `/docs/boxes/${boxes()[0].kind}/`,
-  "/no-such-page/",
-];
+const unlinked = ["/no-such-page/", "/embed/#preset=01-naive-rmw"];
+const paths = [...sitemapPaths(), ...unlinked];
+
+test("the accessibility audit covers the sitemap and unlinked pages", () => {
+  expect(paths).toHaveLength(sitemapPaths().length + unlinked.length);
+  expect(paths).toEqual(expect.arrayContaining(["/sim/flashsale/", "/docs/boxes/", ...unlinked]));
+});
 
 for (const path of paths) {
   test(`axe finds no WCAG A/AA violations on ${path}`, async ({ page }) => {
     await page.goto(path);
-    const { violations } = await new AxeBuilder({ page })
-      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
-      .analyze();
-    expect(violations.map((v) => `${v.id}: ${v.nodes.length}`)).toEqual([]);
     await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+    if (path === "/sim/flashsale/") await expectWorkspaceAccessible(page);
+    else await expectAccessible(page);
   });
 }
 
@@ -121,4 +117,22 @@ test.describe("phone width", () => {
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(menu).toBeFocused();
   });
+});
+
+test.describe("reflow at 320px", () => {
+  test.use({ viewport: { width: 320, height: 640 } });
+  for (const path of [
+    "/",
+    "/scenarios/",
+    `/stories/${stories()[0].slug}/`,
+    "/docs/",
+    `/docs/boxes/${boxes()[0].kind}/`,
+  ]) {
+    test(`${path} avoids horizontal page scrolling`, async ({ page }) => {
+      await page.goto(path, { waitUntil: "networkidle" });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        320,
+      );
+    });
+  }
 });

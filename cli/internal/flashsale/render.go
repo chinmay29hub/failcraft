@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/chinmay29hub/failcraft/cli/internal/images"
 	"github.com/chinmay29hub/failcraft/cli/internal/stack"
@@ -37,6 +38,11 @@ const (
 	lgtmName      = "fc-lgtm"
 	storeRole     = "stock_store"
 	paymentRole   = "payment_provider"
+	orderRole     = "order_store"
+	outboxRole    = "outbox_source"
+	producerRole  = "queue_producer"
+	consumerRole  = "queue_consumer"
+	upstreamRole  = "upstream"
 	storeBase     = 15432 // Toxiproxy listen ports: 15432+i for stores, 18080+i for payment providers
 	paymentBase   = 18080
 	healthy       = "service_healthy"
@@ -74,10 +80,21 @@ func Services(d Design, o RenderOptions) ([]stack.Service, error) {
 	default:
 		return nil, fmt.Errorf("unknown target %q", o.Target)
 	}
+	if d.requiresManagedCompose() {
+		if o.Target == "k8s" {
+			return nil, errors.New("async stock and checkout layouts require Docker Compose")
+		}
+		if o.Own != nil {
+			return nil, errors.New("async stock and checkout layouts require managed Postgres")
+		}
+	}
 	for _, b := range d.Boxes {
 		if b.ID == toxiproxyName {
 			return nil, fmt.Errorf("box id %q is reserved for the fault proxy", b.ID)
 		}
+	}
+	if unsupported := d.UnsupportedFor(o.Target); len(unsupported) > 0 {
+		return nil, errors.New(strings.Join(unsupported, "\n"))
 	}
 	boxes := map[string]Box{}
 	for _, b := range d.Boxes {
@@ -90,7 +107,9 @@ func Services(d Design, o RenderOptions) ([]stack.Service, error) {
 		var s []stack.Service
 		var err error
 		switch b.Kind {
-		case "buyers":
+		case "buyers", "bots":
+		case "waiting_room", "lottery", "bot_filter":
+			s, err = r.admissionService(b)
 		case "postgres":
 			if o.Own == nil {
 				s, err = r.postgres(b)
@@ -101,6 +120,36 @@ func Services(d Design, o RenderOptions) ([]stack.Service, error) {
 			s, err = r.checkout(b)
 		case "load_balancer":
 			s, err = r.loadBalancer(b)
+		case "connection_pooler":
+			s, err = r.pooler(b)
+		case "cache_kv":
+			s, err = r.valkey(b)
+		case "queue_stream":
+			s, err = r.rabbitMQ(b)
+		case "worker":
+			s, err = r.worker(b)
+		case "outbox_relay":
+			s, err = r.relay(b)
+		case "reservation_expiry":
+			s, err = r.expiry(b)
+		case "reconciler":
+			s, err = r.reconciler(b)
+		case "deployment", "health_probes", "gateway":
+			// Kubernetes renders these controls separately from containers.
+		case "cluster":
+			var config *ClusterSpec
+			config, err = decodeKubeBox[ClusterSpec](b)
+			if err == nil && config.NodeAutoscaler.Kind != "none" {
+				err = fmt.Errorf("box %s: node autoscaling runs in simulation only", b.ID)
+			}
+		case "autoscaler":
+			var config *autoscalerWire
+			config, err = decodeKubeBox[autoscalerWire](b)
+			if err == nil && config.Metric.Kind != "cpu" {
+				err = fmt.Errorf("box %s: rendering autoscaler metric %s on Kubernetes is not implemented yet", b.ID, config.Metric.Kind)
+			}
+		case "service_mesh", "chaos":
+			err = fmt.Errorf("box %s: rendering kind %s on Kubernetes is not implemented yet", b.ID, b.Kind)
 		default:
 			err = fmt.Errorf("box %s: kind %s has no real-mode implementation yet (simulation only)", b.ID, b.Kind)
 		}
@@ -146,7 +195,9 @@ func (r *renderer) traced(svcs []stack.Service) ([]stack.Service, error) {
 		return nil, err
 	}
 	for i, s := range svcs {
-		if s.Kind != "checkout" && s.Kind != "payment" {
+		switch s.Kind {
+		case "checkout", "payment", "worker", "outbox_relay", "reservation_expiry", "reconciler":
+		default:
 			continue
 		}
 		s.Env["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://" + lgtmName + ":4318"
@@ -180,12 +231,15 @@ type proxy struct {
 	upstream string // host:port
 }
 
-// proxies numbers the proxy targets of each role by sorted box id.
+// proxies numbers targets by sorted box id and reserves each legacy role's original ports.
 func (r *renderer) proxies() {
 	for _, role := range []struct {
-		name         string
-		base, target int
-	}{{storeRole, storeBase, 5432}, {paymentRole, paymentBase, 8080}} {
+		name string
+		base int
+	}{
+		{storeRole, storeBase}, {paymentRole, paymentBase}, {orderRole, 16432}, {outboxRole, 17432},
+		{producerRole, 19432}, {consumerRole, 20432}, {upstreamRole, 21432},
+	} {
 		var tos []string
 		for _, l := range r.d.Links {
 			if l.Role == role.name && !slices.Contains(tos, l.To) {
@@ -194,14 +248,39 @@ func (r *renderer) proxies() {
 		}
 		slices.Sort(tos)
 		for i, to := range tos {
-			up := to + ":" + strconv.Itoa(role.target)
-			if o := r.o.Own; o != nil && role.name == storeRole {
+			up := net.JoinHostPort(to, strconv.Itoa(proxyTargetPort(r.boxes[to].Kind)))
+			if o := r.o.Own; o != nil && r.boxes[to].Kind == "postgres" {
 				up = net.JoinHostPort(o.ContainerHost(), strconv.Itoa(int(o.Port)))
 			}
 			p := proxy{name: ProxyName(role.name, to), to: to, port: role.base + i, upstream: up}
 			r.port[p.name] = p.port
 			r.order = append(r.order, p)
 		}
+	}
+	next := 22432
+	for _, b := range r.d.Boxes {
+		if b.Kind != "cache_kv" {
+			continue
+		}
+		for i := range ValkeyReplicas(b) {
+			name := replicationProxy(b.ID, i)
+			r.port[name] = next
+			r.order = append(r.order, proxy{name: name, to: b.ID, port: next, upstream: b.ID + ":6379"})
+			next++
+		}
+	}
+}
+
+func proxyTargetPort(kind string) int {
+	switch kind {
+	case "cache_kv":
+		return 6379
+	case "queue_stream":
+		return 5672
+	case "payment":
+		return 8080
+	default:
+		return 5432 // Postgres or its pooler
 	}
 }
 
@@ -219,12 +298,8 @@ func (r *renderer) base(b Box, name, kind, image string) (stack.Service, error) 
 
 // link finds the first link from a box with a role, and the box it points to.
 func (r *renderer) link(from, role string) (Box, bool) {
-	for _, l := range r.d.Links {
-		if l.From == from && l.Role == role {
-			return r.boxes[l.To], true
-		}
-	}
-	return Box{}, false
+	box, ok := r.boxes[r.d.linkTarget(from, role)]
+	return box, ok
 }
 
 func (r *renderer) postgres(b Box) ([]stack.Service, error) {
@@ -334,28 +409,14 @@ func (r *renderer) checkout(b Box) ([]stack.Service, error) {
 	delete(fields, "kind")
 	delete(fields, "gc_pause")
 	delete(fields, "stock_check")
+	delete(fields, "reject_before_start")
 	inner, err := json.Marshal(fields)
 	if err != nil {
 		return nil, err
 	}
-	store, ok := r.link(b.ID, storeRole)
-	if !ok || store.Kind != "postgres" {
-		return nil, fmt.Errorf("box %s: checkout needs a stock_store link to a postgres box", b.ID)
-	}
-	var st struct {
-		Strategy  json.RawMessage `json:"strategy"`
-		Isolation string          `json:"isolation"`
-	}
-	if err := json.Unmarshal(store.Raw, &st); err != nil {
-		return nil, fmt.Errorf("box %s: %w", store.ID, err)
-	}
-	if len(st.Strategy) == 0 || st.Isolation == "" {
-		return nil, fmt.Errorf("box %s: postgres needs strategy and isolation", store.ID)
-	}
-	type storeLink struct {
-		BoxID     string          `json:"box_id"`
-		Strategy  json.RawMessage `json:"strategy"`
-		Isolation string          `json:"isolation"`
+	links, err := r.checkoutStock(b)
+	if err != nil {
+		return nil, err
 	}
 	type paymentLink struct {
 		BoxID          string          `json:"box_id"`
@@ -366,10 +427,7 @@ func (r *renderer) checkout(b Box) ([]stack.Service, error) {
 		StatusCheck    json.RawMessage `json:"status_check,omitempty"`
 	}
 	var pay *paymentLink
-	deps := map[string]string{toxiproxyName: started}
-	if r.o.Own == nil {
-		deps[store.ID] = healthy
-	}
+	deps := links.deps
 	if p, ok := r.link(b.ID, paymentRole); ok {
 		var pc struct {
 			TimeoutMS uint32 `json:"timeout_ms"`
@@ -395,24 +453,43 @@ func (r *renderer) checkout(b Box) ([]stack.Service, error) {
 		}
 		deps[p.ID] = healthy
 	}
-	dsn := r.checkoutDSN(store.ID)
 	names := replicaNames(b.ID, replicas)
+	var kubeWorkload *stack.KubeWorkload
 	if r.k8s() {
 		names = []string{b.ID} // one Deployment; each pod derives its replica from FAILCRAFT_POD_NAME (replica 0)
+		kube, err := KubeOf(r.d, b.ID)
+		if err != nil {
+			return nil, err
+		}
+		if kube.DeploymentID != "" {
+			kubeWorkload = &stack.KubeWorkload{
+				DeploymentID: kube.DeploymentID,
+				Requests:     kube.Requests,
+				Limits:       kube.Limits,
+				Probes:       kube.Probes,
+				Rollout:      kube.Rollout,
+				Termination:  kube.Termination,
+				Autoscale:    kube.Autoscale,
+			}
+		}
 	}
 	var out []stack.Service
+	admission := checkoutAdmission(r.d)
 	for i, name := range names {
 		replica := i + 1
 		if r.k8s() {
 			replica = 0
 		}
 		cfg, err := json.Marshal(struct {
-			BoxID    string          `json:"box_id"`
-			Replica  int             `json:"replica"`
-			Checkout json.RawMessage `json:"checkout"`
-			Store    storeLink       `json:"store"`
-			Payment  *paymentLink    `json:"payment"` // null without a payment box
-		}{b.ID, replica, inner, storeLink{store.ID, st.Strategy, st.Isolation}, pay})
+			BoxID     string             `json:"box_id"`
+			Replica   int                `json:"replica"`
+			Checkout  json.RawMessage    `json:"checkout"`
+			Store     checkoutStoreLink  `json:"store"`
+			Payment   *paymentLink       `json:"payment"` // null without a payment box
+			Orders    *checkoutOrderLink `json:"orders,omitempty"`
+			Queue     *queueConfig       `json:"queue,omitempty"`
+			Admission []string           `json:"admission,omitempty"`
+		}{b.ID, replica, inner, links.stock, pay, links.orders, links.queue, admission})
 		if err != nil {
 			return nil, err
 		}
@@ -421,7 +498,11 @@ func (r *renderer) checkout(b Box) ([]stack.Service, error) {
 			return nil, err
 		}
 		s.Command = []string{"/checkout"}
-		s.Env = map[string]string{"FAILCRAFT_CONFIG": string(cfg), "FAILCRAFT_DSN": dsn}
+		s.Env = maps.Clone(links.env)
+		s.Env["FAILCRAFT_CONFIG"] = string(cfg)
+		if len(admission) != 0 {
+			s.Env["FAILCRAFT_GATE_KEY"] = r.o.Secrets.GateKey
+		}
 		s.Ports = []int{8080}
 		s.Health = &stack.Health{Test: []string{"CMD", "/checkout", "health"}, IntervalS: 1, TimeoutS: 3, Retries: 60}
 		s.DependsOn = maps.Clone(deps)
@@ -430,23 +511,23 @@ func (r *renderer) checkout(b Box) ([]stack.Service, error) {
 		s.Hardened = true
 		if r.k8s() {
 			s.Replicas, s.PodName, s.Headless = replicas, true, true
+			s.Kube = kubeWorkload
 		}
 		out = append(out, s)
 	}
 	return out, nil
 }
 
-// checkoutDSN is the DSN every checkout replica uses: through Toxiproxy, as the app role (Docker) or the own
-// instance's user (url.URL escapes every part), always under application_name CheckoutApp.
-func (r *renderer) checkoutDSN(store string) string {
+// storeDSN connects through the link's proxy, using the managed app role or own-instance user.
+func (r *renderer) storeDSN(role, store, application string) string {
 	u := url.URL{
 		Scheme: "postgres",
 		User:   url.UserPassword("failcraft_app", r.o.Secrets.PGApp),
-		Host:   toxiproxyName + ":" + strconv.Itoa(r.port[ProxyName(storeRole, store)]),
+		Host:   r.proxyAddr(role, store),
 		Path:   "/failcraft",
 	}
 	sslmode := "disable"
-	app := "&application_name=" + CheckoutApp
+	app := "&application_name=" + url.QueryEscape(application)
 	if o := r.o.Own; o != nil {
 		u.User = url.UserPassword(o.User, o.Password)
 		u.Path = "/" + o.Database
@@ -455,6 +536,10 @@ func (r *renderer) checkoutDSN(store string) string {
 	}
 	u.RawQuery = "sslmode=" + url.QueryEscape(sslmode) + app
 	return u.String()
+}
+
+func (r *renderer) proxyAddr(role, target string) string {
+	return net.JoinHostPort(toxiproxyName, strconv.Itoa(r.port[ProxyName(role, target)]))
 }
 
 func (r *renderer) loadBalancer(b Box) ([]stack.Service, error) {
@@ -512,7 +597,7 @@ func (r *renderer) loadBalancer(b Box) ([]stack.Service, error) {
 	// measured 2026-11-30 on an Apple M1 Pro (16 GB), OrbStack with 8 CPUs and 8 GiB: peak 27 MiB
 	s.MemEstimateMiB = 48
 	s.Hardened = true
-	s.Entry = r.k8s()
+	s.Entry = r.k8s() && len(r.d.IDsOfKind("gateway")) == 0
 	return []stack.Service{s}, nil
 }
 

@@ -17,7 +17,8 @@ import (
 	"github.com/chinmay29hub/failcraft/cli/internal/stack"
 )
 
-var testSecrets = stack.Secrets{PGSuper: strings.Repeat("a", 32), PGApp: strings.Repeat("b", 32)}
+var testSecrets = stack.Secrets{PGSuper: strings.Repeat("a", 32), PGApp: strings.Repeat("b", 32),
+	Valkey: strings.Repeat("c", 32), RabbitMQ: strings.Repeat("d", 32), GateKey: strings.Repeat("e", 32)}
 
 const goldenPath = "testdata/compose-preset1.golden.json"
 
@@ -443,7 +444,7 @@ func TestObservabilityProfile(t *testing.T) {
 
 // Spec §5 Lean profile: a preset runs in about 5–7 GB on a 16 GB laptop, observability included.
 func TestPresetsFitLeanProfile(t *testing.T) {
-	for n := 1; n <= 4; n++ {
+	for n := 1; n <= 8; n++ {
 		for _, obs := range []bool{false, true} {
 			o := renderOpts(t)
 			o.Observability = obs

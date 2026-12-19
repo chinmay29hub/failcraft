@@ -261,9 +261,15 @@ pub(super) struct Draw {
     entry_ticks: f64,
     selected_share: f64,
     clicks: Option<DrawClicks>,
-    notices: BTreeMap<usize, Sends>,
+    notices: BTreeMap<usize, DrawNotice>,
     counts: [Carry; 8],
     dt_ns: u64,
+}
+
+#[derive(Default)]
+struct DrawNotice {
+    sends: Sends,
+    buyer_probes: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -1007,7 +1013,18 @@ impl Draw {
         if k == self.tick {
             self.draw(k, m, h);
         }
-        self.notices.remove(&k).unwrap_or_default()
+        let Some(mut notice) = self.notices.remove(&k) else {
+            return Sends::default();
+        };
+        if let Some(ownership) = &mut self.ownership {
+            for probe in notice.buyer_probes {
+                ownership.issue(probe, self.selected_share, k, &mut notice.sends);
+            }
+            if self.notices.is_empty() {
+                ownership.entrants = Vec::new();
+            }
+        }
+        notice.sends
     }
 
     pub(super) fn step(
@@ -1242,12 +1259,18 @@ impl Draw {
         }
         for (probe, ns) in self.notify.into_iter().enumerate() {
             let due = k.saturating_add(ticks(ns, self.dt_ns));
-            let sends = self.notices.entry(due).or_default();
+            let notice = self.notices.entry(due).or_default();
+            let sends = &mut notice.sends;
             sends.early = early;
             sends.full[0] += human / PROBES as f64;
             sends.lottery_share[0] = 1.0;
             if let Some(ownership) = &mut self.ownership {
-                ownership.issue(probe, self.selected_share, due, sends);
+                if ownership.select_ranges {
+                    // Revisits need the explicit winning ranges before notices arrive.
+                    ownership.issue(probe, self.selected_share, due, sends);
+                } else {
+                    notice.buyer_probes.push(probe);
+                }
             }
             sends.tarpit_share[0] = tarpitted;
             sends.age_s[0] = (due as f64 - mean_entry) * self.dt_ns as f64 / 1e9;
@@ -1265,7 +1288,9 @@ impl Draw {
                 sends.prior_checkout[0] += first * self.selected_share / PROBES as f64;
             }
         }
-        if let Some(ownership) = &mut self.ownership {
+        if let Some(ownership) = &mut self.ownership
+            && ownership.select_ranges
+        {
             ownership.entrants = Vec::new();
         }
         if let Some(bots) = &mut self.bots {

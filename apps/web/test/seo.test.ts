@@ -20,6 +20,18 @@ describe("pageMetadata", () => {
     });
     expect(m.twitter?.images).toEqual(["/stories/x/og.png"]);
   });
+
+  it("trims long summaries at a word boundary in every metadata field", () => {
+    const prefix = "inventory ".repeat(15).trimEnd();
+    const m = pageMetadata({
+      title: "T",
+      description: `${prefix} synchronization details`,
+      path: "/",
+    });
+    expect(m.description).toBe(`${prefix}…`);
+    expect(m.openGraph?.description).toBe(m.description);
+    expect(m.twitter?.description).toBe(m.description);
+  });
 });
 
 describe("sitemapPaths", () => {

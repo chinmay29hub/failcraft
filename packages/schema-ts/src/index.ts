@@ -16,6 +16,7 @@ export type {
   Check,
   CheckId,
   CheckStatus,
+  ComponentProfile,
   CpuSource,
   DeploymentOutcome,
   Design,
@@ -46,6 +47,8 @@ export type {
   LedgerSummary,
   Link,
   LockScope,
+  Measurement,
+  MetricAccuracy,
   NodeAutoscaler,
   NosqlFlavor,
   OffsetCommit,
@@ -61,8 +64,12 @@ export type {
   PodStartup,
   PoolerFlavor,
   PoolMode,
+  Prediction,
   Probe,
   ProbeCheck,
+  Profile,
+  ProfileRef,
+  ProfileSource,
   RateAlgorithm,
   RateScope,
   Rebalance,
@@ -86,6 +93,7 @@ export type {
   Sidecar,
   Sku,
   SkuOutcome,
+  Source,
   StatusCheck,
   StockCheck,
   StockStrategy,
@@ -97,3 +105,9 @@ export type {
 } from "./generated";
 
 export type K8sSummary = import("./generated").K8SSummary;
+
+// The schema inlines the Postgres payload into its tagged variant.
+export type PostgresProfile = Omit<
+  Extract<import("./generated").ComponentProfile, { kind: "postgres" }>,
+  "kind"
+>;

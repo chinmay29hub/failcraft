@@ -276,6 +276,37 @@ func TestK8sPreset4NeverOversells(t *testing.T) {
 	}
 }
 
+func TestK8sGatewayEntry(t *testing.T) {
+	s := k8sStart(t)
+	var design struct {
+		Boxes []map[string]any    `json:"boxes"`
+		Links []map[string]string `json:"links"`
+	}
+	if err := json.Unmarshal(k8sPreset(t, 1), &design); err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range design.Links {
+		if link["from"] == "buyers" && link["role"] == "http" {
+			design.Links = append(design.Links, map[string]string{"from": "gw", "to": link["to"], "role": "http"})
+			link["to"] = "gw"
+			break
+		}
+	}
+	design.Boxes = append(design.Boxes, map[string]any{
+		"id": "gw", "kind": "gateway", "timeout_ms": 3000,
+		"retry": map[string]any{"retries": 0, "per_try_timeout_ms": 0, "backoff": map[string]any{"kind": "none"}},
+	})
+	raw, err := json.Marshal(design)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upK8s(t, s, raw)
+	rf, _ := runK8s(t, s, k8sScenario(t), k8sSeed)
+	if c := k8sCheckOf(t, rf, "oversold"); c.Status != "fail" || c.Value <= 0 {
+		t.Fatalf("oversold check through the gateway: %+v", c)
+	}
+}
+
 // Order ids restart with the reset (TRUNCATE ... RESTART IDENTITY), so "starts clean" cannot be "no id from run 1":
 // it is that run 2 sells the full stock again (a run that began with run 1's orders would confirm none) and still
 // never confirms more than the stock.

@@ -2,19 +2,19 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use failcraft_engine_core::{TraceHasher, splitmix64};
+use failcraft_engine_core::{RngStreams, SampleNs, TraceHasher, splitmix64};
 use failcraft_schema::{
-    BoxId, BucketSnapshot, BuyerPlan, BuyerSchedule, DomainEvent, DomainEventKind, FlashSaleParams,
-    FlashSaleSummary, HistSummary, OrderRow, OrderStatus, Outcome, PaymentStatus, RealRunInput,
-    RunSummary, Seed, SkuOutcome,
+    BoxConfig, BoxId, BucketSnapshot, BuyerPlan, BuyerSchedule, DomainEvent, DomainEventKind,
+    FlashSaleParams, FlashSaleSummary, HistSummary, OrderRow, OrderStatus, Outcome, PaymentStatus,
+    RealRunInput, Role, RunSummary, Seed, SkuOutcome,
 };
 use hdrhistogram::Histogram;
 
 use crate::checks::{self, CheckFacts, OrderFacts, OrderState, SkuFacts, Undersold};
-use crate::{SIM_ID, buyer_schedule, parse_and_validate};
+use crate::{SIM_ID, bot_schedule, buyer_schedule, parse_and_validate};
 
 /// PD1's schedule on the wire, cut at the run end as the model is (events at `t >= end_ns`
-/// never fire). Draws nothing itself.
+/// never fire). Human draws and ranks use the existing buyer schedule.
 pub fn schedule(params: &FlashSaleParams, seed: Seed, end_ns: u64) -> BuyerSchedule {
     let sc = &params.scenario;
     // validation guarantees at least one sku; P2a buys skus[0] only
@@ -34,12 +34,76 @@ pub fn schedule(params: &FlashSaleParams, seed: Seed, end_ns: u64) -> BuyerSched
                 .then(|| p.send_ns.saturating_add(p.double_click_delay_ns))
                 .filter(|&t| t < end_ns),
             retry_backoff_ns: p.retry_backoff_ns,
+            bot: false,
+            bot_score: 0,
+            direct: false,
+            patience_ns: sc.buyers.patience_ms.map(|ms| u64::from(ms) * 1_000_000),
         })
         .collect();
+    append_bot_plans(params, seed, end_ns, sku, &mut plans);
     plans.sort_unstable_by_key(|p| (p.send_ns, p.buyer));
     BuyerSchedule {
         timeout_ns: u64::from(sc.buyers.timeout_ms) * 1_000_000,
         plans,
+    }
+}
+
+fn append_bot_plans(
+    params: &FlashSaleParams,
+    seed: Seed,
+    end_ns: u64,
+    sku: &str,
+    plans: &mut Vec<BuyerPlan>,
+) {
+    let sc = &params.scenario;
+    let Some(cfg) = &sc.bots else { return };
+    let design = &params.design;
+    let first_hop = |source: fn(&BoxConfig) -> bool| {
+        let actor = design.boxes.iter().find(|b| source(&b.config))?;
+        design
+            .links
+            .iter()
+            .find(|l| l.from == actor.id && l.role == Role::Http)
+            .map(|l| &l.to)
+    };
+    let direct = first_hop(|b| matches!(b, BoxConfig::Bots {})).is_some_and(|hop| {
+        Some(hop) != first_hop(|b| matches!(b, BoxConfig::Buyers {}))
+            && design.boxes.iter().any(|b| {
+                &b.id == hop
+                    && matches!(
+                        &b.config,
+                        BoxConfig::Checkout(_) | BoxConfig::LoadBalancer { .. }
+                    )
+            })
+    });
+    let streams = RngStreams::new(seed.0);
+    for bot in bot_schedule(sc, seed) {
+        let mut rng = streams.stream(&format!("bot/{}", bot.bot));
+        let mut send_ns = bot.arrive_ns;
+        let first = sc.buyers.count + bot.bot * cfg.accounts_per_bot;
+        for buyer in first..first + cfg.accounts_per_bot {
+            if send_ns >= end_ns {
+                break;
+            }
+            let retry_backoff_ns = (1..cfg.attempts_per_account)
+                .map(|_| cfg.gap.sample_ns(&mut rng))
+                .collect();
+            plans.push(BuyerPlan {
+                buyer,
+                rank: u32::MAX,
+                sku: sku.to_owned(),
+                arrive_ns: bot.arrive_ns,
+                send_ns,
+                key: format!("b{buyer}-i0"),
+                double_click_ns: None,
+                retry_backoff_ns,
+                bot: true,
+                bot_score: 100,
+                direct,
+                patience_ns: None,
+            });
+            send_ns = send_ns.saturating_add(cfg.gap.sample_ns(&mut rng));
+        }
     }
 }
 
@@ -99,14 +163,31 @@ pub fn real_summary(input: &RealRunInput, engine_version: &str) -> Result<RunSum
         })
         .collect::<Result<_, _>>()?;
 
-    // Real mode runs one checkout, one store and at most one payment box (ruling P6a-16).
+    // Real mode uses one checkout. An async worker can own order creation or payment.
     let checkout = &topo.checkouts[0];
     let box_of = |ix: usize| topo.box_ids[ix].clone();
-    let (checkout_box, store_box) = (
-        box_of(checkout.box_ix),
-        box_of(topo.stores[checkout.store].box_ix),
-    );
-    let pay_box = checkout.payment.map(|p| box_of(topo.payments[p].0));
+    let queue = checkout.queue.or_else(|| {
+        checkout.db.and_then(|db| {
+            topo.relays
+                .iter()
+                .find(|relay| relay.source == db)
+                .map(|relay| relay.queue)
+        })
+    });
+    let worker = queue.and_then(|q| topo.workers.iter().find(|worker| worker.queue == q));
+    let db = checkout
+        .db
+        .or_else(|| worker.map(|worker| worker.db))
+        .unwrap_or(checkout.store);
+    let (checkout_box, store_box) = (box_of(checkout.box_ix), box_of(topo.stores[db].box_ix));
+    let created_box = match (checkout.queue, worker) {
+        (Some(_), Some(worker)) => box_of(worker.box_ix),
+        _ => checkout_box,
+    };
+    let pay_box = checkout
+        .payment
+        .or_else(|| worker.and_then(|worker| worker.payment))
+        .map(|p| box_of(topo.payments[p].0));
     let mut captured: Vec<_> = input
         .payments
         .iter()
@@ -140,7 +221,7 @@ pub fn real_summary(input: &RealRunInput, engine_version: &str) -> Result<RunSum
         let kind = DomainEventKind::OrderCreated { order: o.id as u32 };
         created.insert(
             o.id,
-            push(o.created_ns, &checkout_box, o.buyer, o.attempt, kind),
+            push(o.created_ns, &created_box, o.buyer, o.attempt, kind),
         );
         if let Some(value) = o.read_stock {
             let kind = DomainEventKind::Read {
@@ -181,12 +262,19 @@ pub fn real_summary(input: &RealRunInput, engine_version: &str) -> Result<RunSum
     }
 
     // Facts.
+    let mut refunded: HashMap<u64, u32> = HashMap::new();
+    for payment in &input.payments {
+        if payment.status == PaymentStatus::Refunded && by_id.contains_key(&payment.order) {
+            *refunded.entry(payment.order).or_default() += 1;
+        }
+    }
     let mut key_ix: HashMap<&str, u32> = HashMap::new();
     let mut facts_orders = Vec::with_capacity(orders.len());
     for (o, &k) in orders.iter().zip(&sku_of) {
         let next = key_ix.len() as u32;
         let key = *key_ix.entry(o.key.as_str()).or_insert(next);
         let caps = capture_ev.get(&o.id);
+        let refunds = refunded.get(&o.id).copied().unwrap_or(0);
         facts_orders.push(OrderFacts {
             buyer: o.buyer,
             key,
@@ -196,11 +284,11 @@ pub fn real_summary(input: &RealRunInput, engine_version: &str) -> Result<RunSum
                 OrderStatus::Confirmed => OrderState::Confirmed,
                 OrderStatus::Cancelled => OrderState::Cancelled,
             },
-            needs_payment: checkout.payment.is_some(),
+            needs_payment: pay_box.is_some(),
             created: created[&o.id],
-            captures: caps.map_or(0, |c| c.len() as u32),
+            captures: caps.map_or(0, |c| c.len() as u32) + refunds,
             first_capture: caps.and_then(|c| c.first().copied()),
-            refunds: 0,
+            refunds,
         });
     }
     let mut ranks = vec![0; params.scenario.buyers.count as usize];
@@ -308,7 +396,7 @@ pub fn real_summary(input: &RealRunInput, engine_version: &str) -> Result<RunSum
                         .filter(|&(o, &sk)| sk == k && o.status != OrderStatus::Cancelled)
                         .count() as i64,
                 row_value: rows[k].stock,
-                cache_value: None,
+                cache_value: rows[k].cache,
             })
             .collect(),
         latency: HistSummary {

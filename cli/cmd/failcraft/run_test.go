@@ -39,6 +39,23 @@ func TestPrintChecksShowsEstimateAndFirstWitness(t *testing.T) {
 	}
 }
 
+func TestPrintPredictionsHasNoVerdict(t *testing.T) {
+	a, out, _ := testApp()
+	printPredictions(a, []engine.Prediction{{
+		Engine: "exact", Metrics: []engine.MetricAccuracy{{Metric: "orders_confirmed", Predicted: 8, Measured: 10, Accuracy: 0.8}},
+	}})
+	for _, want := range []string{"PREDICTED(exact)", "MEASURED", "ACCURACY", "orders_confirmed", "80.0%", "accuracy = 1 −"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in %s", want, out)
+		}
+	}
+	for _, unwanted := range []string{"PASS", "FAIL", "WARN", "PREDICTED(flow)"} {
+		if strings.Contains(out.String(), unwanted) {
+			t.Errorf("unexpected %q in %s", unwanted, out)
+		}
+	}
+}
+
 func TestPrintSavedShowsRunFilePath(t *testing.T) {
 	out := &bytes.Buffer{}
 	printSaved(&app{out: out, errOut: &bytes.Buffer{}}, "/h", "r1")

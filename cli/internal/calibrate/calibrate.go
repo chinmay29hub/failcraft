@@ -29,13 +29,7 @@ const (
 )
 
 // Measurement is one benchmark's result.
-type Measurement struct {
-	Component   string             `json:"component"` // "postgres" | "fakepay"
-	Metric      string             `json:"metric"`    // "conditional_update_ns" | "lock_hold_ns" | "overhead_ns"
-	Concurrency int                `json:"concurrency"`
-	Latency     engine.HistSummary `json:"latency"`
-	OpsPerSec   float64            `json:"ops_per_sec"`
-}
+type Measurement = engine.Measurement
 
 func checkArgs(concurrency, ops int) error {
 	if concurrency < 1 || ops < concurrency {
@@ -95,8 +89,44 @@ func LockHold(ctx context.Context, pool *pgxpool.Pool, concurrency, ops int) (Me
 	})
 }
 
-// bench holds the stack's advisory lock on a connection of its own, creates the sku, runs `ops` calls of op
-// over `concurrency` workers (each on one pooled connection) and cleans up.
+// WithStackLock protects work on the stack, including any cleanup done by the callback.
+func WithStackLock(ctx context.Context, pool *pgxpool.Pool, fn func(context.Context) error) error {
+	return withStackLock(ctx, pool, func(ctx context.Context, _ *pgxpool.Conn) error {
+		return fn(ctx)
+	})
+}
+
+func withStackLock(ctx context.Context, pool *pgxpool.Pool, fn func(context.Context, *pgxpool.Conn) error) (err error) {
+	guard, err := pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer guard.Release()
+	var locked bool
+	if err := guard.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", realrun.AdvisoryLockID).Scan(&locked); err != nil {
+		// An interrupted query may have acquired the lock before its response arrived.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupMax)
+		defer cancel()
+		_ = guard.Hijack().Close(cctx)
+		return fmt.Errorf("lock the stack: %w", err)
+	}
+	if !locked {
+		return realrun.ErrBusy
+	}
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupMax)
+		defer cancel()
+		var unlocked bool
+		uerr := guard.QueryRow(cctx, "SELECT pg_advisory_unlock($1)", realrun.AdvisoryLockID).Scan(&unlocked)
+		if uerr != nil || !unlocked {
+			_ = guard.Hijack().Close(cctx) // closing the session releases the lock; the pool must not reuse it
+		}
+		err = errors.Join(err, uerr)
+	}()
+	return fn(ctx, guard)
+}
+
+// bench runs ops across the pooled workers while the stack lock protects the benchmark SKU.
 func bench(ctx context.Context, pool *pgxpool.Pool, metric string, concurrency, ops int, op func(context.Context, *pgxpool.Conn, *hdrhistogram.Histogram) error) (m Measurement, err error) {
 	if err := checkArgs(concurrency, ops); err != nil {
 		return Measurement{}, err
@@ -104,28 +134,20 @@ func bench(ctx context.Context, pool *pgxpool.Pool, metric string, concurrency, 
 	if int(pool.Config().MaxConns) < concurrency+1 {
 		return Measurement{}, fmt.Errorf("calibrate: the pool needs at least %d connections (workers + the lock)", concurrency+1)
 	}
-	guard, err := pool.Acquire(ctx)
-	if err != nil {
-		return Measurement{}, err
-	}
-	defer guard.Release()
-	var locked bool
-	if err := guard.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", realrun.AdvisoryLockID).Scan(&locked); err != nil {
-		return Measurement{}, fmt.Errorf("lock the stack: %w", err)
-	}
-	if !locked {
-		return Measurement{}, realrun.ErrBusy
-	}
+	err = withStackLock(ctx, pool, func(ctx context.Context, guard *pgxpool.Conn) error {
+		var workerErr error
+		m, workerErr = benchSKU(ctx, pool, guard, metric, concurrency, ops, op)
+		return workerErr
+	})
+	return m, err
+}
+
+func benchSKU(ctx context.Context, pool *pgxpool.Pool, guard *pgxpool.Conn, metric string, concurrency, ops int, op func(context.Context, *pgxpool.Conn, *hdrhistogram.Histogram) error) (m Measurement, err error) {
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupMax)
 		defer cancel()
 		_, derr := guard.Exec(cctx, "DELETE FROM skus WHERE id = $1", sku)
-		var unlocked bool
-		uerr := guard.QueryRow(cctx, "SELECT pg_advisory_unlock($1)", realrun.AdvisoryLockID).Scan(&unlocked)
-		if uerr != nil || !unlocked {
-			_ = guard.Hijack().Close(cctx) // closing the session releases the lock; the pool must not reuse it
-		}
-		err = errors.Join(err, derr, uerr)
+		err = errors.Join(err, derr)
 	}()
 	if _, err := guard.Exec(ctx, "INSERT INTO skus (id, stock, stock_initial) VALUES ($1, $2, $2) ON CONFLICT (id) DO UPDATE SET stock = EXCLUDED.stock, stock_initial = EXCLUDED.stock", sku, int64(bigStock)); err != nil {
 		return Measurement{}, err
@@ -173,7 +195,7 @@ func bench(ctx context.Context, pool *pgxpool.Pool, metric string, concurrency, 
 // FakepayOverhead measures what a call to fakepay costs with every behaviour knob off (POST /admin/config merges,
 // so the neutral body names every field, including capture and webhook_url). It reads the stored
 // config, posts a neutral one, sends `ops` payments one after the other and posts the stored config back
-// (also on error).
+// (also on error). Call through WithStackLock when measuring a live stack.
 func FakepayOverhead(ctx context.Context, c *http.Client, base string, ops int) (m Measurement, err error) {
 	if ops < 1 {
 		return Measurement{}, errors.New("calibrate: need ops ≥ 1")
@@ -196,7 +218,7 @@ func FakepayOverhead(ctx context.Context, c *http.Client, base string, ops int) 
 	for n := range ops {
 		body := fmt.Sprintf(`{"order":%d,"buyer":1,"amount":1}`, n+1)
 		t0 := time.Now()
-		if _, err := do(ctx, c, http.MethodPost, base+"/v1/payments", fmt.Sprintf("calib-%d", n), []byte(body)); err != nil {
+		if _, err := do(ctx, c, http.MethodPost, base+"/v1/payments", fmt.Sprintf("calib-%d-%d", start.UnixNano(), n), []byte(body)); err != nil {
 			return Measurement{}, err
 		}
 		record(h, time.Since(t0))

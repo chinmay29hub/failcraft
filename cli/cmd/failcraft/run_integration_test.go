@@ -72,6 +72,8 @@ func runJSON(t *testing.T, a *app, out, errOut *bytes.Buffer, extra ...string) (
 	LedgerSummary struct {
 		Planned uint64 `json:"planned"`
 	} `json:"ledger_summary"`
+	Profile     *engine.ProfileRef  `json:"profile"`
+	Predictions []engine.Prediction `json:"predictions"`
 }) {
 	t.Helper()
 	out.Reset()
@@ -126,6 +128,9 @@ func TestRunTwiceStartsClean(t *testing.T) {
 	var planned, confirmedTotal [2]uint64
 	for i := range 2 {
 		rf := runJSON(t, a, out, errOut)
+		if rf.Profile == nil || rf.Profile.ID != "published" || len(rf.Predictions) == 0 || !strings.Contains(errOut.String(), "prediction profile:") {
+			t.Fatalf("run %d: profile %+v, predictions %+v, stderr %s", i+1, rf.Profile, rf.Predictions, errOut)
+		}
 		planned[i] = rf.LedgerSummary.Planned
 		var conns float64 // sessions named failcraft-checkout (D5)
 		for _, b := range rf.Buckets {
@@ -152,6 +157,68 @@ func TestRunTwiceStartsClean(t *testing.T) {
 	// payment failures every unit of stock sells, so both runs confirm exactly the same number.
 	if confirmedTotal[0] == 0 || confirmedTotal[0] != confirmedTotal[1] {
 		t.Errorf("orders confirmed: %v", confirmedTotal)
+	}
+}
+
+func TestRealRunCarriesPredictions(t *testing.T) {
+	a, _, _, home := upDesign(t, "1")
+	deps, st, closeDB, err := a.stackDeps(t.Context(), "flashsale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeDB()
+	simFS, err := assets.Sim("flashsale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := loadPredictionProfile(simFS, home, "published")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scenario, err := flashsale.ResolveScenario(simFS, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := realrun.BuildRequest(st.Design, scenario, "000000000000002a", 3000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updates []string
+	var payload struct {
+		Profile     engine.ProfileRef
+		Predictions []engine.Prediction
+	}
+	pub := func(batch []json.RawMessage) {
+		for _, raw := range batch {
+			var detail struct{ Type string }
+			if err := json.Unmarshal(raw, &detail); err != nil {
+				t.Error(err)
+				continue
+			}
+			updates = append(updates, detail.Type)
+			if detail.Type == "prediction" {
+				if err := json.Unmarshal(raw, &payload); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	}
+	rf, _, err := realrun.Execute(t.Context(), deps, realrun.Options{
+		Request: req, Profile: &profile, Gen: loadgen.Config{MaxLag: 500 * time.Millisecond},
+	}, pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rf.Profile == nil || rf.Profile.ID != "published" || len(rf.Predictions) == 0 ||
+		rf.Predictions[0].Engine != "exact" || len(rf.Predictions[0].Metrics) < 5 {
+		t.Fatalf("profile %+v, predictions %+v", rf.Profile, rf.Predictions)
+	}
+	if len(updates) < 2 || !slices.Equal(updates[len(updates)-2:], []string{"prediction", "done"}) {
+		t.Fatalf("unexpected update order: %v", updates)
+	}
+	if payload.Profile != *rf.Profile || len(payload.Predictions) != len(rf.Predictions) ||
+		payload.Predictions[0].ResultHash != rf.Predictions[0].ResultHash {
+		t.Fatalf("prediction event %+v, run file %+v", payload, rf.Predictions)
 	}
 }
 
@@ -413,7 +480,7 @@ func TestRefusedFaultTouchesNothing(t *testing.T) {
 	out.Reset()
 	errOut.Reset()
 	if code := run([]string{"run", "--scenario", scenario}, a); code != 1 ||
-		!strings.Contains(errOut.String(), "fault 0: kind failover is simulation only") {
+		!strings.Contains(errOut.String(), "fault 0: failover needs a cache_kv with async replication on role stock_store") {
 		t.Fatalf("refused run: exit %d, stderr %s", code, errOut)
 	}
 	if after := orderCount(); after != before {
