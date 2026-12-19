@@ -29,16 +29,35 @@ fn patch(d: &mut Value, p: &Value) {
     }
 }
 
+fn patch_tier(d: &mut Value, p: &Value) {
+    for (ptr, v) in p.as_object().expect("a patch is an object") {
+        if let Some((_, field)) = ptr.strip_prefix("/boxes/").and_then(|p| p.split_once('/'))
+            && d.pointer(ptr).is_none()
+            && let Some(ix) = d["boxes"]
+                .as_array()
+                .and_then(|bs| bs.iter().position(|b| b.get(field).is_some()))
+        {
+            set(d, &format!("/boxes/{ix}/{field}"), v.clone());
+        } else {
+            set(d, ptr, v.clone());
+        }
+    }
+}
+
 /// The exact request of `case`: preset + tier patch + case patch, tier scenario and duration,
 /// the file's seed.
 fn case_request(spec: &Value, case: &Value) -> RunRequest {
     let tier = &spec["tiers"][case["tier"].as_str().unwrap()];
     let mut d = preset(case["preset"].as_str().unwrap());
-    patch(&mut d, &tier["design_patch"]);
+    patch_tier(&mut d, &tier["design_patch"]);
     patch(&mut d, &case["patch"]);
     request(
         d,
-        scenario_file(tier["scenario"].as_str().unwrap()),
+        scenario_file(
+            case["scenario"]
+                .as_str()
+                .unwrap_or_else(|| tier["scenario"].as_str().unwrap()),
+        ),
         spec["seed"].as_str().unwrap(),
         tier["duration_ms"].as_u64().unwrap(),
     )
@@ -79,6 +98,10 @@ fn metrics(summary: &RunSummary, buckets: &[BucketSnapshot]) -> BTreeMap<String,
         .iter()
         .filter_map(|b| b.gauges.get(r#"cpu_busy{box="pg"}"#).copied())
         .collect();
+    let pods_ready: Vec<f64> = buckets
+        .iter()
+        .filter_map(|b| b.gauges.get(r#"pods{box="dep",state="ready"}"#).copied())
+        .collect();
     // Buckets carry quantiles rather than raw samples. Weight their medians by batch count.
     let (size_sum, batches) = buckets
         .iter()
@@ -108,6 +131,10 @@ fn metrics(summary: &RunSummary, buckets: &[BucketSnapshot]) -> BTreeMap<String,
         (
             "cpu_busy_mean".into(),
             cpu.iter().sum::<f64>() / cpu.len().max(1) as f64,
+        ),
+        (
+            "pods_ready_mean".into(),
+            pods_ready.iter().sum::<f64>() / pods_ready.len().max(1) as f64,
         ),
         (
             "payment_captured".into(),
@@ -319,6 +346,10 @@ fn xval_spec_is_consistent() {
     assert!(names.len() >= 4);
     let t = &tiers["100k"];
     for name in names {
+        // Cases above already validated their preset with the matching scenario.
+        if cases.iter().any(|c| c["preset"] == name.as_str()) {
+            continue;
+        }
         let mut req = request(
             preset(&name),
             scenario_file(t["scenario"].as_str().unwrap()),
@@ -327,10 +358,7 @@ fn xval_spec_is_consistent() {
         );
         req.engine = EngineKind::Flow;
         match try_build_flow(&req) {
-            Ok(_) => assert!(
-                cases.iter().any(|c| c["preset"] == name.as_str()),
-                "preset {name} has no xval case"
-            ),
+            Ok(_) => panic!("preset {name} has no xval case"),
             Err(e) => assert!(e.contains(": no flow model for "), "preset {name}: {e}"),
         }
     }

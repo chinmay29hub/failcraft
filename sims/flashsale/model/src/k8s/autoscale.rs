@@ -10,10 +10,10 @@ use crate::model::{Event, FlashSale, MS};
 use crate::validate::Topology;
 
 pub(crate) struct HpaHandles {
-    cpu_pct: Vec<GaugeId>,
-    desired: GaugeId,
-    metric_pct: GaugeId,
-    inert: GaugeId,
+    pub(crate) cpu_pct: Vec<GaugeId>,
+    pub(crate) desired: GaugeId,
+    pub(crate) metric_pct: GaugeId,
+    pub(crate) inert: GaugeId,
 }
 
 pub(crate) struct HpaState {

@@ -79,7 +79,7 @@ pub(crate) fn summary(
             confirmed: f.confirmed.round() as u64,
             true_remaining: f.truth.round() as i64,
             row_value: f.row.round() as i64,
-            cache_value: None,
+            cache_value: f.cache_value.map(|v| v.round() as i64),
         }],
         latency: HistSummary {
             count: latency.len(),

@@ -53,6 +53,14 @@ test("the 404 page is not indexed", async ({ page }) => {
   await expect(page.locator('meta[name="robots"]').first()).toHaveAttribute("content", /noindex/);
 });
 
+test("the embed player is not indexed", async ({ page, request }) => {
+  await page.goto("/embed/");
+  await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
+  const sitemap = await request.get("/sitemap.xml");
+  expect(sitemap.ok()).toBe(true);
+  expect(await sitemap.text()).not.toContain("/embed/");
+});
+
 test("the dev lab pages are not indexed", async ({ page }) => {
   for (const path of ["/lab/toy/", "/lab/run/"]) {
     await page.goto(path);

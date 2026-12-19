@@ -47,14 +47,14 @@ pub(crate) struct HttpState {
 }
 
 pub(crate) struct MeshHandles {
-    retries: CounterId,
-    overflow: CounterId,
-    ejections: CounterId,
+    pub(crate) retries: CounterId,
+    pub(crate) overflow: CounterId,
+    pub(crate) ejections: CounterId,
 }
 
 pub(crate) struct HttpHandles {
-    meshes: Vec<MeshHandles>,
-    gateways: Vec<CounterId>,
+    pub(crate) meshes: Vec<MeshHandles>,
+    pub(crate) gateways: Vec<CounterId>,
 }
 
 pub(crate) struct SidecarState {

@@ -4,21 +4,29 @@
 //! read, so buckets and `sim_summary` never depend on it.
 
 use failcraft_engine_core::{Ctx, Metrics, Model, SimTime, Traceable, fnv1a64, splitmix64};
-use failcraft_schema::{
-    Backoff, BoxConfig, DsqlFlavor, FaultKind, FlashSaleParams, Ident, SkuOutcome, StockStrategy,
-};
+use failcraft_schema::{BoxConfig, FaultKind, FlashSaleParams, Ident, SkuOutcome, StockStrategy};
 
+mod async_sql;
 mod client;
+mod edge;
 mod estimates;
+mod faults;
+mod k8s;
+mod kv;
 mod payment;
+mod payment_expiry;
+mod queue;
 mod race;
 mod server;
 mod sql;
+mod worker_sql;
 
 use crate::metrics::Handles;
 use crate::validate::Topology;
 use client::Client;
+use edge::Edge;
 pub use estimates::{CHECK_REL, FAIRNESS_ABS};
+use faults::Timeline;
 pub use server::FlowFacts;
 use server::Server;
 
@@ -50,109 +58,336 @@ impl Traceable for FlowEvent {
 
 /// The single place that lists which box kinds the flow engine models. No `_` arm: a new kind
 /// in the schema fails to compile here until someone decides (ruling P5-9).
-fn kind_flow_arm(id: &Ident, c: &BoxConfig) -> Result<(), String> {
-    let none = |kind: &str| {
-        Err(format!(
-            "{}: no flow model for kind {kind} yet",
-            id.as_str()
-        ))
-    };
-    let no_strategy = |tag: &str| {
-        Err(format!(
-            "{}: no flow model for strategy {tag} yet",
-            id.as_str()
-        ))
-    };
+fn check_modeled_box(c: &BoxConfig) {
     let sql_strategy = |strategy: &StockStrategy| match strategy {
         StockStrategy::NaiveRmw {}
         | StockStrategy::SelectForUpdate {}
         | StockStrategy::Optimistic { .. }
         | StockStrategy::ConditionalUpdate {}
-        | StockStrategy::GroupCommit { .. } => Ok(()),
-        StockStrategy::RowPerUnit { .. } => no_strategy("row_per_unit"),
-        StockStrategy::Bucketed { .. } => no_strategy("bucketed"),
-        StockStrategy::LuaReservation {} => no_strategy("lua_reservation"),
-        StockStrategy::KvDecr {} => no_strategy("kv_decr"),
-        StockStrategy::RedisLock { .. } => no_strategy("redis_lock"),
-        StockStrategy::AdvisoryLock { .. } => no_strategy("advisory_lock"),
+        | StockStrategy::GroupCommit { .. }
+        | StockStrategy::RowPerUnit { .. }
+        | StockStrategy::Bucketed { .. }
+        | StockStrategy::LuaReservation {}
+        | StockStrategy::KvDecr {}
+        | StockStrategy::RedisLock { .. }
+        | StockStrategy::AdvisoryLock { .. } => (),
     };
     match c {
-        BoxConfig::Buyers {} | BoxConfig::LoadBalancer { .. } | BoxConfig::Payment(_) => Ok(()),
-        BoxConfig::Checkout(c) => {
-            if c.reject_before_start {
-                Err(format!(
-                    "{}: no flow model for reject_before_start yet",
-                    id.as_str()
-                ))
-            } else {
-                Ok(())
-            }
-        }
         BoxConfig::Postgres(p) => sql_strategy(&p.strategy),
         BoxConfig::Mysql(p) => sql_strategy(&p.strategy),
-        BoxConfig::DistributedSql(p) => match p.flavor {
-            DsqlFlavor::Yugabyte { .. } => sql_strategy(&p.strategy),
-            DsqlFlavor::Tidb { .. } => Err(format!(
-                "{}: no flow model for the TiDB timestamp service yet",
-                id.as_str()
-            )),
-        },
-        BoxConfig::Nosql(_) => none("nosql"),
-        BoxConfig::ConnectionPooler(_) => none("connection_pooler"),
-        BoxConfig::CacheKv(_) => none("cache_kv"),
-        BoxConfig::QueueStream(_) => none("queue_stream"),
-        BoxConfig::Worker(_) => none("worker"),
-        BoxConfig::OutboxRelay(_) => none("outbox_relay"),
-        BoxConfig::Reconciler(_) => none("reconciler"),
-        BoxConfig::ReservationExpiry(_) => none("reservation_expiry"),
-        BoxConfig::Cluster(_) => none("cluster"),
-        BoxConfig::Deployment(_) => none("deployment"),
-        BoxConfig::Autoscaler(_) => none("autoscaler"),
-        BoxConfig::HealthProbes(_) => none("health_probes"),
-        BoxConfig::Gateway(_) => none("gateway"),
-        BoxConfig::ServiceMesh(_) => none("service_mesh"),
-        BoxConfig::Chaos(_) => none("chaos"),
-        BoxConfig::Bots {} => none("bots"),
-        BoxConfig::Cdn(_) => none("cdn"),
-        BoxConfig::BotFilter(_) => none("bot_filter"),
-        BoxConfig::RateLimiter(_) => none("rate_limiter"),
-        BoxConfig::WaitingRoom(_) => none("waiting_room"),
-        BoxConfig::Lottery(_) => none("lottery"),
+        BoxConfig::DistributedSql(p) => sql_strategy(&p.strategy),
+        BoxConfig::Nosql(p) => sql_strategy(&p.strategy),
+        BoxConfig::Buyers {}
+        | BoxConfig::LoadBalancer { .. }
+        | BoxConfig::Payment(_)
+        | BoxConfig::Checkout(_)
+        | BoxConfig::ConnectionPooler(_)
+        | BoxConfig::CacheKv(_)
+        | BoxConfig::QueueStream(_)
+        | BoxConfig::Worker(_)
+        | BoxConfig::OutboxRelay(_)
+        | BoxConfig::Reconciler(_)
+        | BoxConfig::ReservationExpiry(_)
+        | BoxConfig::Cluster(_)
+        | BoxConfig::Deployment(_)
+        | BoxConfig::Autoscaler(_)
+        | BoxConfig::HealthProbes(_)
+        | BoxConfig::Gateway(_)
+        | BoxConfig::ServiceMesh(_)
+        | BoxConfig::Chaos(_)
+        | BoxConfig::Bots {}
+        | BoxConfig::BotFilter(_)
+        | BoxConfig::Cdn(_)
+        | BoxConfig::RateLimiter(_)
+        | BoxConfig::WaitingRoom(_)
+        | BoxConfig::Lottery(_) => (),
     }
 }
 
-/// `kind_flow_arm` over every box, in design order: the first unmodelled kind is the error.
+/// Check the box models and fault kinds before building the Flow topology.
 pub(crate) fn check_kinds(p: &FlashSaleParams) -> Result<(), String> {
     p.design
         .boxes
         .iter()
-        .try_for_each(|b| kind_flow_arm(&b.id, &b.config))?;
-    if p.scenario.sale.is_some() {
-        return Err("scenario: no flow model for sale yet".into());
-    }
-    if p.scenario.bots.is_some() {
-        return Err("scenario: no flow model for bots yet".into());
-    }
-    if p.scenario.buyers.refresh.is_some() {
-        return Err("scenario: no flow model for refresh yet".into());
-    }
-    if p.scenario.buyers.patience_ms.is_some() {
-        return Err("scenario: no flow model for patience_ms yet".into());
-    }
-    if p.scenario
-        .faults
-        .iter()
-        .any(|f| !matches!(f.kind, FaultKind::Failover {}))
-    {
+        .for_each(|b| check_modeled_box(&b.config));
+    if p.scenario.faults.iter().any(|f| match f.target {
+        failcraft_schema::Role::RatelimitBackend => false,
+        failcraft_schema::Role::PaymentProvider => matches!(f.kind, FaultKind::Failover {}),
+        failcraft_schema::Role::StockStore | failcraft_schema::Role::OrderStore => false,
+        failcraft_schema::Role::QueueConsumer => !matches!(f.kind, FaultKind::Restart { .. }),
+        _ => !matches!(f.kind, FaultKind::Failover {}),
+    }) {
         return Err("scenario: no flow model for faults yet".into());
     }
-    if matches!(
-        p.scenario.buyers.retry.backoff,
-        Backoff::DecorrelatedJitter { .. }
-    ) {
-        return Err("scenario: no flow model for decorrelated_jitter yet".into());
+    Ok(())
+}
+
+pub(crate) fn check_edge_routes(p: &FlashSaleParams, topo: &Topology) -> Result<(), String> {
+    use crate::validate::EdgeCfg;
+
+    let chain = &topo.chains[0];
+    let bots = p.scenario.bots.as_ref().map(|_| &topo.chains[1]);
+    let [draw, _] = draw_positions(topo);
+    let routes = std::iter::once(chain).chain(bots);
+    if bots.is_some_and(|route| route.core != chain.core) {
+        return Err("design: Flow buyer and bot routes must share a checkout route".into());
+    }
+    let refresh = p.scenario.buyers.refresh.is_some();
+    let timed_edge = tracks_edge_deadlines(topo);
+    if !timed_edge
+        && routes.clone().flat_map(|route| &route.hops).any(|&i| {
+            matches!(topo.edges[i].cfg, EdgeCfg::BotFilter(_))
+                || (bots.is_some() && matches!(topo.edges[i].cfg, EdgeCfg::Cdn(_)))
+        })
+    {
+        return Err(
+            "design: Flow bot and filter routes require a CDN before other edge boxes".into(),
+        );
+    }
+    if refresh
+        && !timed_edge
+        && chain
+            .hops
+            .iter()
+            .any(|&i| matches!(topo.edges[i].cfg, EdgeCfg::Cdn(_)))
+    {
+        return Err("scenario: a CDN on a Flow refresh route must be the first edge".into());
+    }
+    let room_count = chain
+        .hops
+        .iter()
+        .filter(|&&i| matches!(topo.edges[i].cfg, EdgeCfg::WaitingRoom(_)))
+        .count();
+    if let Some(patience_ms) = p.scenario.buyers.patience_ms
+        && p.scenario.buyers.retry.max_attempts > 1
+        && (room_count > 1
+            || chain.hops.iter().any(|&i| match &topo.edges[i].cfg {
+                EdgeCfg::WaitingRoom(cfg) => !timed_edge && cfg.session_ms <= patience_ms,
+                EdgeCfg::RateLimiter(cfg) => {
+                    !timed_edge
+                        && (cfg.algorithm == failcraft_schema::RateAlgorithm::LeakyBucket
+                            || topo.edges[i].backend.is_some())
+                }
+                EdgeCfg::Cdn(_) | EdgeCfg::BotFilter(_) => !timed_edge,
+                EdgeCfg::Lottery(_) => false,
+            }))
+    {
+        return Err("scenario: flow retry patience requires a supported timed edge chain or immediate decisions with at most one waiting room whose session outlasts patience".into());
+    }
+    for (ix, e) in topo.edges.iter().enumerate() {
+        if let EdgeCfg::RateLimiter(cfg) = &e.cfg {
+            if cfg.algorithm == failcraft_schema::RateAlgorithm::LeakyBucket && !timed_edge {
+                let max_wait_ns = 1_000_000_000u64
+                    .div_ceil(u64::from(cfg.rate_per_s))
+                    .saturating_mul(u64::from(cfg.burst));
+                if max_wait_ns >= u64::from(p.scenario.buyers.timeout_ms) * crate::model::MS {
+                    return Err(format!(
+                        "{}: no flow model for a leaky bucket that can outwait the buyer deadline yet",
+                        topo.box_ids[e.box_ix].as_str()
+                    ));
+                }
+            }
+            if chain.hops.contains(&ix)
+                && room_count > 0
+                && !timed_edge
+                && (!matches!(cfg.scope, failcraft_schema::RateScope::PerClient {})
+                    || edge::buyer_bucket_needs_tracking(cfg, &p.scenario, draw.is_some()))
+            {
+                return Err(format!(
+                    "{}: rate limits with tracked room sessions require checkout deadline tracking",
+                    topo.box_ids[e.box_ix].as_str()
+                ));
+            }
+        }
+    }
+    for f in &topo.faults {
+        if f.fault.target == failcraft_schema::Role::QueueConsumer
+            && topo.workers.iter().enumerate().any(|(w, worker)| {
+                f.targets.contains(&topo.queues[worker.queue].box_ix)
+                    && ((worker.payment.is_some() && !queue::supports_paid_restart(topo, w))
+                        || topo.k8s.managing_worker(w).is_some()
+                        || topo
+                            .workers
+                            .iter()
+                            .filter(|other| other.queue == worker.queue)
+                            .count()
+                            > 1)
+            })
+        {
+            return Err(
+                "scenario: no flow model for queue restarts with this worker configuration yet"
+                    .into(),
+            );
+        }
+        if matches!(
+            f.fault.target,
+            failcraft_schema::Role::StockStore | failcraft_schema::Role::OrderStore
+        ) && !matches!(f.kind, FaultKind::Failover {})
+        {
+            let split_order_store = f.fault.target == failcraft_schema::Role::OrderStore
+                && matches!(
+                    topo.stores[topo.stock_store].cfg,
+                    crate::validate::StoreCfg::CacheKv(_)
+                );
+            if split_order_store
+                && (topo
+                    .relays
+                    .iter()
+                    .any(|relay| relay.source == topo.order_store)
+                    || topo.checkouts.iter().any(|checkout| {
+                        checkout.db != Some(topo.order_store)
+                            || checkout.payment.is_some()
+                            || checkout.queue.is_some()
+                            || checkout.pooler.is_some()
+                            || checkout.cfg.retry.max_attempts > 1
+                            || checkout.cfg.per_user_limit_check
+                                != failcraft_schema::PerUserLimitCheck::None
+                    }))
+            {
+                return Err(
+                    "scenario: separate SQL order-store faults require direct checkout without SQL retries or per-user order checks"
+                        .into(),
+                );
+            }
+            let store = if split_order_store {
+                topo.order_store
+            } else {
+                topo.stock_store
+            };
+            if matches!(
+                topo.stores[store].cfg,
+                crate::validate::StoreCfg::CacheKv(_) | crate::validate::StoreCfg::Nosql(_)
+            ) || f.stores.is_empty()
+                || f.stores.iter().any(|&target| target != store)
+            {
+                return Err("scenario: no flow model for faults on this store role yet".into());
+            }
+        }
+        if matches!(
+            f.fault.target,
+            failcraft_schema::Role::StockStore | failcraft_schema::Role::OrderStore
+        ) && matches!(
+            f.kind,
+            FaultKind::Down { .. }
+                | FaultKind::Kill { .. }
+                | FaultKind::Restart { .. }
+                | FaultKind::Pause { .. }
+        ) && (topo.workers.iter().enumerate().any(|(w, worker)| {
+            (f.stores.contains(&worker.db)
+                || worker
+                    .stock_store
+                    .is_some_and(|store| f.stores.contains(&store)))
+                && !worker_sql::supports_worker(topo, w)
+        }) || (!queue::supports_reconciler_sql(topo)
+            && topo.reconcilers.iter().any(|r| {
+                (r.cfg.repair_stock || r.cfg.repair_payments)
+                    && r.order_store.is_some_and(|store| f.stores.contains(&store))
+            }))
+            || (topo.expiry.is_some() && !async_sql::supports_expiry(topo)))
+        {
+            return Err(
+                "scenario: no flow model for SQL outages or pauses across asynchronous writers yet"
+                    .into(),
+            );
+        }
+        if f.fault.target == failcraft_schema::Role::RatelimitBackend
+            && f.targets.iter().any(|&ix| {
+                p.design.links.iter().any(|link| {
+                    link.to == topo.box_ids[ix]
+                        && link.role != failcraft_schema::Role::RatelimitBackend
+                })
+            })
+        {
+            return Err(
+                "scenario: no flow model for backend faults targeting a shared dependency yet"
+                    .into(),
+            );
+        }
+        if f.fault.target == failcraft_schema::Role::PaymentProvider
+            && !queue::supports_reconciler_sql(topo)
+            && topo
+                .reconcilers
+                .iter()
+                .filter(|r| r.cfg.repair_payments)
+                .filter_map(|r| r.payment)
+                .any(|pay| f.targets.contains(&topo.payments[pay].0))
+        {
+            return Err(
+                "scenario: no flow model for payment faults with payment reconciliation yet".into(),
+            );
+        }
+        if f.fault.target == failcraft_schema::Role::PaymentProvider
+            && topo.workers.iter().any(|worker| {
+                worker
+                    .payment
+                    .is_some_and(|pay| f.targets.contains(&topo.payments[pay].0))
+                    && topo
+                        .workers
+                        .iter()
+                        .filter(|other| other.queue == worker.queue)
+                        .count()
+                        > 1
+            })
+        {
+            return Err("scenario: no flow model for payment faults with multiple worker groups on the same queue yet".into());
+        }
     }
     Ok(())
+}
+
+fn draw_positions(topo: &Topology) -> [Option<usize>; 2] {
+    topo.chains.each_ref().map(|chain| {
+        chain
+            .hops
+            .iter()
+            .position(|&ix| matches!(topo.edges[ix].cfg, crate::validate::EdgeCfg::Lottery(_)))
+    })
+}
+
+fn tracks_edge_deadlines(topo: &Topology) -> bool {
+    use crate::validate::EdgeCfg;
+    let positions = draw_positions(topo);
+    if positions.iter().any(Option::is_some) {
+        return (topo.bots.is_some() && positions.iter().any(Option::is_none))
+            || topo
+                .chains
+                .iter()
+                .zip(positions)
+                .any(|(chain, draw)| draw.is_some_and(|p| p + 1 < chain.hops.len()))
+            || topo.chains.iter().flat_map(|chain| &chain.hops).any(|&i| {
+                let edge = &topo.edges[i];
+                edge.backend.is_some()
+                    || matches!(
+                        edge.cfg,
+                        EdgeCfg::Cdn(_) | EdgeCfg::BotFilter(_) | EdgeCfg::WaitingRoom(_)
+                    )
+                    || matches!(&edge.cfg, EdgeCfg::RateLimiter(cfg)
+                    if cfg.algorithm == failcraft_schema::RateAlgorithm::LeakyBucket)
+            });
+    }
+    topo.chains.iter().all(|chain| {
+        let hops = chain.hops.as_slice();
+        let rest = match hops {
+            [first, rest @ ..] if matches!(topo.edges[*first].cfg, EdgeCfg::Cdn(_)) => rest,
+            _ => hops,
+        };
+        rest.iter().all(|&i| {
+            matches!(
+                topo.edges[i].cfg,
+                EdgeCfg::RateLimiter(_) | EdgeCfg::WaitingRoom(_) | EdgeCfg::BotFilter(_)
+            )
+        })
+    }) && topo.chains.iter().flat_map(|chain| &chain.hops).any(|&i| {
+        let edge = &topo.edges[i];
+        edge.backend.is_some()
+            || match &edge.cfg {
+                EdgeCfg::Cdn(_) | EdgeCfg::WaitingRoom(_) | EdgeCfg::BotFilter(_) => true,
+                EdgeCfg::RateLimiter(cfg) => {
+                    cfg.algorithm == failcraft_schema::RateAlgorithm::LeakyBucket
+                }
+                _ => false,
+            }
+    })
 }
 
 struct SkuState {
@@ -173,6 +408,8 @@ pub struct FlashSaleFlow {
     scratch: Vec<u8>,
     bits: Vec<u64>,
     client: Client,
+    edge: Edge,
+    faults: Timeline,
     server: Server,
 }
 
@@ -193,13 +430,57 @@ impl FlashSaleFlow {
         let dt = dt_ms(duration_ms);
         let dt_s = dt as f64 / 1e3;
         let total_ticks = duration_ms.div_ceil(dt) as usize;
-        let client = Client::new(
+        let retry_after = topo
+            .edges
+            .iter()
+            .filter_map(|e| match &e.cfg {
+                crate::validate::EdgeCfg::RateLimiter(cfg) => cfg.retry_after_ms,
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        let client_horizon = client::horizon_ticks(&p.scenario, dt_s)
+            .max(u64::from(retry_after).div_ceil(dt) as usize);
+        let timed_edge = tracks_edge_deadlines(&topo);
+        let edge = Edge::new(&topo, &p.scenario, dt * 1_000_000, total_ticks, timed_edge);
+        let track_checkout_visits = (edge.tracks_buyer_visits()
+            || edge.tracks_draw_checkout_visits())
+            && (edge.tracks_room_tickets()
+                || p.scenario.buyers.retry.max_attempts > 1
+                || p.scenario
+                    .buyers
+                    .refresh
+                    .as_ref()
+                    .is_some_and(|refresh| refresh.max > 0));
+        let timed_checkout = timed_edge || track_checkout_visits;
+        let mut client = Client::new(
             &p.scenario,
             dt_s,
-            client::horizon_ticks(&p.scenario, dt_s),
+            client_horizon,
             total_ticks,
+            timed_checkout,
         );
-        let server = Server::new(&topo, &p.scenario, dt_s, total_ticks);
+        if edge.has_room() {
+            client.enable_room(edge.tracks_room_tickets());
+        }
+        if edge.draw_schedules_clicks() {
+            client.draw_schedules_clicks();
+        }
+        if let Some(deadline) = edge.draw_entry_deadline() {
+            client.track_draw_visits(deadline, track_checkout_visits);
+        }
+        if edge.tracks_buyer_visits() {
+            client.track_buyer_visits();
+        }
+        let server = Server::new(
+            &topo,
+            &p.scenario,
+            dt_s,
+            total_ticks,
+            timed_checkout,
+            track_checkout_visits,
+        );
+        let faults = Timeline::new(&topo);
         FlashSaleFlow {
             topo,
             dt_ns: dt * 1_000_000,
@@ -208,6 +489,8 @@ impl FlashSaleFlow {
             scratch,
             bits: Vec::new(),
             client,
+            edge,
+            faults,
             server,
         }
     }
@@ -220,8 +503,24 @@ impl FlashSaleFlow {
     /// Integrates tick `k`: the buyers send, the servers answer.
     fn step(&mut self, k: usize, m: &mut Metrics) {
         let h = self.h.as_ref().expect("init registers the handles");
-        let s = self.client.sends(k);
-        self.server.step(k, s, &mut self.client, m, h);
+        self.faults.step(k as u64 * self.dt_ns, &self.topo, m, h);
+        let mut s = self.client.sends(k);
+        self.server.refresh_queued(k, &mut self.client);
+        let refresh = self.client.refreshes(k, m, h);
+        if refresh.double_click > 0.0 {
+            s.merge(refresh);
+        }
+        let s = self.edge.step(k, s, &mut self.client, &self.faults, m, h);
+        self.server.step(
+            k,
+            s,
+            &mut self.client,
+            self.edge.verified_room_tickets(),
+            &self.faults,
+            m,
+            h,
+        );
+        self.client.retry_metrics(k, m, h);
     }
 
     /// SKU 0's row and truth come from the server; the other SKUs are never sold (P2a).
@@ -241,6 +540,9 @@ impl FlashSaleFlow {
             m.set_gauge(h.stock_remaining, row);
             m.set_gauge(h.stock_true, truth);
             m.set_gauge(h.oversold, 0.0); // the oversell ledger arrives with the race windows
+            if let Some(drift) = h.drift {
+                m.set_gauge(drift, row - truth);
+            }
         }
     }
 
@@ -252,6 +554,8 @@ impl FlashSaleFlow {
             self.bits.extend([row.to_bits(), truth.to_bits()]);
         }
         self.server.state_bits(&mut self.bits);
+        self.edge.state_bits(&mut self.bits);
+        self.faults.state_bits(&mut self.bits);
         self.scratch.clear();
         for b in &self.bits {
             self.scratch.extend_from_slice(&b.to_le_bytes());
@@ -290,6 +594,7 @@ impl Model for FlashSaleFlow {
             self.client.latency(),
             &self.skus[0].id,
         );
+        summary.k8s = self.server.k8s_summary();
         // the other SKUs are never sold (P2a)
         summary
             .skus

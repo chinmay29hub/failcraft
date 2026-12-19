@@ -50,7 +50,7 @@ use crate::stock::{Layout, StockTable, UnitStatus};
 use crate::validate::StoreCfg;
 pub(crate) use flavor::rules;
 pub(crate) use flavor::{deadlock_check_ns, lock_wait_timeout_ms, nodes, times};
-use flavor::{item_wcu, lwt, tso_time};
+pub(crate) use flavor::{item_wcu, lwt, tso_time};
 use group_commit::Coalescer;
 use programs::{Step, confirm, expire, order_only, program_of, program_of_direct, system_read};
 

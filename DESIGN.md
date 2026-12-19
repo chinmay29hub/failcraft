@@ -74,6 +74,21 @@ Spacing is a 4px grid (4, 8, 12, 16, 24, 32, 40). Radii: **6px** for controls (b
 - **SVG charts** (`apps/web/components/charts`, used by Experiments and Report): `LineChart`, `BarChart` and `Heatmap` draw into a fixed 640-wide `viewBox` at `width="100%"`, with colour only through `var()` in SVG attributes (no `@theme` entries). Axes and tick labels are `--gray-900` (12px Geist Mono, `tabular-nums`), gridlines `--gray-300` at 1px, lines 2px, bars 4px rounded at the free end with a 2px gap. A single series uses `--series-1`, the same colour as Compare's run A; multi-series charts follow Compare's `--series-1…4` with dashes. The heatmap uses `--seq-1…7` (`seqStep` over the data's min and max), prints values when there are 10 columns or fewer (`--seq-ink-hi` on steps 4–7, `--seq-ink-lo` below), shows a missing cell as `--gray-200` with "—", and carries a seven-swatch legend labelled with the min and max. Missing values are a gap in a line, "—" on a bar's baseline, and "— no result" in the tooltip. Every chart is `role="img"` with a name; the screen shows a table view as its text equivalent. No status colours in charts.
 - **Event row**: 40px grid row (time, request, operation, detail); a violating row is red on `--red-bg` and carries the "← note" in grey. Rows sit in a real table with a visually hidden header.
 
+## Experiments
+
+- Parameter cards use a labelled select to pick a field. Numeric fields use labelled `From`, `To` and `Steps` inputs. Enumerated fields use a group of labelled checkboxes.
+- Metric chips are toggle buttons with `aria-pressed`, a visible focus ring and a filled selected state. The **Points** table is the accessible view of the charts. It carries every metric, the point status and the result hash, with a keyboard-accessible way to open each successful point in the workspace.
+
+## Report and print
+
+- The run report orders its sections as Run, Scenario, Design, Metrics, Charts, Checks, Causal events, Sources and Reproduce. Named tables carry the facts, and **Chart data as a table** exposes the plotted values. The design diagram is an SVG that stays sharp in a PDF. Source and reproduction links are underlined.
+- The `@media print` block switches to light surface, text, status and chart tokens. It hides `[data-site-chrome]`, workspace tabs and screen-only report controls. Report tables, chart cards and the design diagram use `break-inside-avoid` to stay together when they fit on a page.
+
+## Embed
+
+- `body:has(#embed-root) [data-site-chrome]` hides the site chrome so the player fills its iframe. The share dialog builds snippets from the canonical site origin (`https://failcraft.vercel.app`) and `/embed/`, with the design in the URL fragment for browser replay.
+- P11 security headers must leave `/embed/` frameable from other origins.
+
 ## Colour semantics
 
 - Accent cyan means "you can act here" or "live": primary buttons, selection, running state.

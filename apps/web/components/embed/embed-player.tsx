@@ -99,7 +99,9 @@ function Player({
   return (
     <div className="flex min-h-dvh flex-col gap-4 bg-bg-100 p-4 sm:p-5">
       <header className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <h1 className="text-base leading-6 font-semibold tracking-[-0.32px]">{v.name}</h1>
+        <h1 className="text-base leading-6 font-semibold tracking-[-0.32px] wrap-anywhere">
+          {v.name}
+        </h1>
         <Badge>{v.origin}</Badge>
         <span className="font-mono text-[13px] text-gray-900 tabular-nums">seed {v.seed}</span>
         <a
@@ -147,7 +149,7 @@ function Player({
         <span className="font-mono text-sm tabular-nums">
           {`${fmtSeconds(v.t_ns, 3)} / ${fmtSeconds(v.frontier, 3)}`}
         </span>
-        <span className="ml-auto inline-flex items-center gap-1.5 text-sm">
+        <span role="status" className="ml-auto inline-flex items-center gap-1.5 text-sm">
           {v.checks ? (
             failing > 0 ? (
               <>

@@ -37,6 +37,7 @@ export function AxisEditor({
         </label>
         <select
           id={`${id}-field`}
+          name={`parameter-${index + 1}`}
           className={INPUT}
           value={draft.fieldId}
           onChange={(e) => onChange({ fieldId: e.target.value })}
@@ -62,6 +63,8 @@ export function AxisEditor({
             <label key={String(o.value)} className="inline-flex items-center gap-2 text-sm">
               <input
                 type="checkbox"
+                name={`parameter-${index + 1}-values`}
+                value={String(o.value)}
                 className="size-4 accent-[var(--accent)]"
                 checked={draft.values.includes(o.value)}
                 onChange={() => toggle(o.value)}
@@ -79,6 +82,8 @@ export function AxisEditor({
               </label>
               <input
                 id={`${id}-${k}`}
+                name={`parameter-${index + 1}-${k}`}
+                autoComplete="off"
                 type="number"
                 inputMode={k === "steps" || field.type === "int" ? "numeric" : "decimal"}
                 step={k === "steps" || field.type === "int" ? 1 : "any"}

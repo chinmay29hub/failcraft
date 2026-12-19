@@ -1,16 +1,15 @@
 use failcraft_schema::{RateAlgorithm, RateLimiterConfig, RateScope};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Decision {
     Allow,
     Delay(u64),
     Reject,
 }
 
-#[derive(Clone, Debug)]
-struct Slot {
-    tokens: u128,
-    last_ns: u64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Slot {
+    bucket: TokenBucket,
     tat: u64,
     cur_win: u64,
     prev_count: u64,
@@ -24,18 +23,51 @@ enum Keying {
 }
 
 pub(crate) struct Limiter {
-    algo: RateAlgorithm,
+    policy: Policy,
     keying: Keying,
-    rate: u128,
-    cap_nano: u128,
+    slots: Vec<Slot>,
+}
+
+/// The decision rules shared by Exact identities and Flow's identity ranges.
+pub(crate) struct Policy {
+    algo: RateAlgorithm,
+    rate_per_s: u32,
+    burst: u32,
     interval_ns: u64,
     max_delay_ns: u64,
     window_ns: u64,
     window_limit: u64,
-    slots: Vec<Slot>,
 }
 
 const ONE_TOKEN: u128 = 1_000_000_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TokenBucket {
+    tokens: u128,
+    last_ns: u64,
+}
+
+impl TokenBucket {
+    fn full(burst: u32) -> Self {
+        Self {
+            tokens: u128::from(burst.max(1)) * ONE_TOKEN,
+            last_ns: 0,
+        }
+    }
+
+    fn take(&mut self, now_ns: u64, rate_per_s: u32, burst: u32) -> bool {
+        let elapsed = now_ns.saturating_sub(self.last_ns);
+        let refill = u128::from(elapsed).saturating_mul(u128::from(rate_per_s));
+        let capacity = u128::from(burst.max(1)) * ONE_TOKEN;
+        self.tokens = self.tokens.saturating_add(refill).min(capacity);
+        self.last_ns = self.last_ns.max(now_ns);
+        if self.tokens < ONE_TOKEN {
+            return false;
+        }
+        self.tokens -= ONE_TOKEN;
+        true
+    }
+}
 
 impl Limiter {
     pub fn new(cfg: &RateLimiterConfig, identities: usize) -> Limiter {
@@ -46,33 +78,12 @@ impl Limiter {
             }
             RateScope::PerClient {} => (Keying::PerClient, identities.max(1)),
         };
-        let rate = u128::from(cfg.rate_per_s);
-        let cap_tokens = u128::from(cfg.burst).max(1);
-        let cap_nano = cap_tokens * ONE_TOKEN;
-        let interval_ns = 1_000_000_000u64.div_ceil(u64::from(cfg.rate_per_s).max(1));
-        let max_delay_ns =
-            (u128::from(cfg.burst) * u128::from(interval_ns)).min(u128::from(u64::MAX)) as u64;
-        let window_ns = u64::from(cfg.window_ms).max(1) * 1_000_000;
-        let window_limit =
-            ((rate * u128::from(cfg.window_ms)) / 1000).min(u128::from(u64::MAX)) as u64;
-        let init_slot = Slot {
-            tokens: cap_nano,
-            last_ns: 0,
-            tat: 0,
-            cur_win: 0,
-            prev_count: 0,
-            cur_count: 0,
-        };
+        let policy = Policy::new(cfg);
+        let slots = vec![policy.new_slot(); count];
         Limiter {
-            algo: cfg.algorithm,
+            policy,
             keying,
-            rate,
-            cap_nano,
-            interval_ns,
-            max_delay_ns,
-            window_ns,
-            window_limit,
-            slots: vec![init_slot; count],
+            slots,
         }
     }
 
@@ -86,15 +97,48 @@ impl Limiter {
             }
             Keying::PerClient => identity as usize,
         };
-        let slot = &mut self.slots[ix];
+        self.policy.decide(now_ns, &mut self.slots[ix])
+    }
+}
+
+impl Policy {
+    pub(crate) fn new(cfg: &RateLimiterConfig) -> Self {
+        let rate = u128::from(cfg.rate_per_s);
+        let interval_ns = 1_000_000_000u64.div_ceil(u64::from(cfg.rate_per_s).max(1));
+        let max_delay_ns =
+            (u128::from(cfg.burst) * u128::from(interval_ns)).min(u128::from(u64::MAX)) as u64;
+        let window_ns = u64::from(cfg.window_ms).max(1) * 1_000_000;
+        let window_limit =
+            ((rate * u128::from(cfg.window_ms)) / 1000).min(u128::from(u64::MAX)) as u64;
+        Self {
+            algo: cfg.algorithm,
+            rate_per_s: cfg.rate_per_s,
+            burst: cfg.burst,
+            interval_ns,
+            max_delay_ns,
+            window_ns,
+            window_limit,
+        }
+    }
+
+    pub(crate) fn new_slot(&self) -> Slot {
+        Slot {
+            bucket: TokenBucket::full(self.burst),
+            tat: 0,
+            cur_win: 0,
+            prev_count: 0,
+            cur_count: 0,
+        }
+    }
+
+    pub(crate) fn leaky_timing_ns(&self) -> (u64, u64) {
+        (self.interval_ns, self.max_delay_ns)
+    }
+
+    pub(crate) fn decide(&self, now_ns: u64, slot: &mut Slot) -> Decision {
         match self.algo {
             RateAlgorithm::TokenBucket => {
-                let elapsed = now_ns.saturating_sub(slot.last_ns);
-                let add = u128::from(elapsed).saturating_mul(self.rate);
-                slot.tokens = slot.tokens.saturating_add(add).min(self.cap_nano);
-                slot.last_ns = slot.last_ns.max(now_ns);
-                if slot.tokens >= ONE_TOKEN {
-                    slot.tokens -= ONE_TOKEN;
+                if slot.bucket.take(now_ns, self.rate_per_s, self.burst) {
                     Decision::Allow
                 } else {
                     Decision::Reject

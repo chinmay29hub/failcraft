@@ -29,7 +29,10 @@ func TestMigrateRejectsNonHexPasswordBeforeConnecting(t *testing.T) {
 }
 
 func TestMigrateSQLEmbedded(t *testing.T) {
-	if !strings.Contains(initSQL, "CREATE TABLE IF NOT EXISTS skus") || !strings.Contains(initSQL, "GRANT") {
-		t.Fatal("001_init.sql is not embedded")
+	for file, table := range map[string]string{"001_init.sql": "skus", "002_async.sql": "outbox"} {
+		sql, err := migrations.ReadFile("migrations/" + file)
+		if err != nil || !strings.Contains(string(sql), "CREATE TABLE IF NOT EXISTS "+table) {
+			t.Fatalf("migration %s missing table %s: %v", file, table, err)
+		}
 	}
 }

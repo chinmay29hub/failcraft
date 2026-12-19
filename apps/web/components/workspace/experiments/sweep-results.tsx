@@ -129,13 +129,16 @@ export function SweepResults({
   const chosen = SWEEP_METRICS.filter((m) => metrics.includes(m.id));
   return (
     <>
-      <div className="mt-6 grid gap-6 lg:grid-cols-2">
-        {chosen.map((m) => (
-          <Card key={m.id} className="min-w-0 p-6">
-            <Chart axes={axes} points={points} results={results} metric={m} caption={caption} />
-          </Card>
-        ))}
-      </div>
+      <section className="mt-6">
+        <h2 className="mb-3 text-base font-semibold">Charts</h2>
+        <div className="grid gap-6 lg:grid-cols-2">
+          {chosen.map((m) => (
+            <Card key={m.id} className="min-w-0 p-6">
+              <Chart axes={axes} points={points} results={results} metric={m} caption={caption} />
+            </Card>
+          ))}
+        </div>
+      </section>
       <div className="mt-6 mb-3 flex items-center justify-between gap-4">
         <h2 className="text-base font-semibold">Points</h2>
         <Button
@@ -152,7 +155,7 @@ export function SweepResults({
           Export CSV
         </Button>
       </div>
-      <Card className="overflow-x-auto">
+      <Card className="overflow-x-auto" role="region" aria-label="Sweep results" tabIndex={0}>
         <table className="w-full text-sm">
           <caption className="sr-only">Sweep results</caption>
           <thead className="border-b border-gray-400">

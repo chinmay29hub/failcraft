@@ -132,6 +132,9 @@ pub fn parse_and_validate(req: &RunRequest) -> Result<(FlashSaleParams, Topology
         flow::check_kinds(&params)?;
     }
     let topo = validate(&params, req.engine)?;
+    if req.engine == EngineKind::Flow {
+        flow::check_edge_routes(&params, &topo)?;
+    }
     Ok((params, topo))
 }
 

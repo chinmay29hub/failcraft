@@ -12,6 +12,7 @@ const paths = [
   "/",
   "/scenarios/",
   "/sim/flashsale/",
+  "/embed/",
   `/stories/${stories()[0].slug}/`,
   "/docs/",
   "/docs/boxes/",

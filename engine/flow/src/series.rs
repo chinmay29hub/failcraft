@@ -109,6 +109,43 @@ impl<const N: usize> Fifo<N> {
         self.chunks.iter().map(|c| c.mass.iter().sum::<f64>()).sum()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
+    /// Finds a cohort in a FIFO whose tags are distinct ingress ticks.
+    pub fn cohort_mut(&mut self, tick: u32) -> Option<&mut Chunk<N>> {
+        let index = self
+            .chunks
+            .binary_search_by_key(&tick, |cohort| cohort.tick)
+            .ok()?;
+        self.chunks.get_mut(index)
+    }
+
+    /// Removes one cohort, preserving the age marker of the remaining queue.
+    pub fn remove_cohort(&mut self, tick: u32) {
+        if let Ok(index) = self
+            .chunks
+            .binary_search_by_key(&tick, |cohort| cohort.tick)
+        {
+            self.chunks.remove(index);
+            self.aged -= usize::from(index < self.aged);
+        }
+    }
+
+    /// Removes all cohorts at or before `cutoff`, summing each class independently.
+    pub fn discard_through(&mut self, cutoff: u32) -> [f64; N] {
+        let mut discarded = [0.0; N];
+        while self.chunks.front().is_some_and(|c| c.tick <= cutoff) {
+            let c = self.chunks.pop_front().expect("checked front");
+            for (total, part) in discarded.iter_mut().zip(c.mass) {
+                *total += part;
+            }
+            self.aged = self.aged.saturating_sub(1);
+        }
+        discarded
+    }
+
     /// Pops `amount` of mass from the front into `out` (appended), splitting
     /// the last chunk proportionally across its components.
     pub fn pop_into(&mut self, amount: f64, out: &mut Vec<Chunk<N>>) {

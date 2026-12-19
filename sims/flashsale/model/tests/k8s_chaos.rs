@@ -164,6 +164,37 @@ fn pod_kill_replaces_pods() {
 }
 
 #[test]
+fn pod_kill_preserves_a_double_click_that_has_not_been_routed() {
+    let mut d = tiny(json!({"kind": "conditional_update"}), "read_committed");
+    set(&mut d, "/boxes/1/idempotency", json!(true));
+    let d = with_chaos(
+        with_deployment(d, Some(500), (0, 0, 0)),
+        "kill",
+        "checkout",
+        50,
+        json!({"kind": "pod_kill", "count": 1}),
+    );
+    let mut s = scenario(1, 10, 1);
+    set(&mut s, "/buyers/double_click_prob", json!(1.0));
+    set(
+        &mut s,
+        "/buyers/double_click_delay",
+        json!({"kind": "constant", "ns": 100_000_000}),
+    );
+    let r = run(&request(d, s, "000000000000002a", 1_000));
+    assert_eq!(
+        r.counters[r#"requests_total{box="buyers",outcome="ok"}"#],
+        2
+    );
+    assert_eq!(
+        r.counters
+            .get(r#"errors_total{box="checkout",code="reset"}"#),
+        None
+    );
+    assert_eq!(summary(&r).skus[0].confirmed, 1);
+}
+
+#[test]
 fn pod_kill_mid_txn_rolls_back() {
     let mut d = tiny(json!({"kind": "select_for_update"}), "read_committed");
     set(&mut d, "/boxes/1/replicas", json!(2));

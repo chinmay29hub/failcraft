@@ -45,7 +45,12 @@ function Table({
   mono?: number[];
 }) {
   return (
-    <Card className="break-inside-avoid overflow-x-auto">
+    <Card
+      className="break-inside-avoid overflow-x-auto"
+      role="region"
+      aria-label={caption}
+      tabIndex={0}
+    >
       <table className="w-full text-sm">
         <caption className="sr-only">{caption}</caption>
         <thead className="border-b border-gray-400">
@@ -95,7 +100,9 @@ export function ReportView({
   const xs = model.series[0]?.x ?? [];
   return (
     <article>
-      <h1 className="text-xl font-semibold tracking-[-0.4px]">{model.title} · run report</h1>
+      <h1 className="text-xl font-semibold tracking-[-0.4px] wrap-anywhere">
+        {model.title} · run report
+      </h1>
       <p className="mt-2 font-mono text-sm tabular-nums text-gray-900">
         {model.origin} · engine {fact(model, "Engine version")} · seed {fact(model, "Seed")}
       </p>
@@ -218,7 +225,7 @@ export function ReportView({
                 <a
                   href={s.url}
                   rel="noreferrer"
-                  className="text-accent underline-offset-4 hover:underline"
+                  className="text-accent underline underline-offset-4"
                 >
                   {s.title}
                 </a>{" "}
@@ -239,7 +246,10 @@ export function ReportView({
           ) : (
             <>
               Open{" "}
-              <a href={reproduceUrl} className="break-all font-mono text-xs text-accent">
+              <a
+                href={reproduceUrl}
+                className="break-all font-mono text-xs text-accent underline underline-offset-4"
+              >
                 {reproduceUrl}
               </a>{" "}
               to re-run this exact design, scenario and seed.

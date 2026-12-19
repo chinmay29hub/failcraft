@@ -1002,7 +1002,8 @@ impl FlashSale {
             last_backoff_ns: 0,
             chain: u8::from(buyer != NONE && self.buyers[buyer as usize].bot != NONE),
             edge_hop: 0,
-            replica: 0,
+            // A delayed send has no pod until routing assigns one.
+            replica: NONE,
             lb_path: [NO_HOP; 4],
             txn: NONE,
             conn: NONE,

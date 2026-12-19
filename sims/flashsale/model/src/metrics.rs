@@ -39,6 +39,7 @@ const ERROR_CODES: [&str; 13] = [
     "gateway_timeout",
     "unavailable",
 ];
+pub(crate) const ERROR_CODE_COUNT: usize = ERROR_CODES.len();
 /// Indexes into `ERROR_CODES`.
 pub(crate) const SERIALIZATION: usize = 0;
 pub(crate) const DB_TIMEOUT: usize = 1;
@@ -103,7 +104,7 @@ pub(crate) fn outcome_ix(o: Outcome) -> usize {
 
 pub(crate) struct CheckoutHandles {
     pub requests: [CounterId; 7],
-    pub errors: [CounterId; 13],
+    pub errors: [CounterId; ERROR_CODE_COUNT],
     pub retries: CounterId,
     pub queue_depth: GaugeId,
     pub pool_wait: HistId,

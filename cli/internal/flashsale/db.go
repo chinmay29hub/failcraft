@@ -2,7 +2,7 @@ package flashsale
 
 import (
 	"context"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,8 +18,8 @@ import (
 	"github.com/chinmay29hub/failcraft/cli/internal/engine"
 )
 
-//go:embed migrations/001_init.sql
-var initSQL string
+//go:embed migrations/*.sql
+var migrations embed.FS
 
 const connectWindow = 10 * time.Second
 
@@ -52,11 +52,23 @@ END $$`, appPassword)
 	if _, err := conn.Exec(ctx, create); err != nil {
 		return fmt.Errorf("create the app role: %w", err)
 	}
-	// No arguments: pgx sends the file as one simple query, so its statements run in one transaction.
-	if _, err := conn.Exec(ctx, initSQL); err != nil {
-		return fmt.Errorf("run migration 001_init: %w", err)
+	files, err := migrations.ReadDir("migrations")
+	if err != nil {
+		return fmt.Errorf("list migrations: %w", err)
 	}
-	return nil
+	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		for _, file := range files {
+			sql, err := migrations.ReadFile("migrations/" + file.Name())
+			if err != nil {
+				return fmt.Errorf("read migration %s: %w", file.Name(), err)
+			}
+			// No arguments selects the simple protocol for multi-statement scripts.
+			if _, err := tx.Exec(ctx, string(sql)); err != nil {
+				return fmt.Errorf("run migration %s: %w", file.Name(), err)
+			}
+		}
+		return nil
+	})
 }
 
 // connect retries until the server accepts a connection, the window ends, or it refuses the credentials.

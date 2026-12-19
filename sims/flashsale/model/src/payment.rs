@@ -71,7 +71,7 @@ pub(crate) struct Payment {
     /// The current call, 1-based.
     pub n: u32,
     /// When call `n` started.
-    pub started_ns: u64,
+    pub provider_started_ns: u64,
     /// The draws of the call that created the provider entry.
     pub draws: Draws,
     /// The caller waits for call `n`'s reply (an in-time call that created the entry).
@@ -98,7 +98,7 @@ const EVENTS: [PaymentEvent; 3] = [
 ];
 
 /// D1: every D15 knob at its default and no payment retries.
-fn p2a_path(cfg: &PaymentConfig, retry: &RetryPolicy) -> bool {
+pub(crate) fn p2a_path(cfg: &PaymentConfig, retry: &RetryPolicy) -> bool {
     cfg.error_prob == 0.0
         && cfg.unknown_outcome_prob == 0.0
         && cfg.rate_limit_per_s == 0
@@ -147,7 +147,7 @@ impl FlashSale {
             caller,
             pay,
             n: 0,
-            started_ns: 0,
+            provider_started_ns: 0,
             draws: NO_DRAWS,
             waiting: false,
             settle_fail: false,
@@ -268,7 +268,6 @@ impl FlashSale {
         let req = self.pay_req(p);
         let pm = &mut self.payments[p as usize];
         pm.n += 1;
-        pm.started_ns = now;
         let (order, pay, n) = (pm.order, pm.pay, pm.n);
         let deadline = self.deadline_ns(pay);
         let delay = match self.link_verdict(LinkHop::PaymentProvider, now) {
@@ -327,6 +326,9 @@ impl FlashSale {
         let latency = raw_latency.saturating_add(delay).saturating_add(extra);
         let pm = &mut self.payments[p as usize];
         pm.draws = draws;
+        // A later attempt can see this provider request still running, but it cannot
+        // change when the original provider call crossed a fault.
+        pm.provider_started_ns = now;
         pm.waiting = latency <= deadline;
         ctx.schedule_in(latency, Event::PayDone { payment: p, n });
         if latency > deadline {
@@ -339,7 +341,7 @@ impl FlashSale {
     pub(crate) fn pay_done(&mut self, ctx: &mut Ctx<Event>, p: u32, n: u32) {
         let (started, pay) = {
             let pm = &self.payments[p as usize];
-            (pm.started_ns, pm.pay)
+            (pm.provider_started_ns, pm.pay)
         };
         let pay_box = self.topo.payments[pay].0;
         let killed = self.faults.killed_since(pay_box, started);
@@ -353,7 +355,7 @@ impl FlashSale {
             return;
         }
         pm.waiting = false;
-        let (started, pay) = (pm.started_ns, pm.pay);
+        let (started, pay) = (pm.provider_started_ns, pm.pay);
         match c {
             Completion::Reply(r) => self.reply(ctx, p, r),
             Completion::NoResponse => {

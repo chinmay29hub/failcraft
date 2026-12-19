@@ -43,6 +43,15 @@
       "linux/arm64": 884506052
     }
   },
+  "pgbouncer": {
+    "tag": "docker.io/edoburu/pgbouncer:v1.26.2-p0",
+    "ref": "docker.io/edoburu/pgbouncer:v1.26.2-p0@sha256:001ba8507c02529935f25116d7ca678b95a1112c7b1d8b682f6d986b8c76f28c",
+    "license": "ISC",
+    "sizes": {
+      "linux/amd64": 9833073,
+      "linux/arm64": 10156704
+    }
+  },
   "postgres": {
     "tag": "docker.io/library/postgres:18",
     "ref": "docker.io/library/postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328",
@@ -52,6 +61,15 @@
       "linux/arm64": 167046310
     }
   },
+  "rabbitmq": {
+    "tag": "docker.io/library/rabbitmq:4.4-management-alpine",
+    "ref": "docker.io/library/rabbitmq:4.4-management-alpine@sha256:edcee80e7b2a6c010fcd8b243e3b70b92fa1f2785abcaac73d54cee3f2028d3b",
+    "license": "MPL-2.0",
+    "sizes": {
+      "linux/amd64": 94998655,
+      "linux/arm64": 94122521
+    }
+  },
   "toxiproxy": {
     "tag": "ghcr.io/shopify/toxiproxy:2.13.0",
     "ref": "ghcr.io/shopify/toxiproxy:2.13.0@sha256:5d3dae09bc185dcc5ff6cf43abf6062a4a720aff0c4306a471e773acdcd107aa",
@@ -59,6 +77,15 @@
     "sizes": {
       "linux/amd64": 9319999,
       "linux/arm64": 8438019
+    }
+  },
+  "valkey": {
+    "tag": "docker.io/valkey/valkey:9.1-alpine",
+    "ref": "docker.io/valkey/valkey:9.1-alpine@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee",
+    "license": "BSD-3-Clause",
+    "sizes": {
+      "linux/amd64": 18898383,
+      "linux/arm64": 19367469
     }
   }
 }

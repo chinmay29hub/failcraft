@@ -15,6 +15,7 @@ export function EmbedSnippet({ encoded, name }: { encoded: string; name: string 
       setCopy("copied");
     } catch {
       setCopy("failed");
+      area.current?.focus();
       area.current?.select();
     }
   };
@@ -41,7 +42,7 @@ export function EmbedSnippet({ encoded, name }: { encoded: string; name: string 
       </div>
       {copy === "failed" && (
         <p role="status" className="text-[13px] text-gray-900">
-          Press Ctrl+C to copy
+          Press Ctrl+C or Command+C to copy
         </p>
       )}
       <p className="text-[13px] text-gray-900">

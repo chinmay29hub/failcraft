@@ -241,7 +241,7 @@ const errForeignCode = "FC001"
 
 // ownMigrateSQL creates and marks the schema unless it exists (so CREATE on the database is needed only the
 // first time), refuses an unmarked one, then runs the stock migration in it (search_path is OwnSchema).
-var ownMigrateSQL = `DO $$ BEGIN
+const ownMigrateSQL = `DO $$ BEGIN
   IF NOT EXISTS (SELECT FROM pg_namespace WHERE nspname = '` + OwnSchema + `') THEN
     CREATE SCHEMA ` + OwnSchema + `;
     COMMENT ON SCHEMA ` + OwnSchema + ` IS '` + ownMarker + `';
@@ -250,7 +250,7 @@ var ownMigrateSQL = `DO $$ BEGIN
     RAISE EXCEPTION USING ERRCODE = '` + errForeignCode + `', MESSAGE = 'schema ` + OwnSchema + ` is not marked ` + ownMarker + `';
   END IF;
 END $$;
-` + initSQL
+`
 
 // MigrateOwn creates OwnSchema (marked) and the stock tables in it, after the Refusal checks. It never
 // creates a role and touches nothing outside the schema. Running it again is a no-op.
@@ -267,8 +267,12 @@ func MigrateOwn(ctx context.Context, o OwnPostgres) error {
 	if err := f.Refusal(); err != nil {
 		return err
 	}
+	initSQL, err := migrations.ReadFile("migrations/001_init.sql")
+	if err != nil {
+		return fmt.Errorf("read stock migration: %w", err)
+	}
 	// No arguments: pgx sends one simple query, so the script runs in one transaction.
-	if _, err := conn.Exec(ctx, ownMigrateSQL); err != nil {
+	if _, err := conn.Exec(ctx, ownMigrateSQL+string(initSQL)); err != nil {
 		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == errForeignCode {
 			return foreignRefusal(f.Database)
 		}

@@ -38,6 +38,10 @@
       "rel": 0.15,
       "abs": 0.1
     },
+    "pods_ready_mean": {
+      "rel": 0.15,
+      "abs": 1
+    },
     "payment_captured": {
       "rel": 0.05,
       "abs": 50
@@ -207,6 +211,232 @@
         "payment_captured",
         "check:oversold",
         "batch_size_bucket_p50_mean"
+      ]
+    },
+    {
+      "name": "p6",
+      "tier": "100k",
+      "preset": "06-row-per-unit",
+      "patch": {},
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured",
+        "check:oversold",
+        "check:undersold"
+      ]
+    },
+    {
+      "name": "p7",
+      "tier": "100k",
+      "preset": "07-bucketed",
+      "patch": {},
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured",
+        "check:oversold",
+        "check:undersold"
+      ]
+    },
+    {
+      "name": "p8",
+      "tier": "100k",
+      "preset": "08-redis-queue",
+      "patch": {},
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured",
+        "check:oversold",
+        "check:undersold"
+      ]
+    },
+    {
+      "name": "p9",
+      "tier": "100k",
+      "preset": "09-waiting-room",
+      "patch": {},
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured"
+      ]
+    },
+    {
+      "name": "p10",
+      "tier": "100k",
+      "preset": "10-lottery",
+      "scenario": "snkrs-draw-mini",
+      "patch": {},
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured"
+      ]
+    },
+    {
+      "name": "p11",
+      "tier": "100k",
+      "preset": "11-k8s-hpa-spike",
+      "patch": {
+        "/boxes/2/replicas": 4
+      },
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "pods_ready_mean"
+      ]
+    },
+    {
+      "name": "p12",
+      "tier": "100k",
+      "preset": "12-k8s-rolling-headroom",
+      "patch": {
+        "/boxes/2/replicas": 4
+      },
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "pods_ready_mean"
+      ]
+    },
+    {
+      "name": "p13",
+      "tier": "100k",
+      "preset": "13-k8s-sidecar-limit",
+      "patch": {
+        "/boxes/2/replicas": 4
+      },
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "pods_ready_mean"
+      ]
+    },
+    {
+      "name": "p14",
+      "tier": "100k",
+      "preset": "14-k8s-replica-connections",
+      "patch": {
+        "/boxes/2/replicas": 6,
+        "/boxes/3/max_connections": 50
+      },
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "pods_ready_mean"
+      ]
+    },
+    {
+      "name": "p15",
+      "tier": "100k",
+      "preset": "15-k8s-deploy-smaller",
+      "patch": {
+        "/boxes/2/replicas": 6
+      },
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "pods_ready_mean"
+      ]
+    },
+    {
+      "name": "p16",
+      "tier": "100k",
+      "preset": "16-k8s-liveness-db",
+      "patch": {
+        "/boxes/2/replicas": 6
+      },
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "pods_ready_mean"
+      ]
+    },
+    {
+      "name": "p17",
+      "tier": "100k",
+      "preset": "17-k8s-retry-amplification",
+      "patch": {
+        "/boxes/2/replicas": 4
+      },
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "pods_ready_mean"
       ]
     },
     {

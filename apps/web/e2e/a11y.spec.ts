@@ -26,12 +26,21 @@ for (const path of paths) {
   });
 }
 
-async function expectWorkspaceAccessible(page: Page) {
-  const { violations } = await new AxeBuilder({ page })
-    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
-    .exclude(".react-flow__attribution")
-    .analyze();
+async function expectAccessible(page: Page, exclude?: string) {
+  const audit = new AxeBuilder({ page }).withTags([
+    "wcag2a",
+    "wcag2aa",
+    "wcag21a",
+    "wcag21aa",
+    "wcag22aa",
+  ]);
+  if (exclude) audit.exclude(exclude);
+  const { violations } = await audit.analyze();
   expect(violations.map((v) => `${v.id}: ${v.nodes.length}`)).toEqual([]);
+}
+
+function expectWorkspaceAccessible(page: Page) {
+  return expectAccessible(page, ".react-flow__attribution");
 }
 
 for (const when of ["before a run", "after a run"])
@@ -52,6 +61,35 @@ test("Compare has no WCAG A/AA violations", async ({ page }) => {
   await page.getByRole("tab", { name: "Compare" }).click();
   await expect(page.getByText(/^Seeds differ/)).toBeVisible();
   await expectWorkspaceAccessible(page);
+});
+
+test("Experiments has no WCAG A/AA violations after a sweep", async ({ page }) => {
+  await page.goto(naive);
+  await page.getByRole("tab", { name: "Experiments" }).click();
+  await page.getByRole("button", { name: "Add parameter" }).click();
+  await page.getByLabel("Parameter 1").selectOption("box:checkout:replicas");
+  await page.getByRole("button", { name: "Run sweep" }).click();
+  const finished = page.getByRole("status").filter({ hasText: "Sweep finished" });
+  await expect(finished).toContainText("Sweep finished: 4 points, 0 failed", { timeout: 60_000 });
+  await expectAccessible(page);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+});
+
+test("Report has no WCAG A/AA violations after a run", async ({ page }) => {
+  await page.goto(naive);
+  await runAndWait(page);
+  await page.getByRole("tab", { name: "Report" }).click();
+  await expect(page.getByRole("img", { name: /^Design diagram/ })).toBeVisible();
+  await expect(page.locator('article a[href*="/sim/flashsale/#d="]')).toBeVisible();
+  await expectAccessible(page);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+});
+
+test("the embed player has no WCAG A/AA violations after its first bucket", async ({ page }) => {
+  await page.goto("/embed/#preset=01-naive-rmw");
+  await expect(page.getByTestId("stat-orders-value")).toHaveText(/^(≈ )?\d/, { timeout: 30_000 });
+  await expectAccessible(page);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
 });
 
 test("the designs dialog has no WCAG A/AA violations", async ({ page }) => {

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -20,11 +21,11 @@ import (
 // Paths are relative to the test's package directory, services/internal/<pkg>.
 const (
 	imagesJSON = "../../../cli/internal/images/images.json"
-	migration  = "../../../cli/internal/flashsale/migrations/001_init.sql"
+	migrations = "../../../cli/internal/flashsale/migrations/*.sql"
 )
 
 // Start runs the pinned postgres image with maxConnections slots for non-superusers, creates the
-// role failcraft_app (password "test") and applies the CLI's migration. The container stops when
+// role failcraft_app (password "test") and applies the CLI's migrations. The container stops when
 // the test ends.
 func Start(t *testing.T, maxConnections int) (superDSN, appDSN string) {
 	t.Helper()
@@ -43,10 +44,6 @@ func Start(t *testing.T, maxConnections int) (superDSN, appDSN string) {
 	if superDSN, err = ctr.ConnectionString(ctx, "sslmode=disable"); err != nil {
 		t.Fatal(err)
 	}
-	ddl, err := os.ReadFile(migration)
-	if err != nil {
-		t.Fatal(err)
-	}
 	conn, err := pgx.Connect(ctx, superDSN)
 	if err != nil {
 		t.Fatal(err)
@@ -55,8 +52,8 @@ func Start(t *testing.T, maxConnections int) (superDSN, appDSN string) {
 	if _, err := conn.Exec(ctx, "CREATE ROLE failcraft_app LOGIN PASSWORD 'test'"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(ctx, string(ddl)); err != nil { // no arguments: simple protocol, many statements
-		t.Fatalf("apply %s: %v", migration, err)
+	if err := applyMigrations(ctx, conn); err != nil {
+		t.Fatal(err)
 	}
 	u, err := url.Parse(superDSN)
 	if err != nil {
@@ -64,6 +61,28 @@ func Start(t *testing.T, maxConnections int) (superDSN, appDSN string) {
 	}
 	u.User = url.UserPassword("failcraft_app", "test")
 	return superDSN, u.String()
+}
+
+func applyMigrations(ctx context.Context, conn *pgx.Conn) error {
+	paths, err := filepath.Glob(migrations)
+	if err != nil {
+		return err
+	}
+	if len(paths) == 0 {
+		return fmt.Errorf("no migrations match %s", migrations)
+	}
+	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		for _, path := range paths {
+			ddl, err := os.ReadFile(path) //nolint:gosec // paths come from the fixed migration glob
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, string(ddl)); err != nil {
+				return fmt.Errorf("apply %s: %w", path, err)
+			}
+		}
+		return nil
+	})
 }
 
 // useDockerContext points testcontainers, which ignores docker CLI contexts, at the current
