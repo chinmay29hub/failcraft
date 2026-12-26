@@ -35,6 +35,7 @@ type Service struct {
 	Headless bool          // also Service "<name>-pods", clusterIP None
 	PodName  bool          // env FAILCRAFT_POD_NAME from fieldRef metadata.name
 	Kube     *KubeWorkload // explicitly modelled Kubernetes workload settings
+	CNPG     *CNPG         // Kubernetes: a CloudNativePG Cluster instead of a StatefulSet
 }
 
 type Health struct {
@@ -48,11 +49,14 @@ type Volume struct{ Name, Target string }
 
 // Secrets are the per-stack database, broker and gate credentials in lowercase hex.
 type Secrets struct {
-	PGSuper  string `json:"pg_super"`
-	PGApp    string `json:"pg_app"`
-	Valkey   string `json:"valkey,omitempty"`
-	RabbitMQ string `json:"rabbitmq,omitempty"`
-	GateKey  string `json:"gate_key,omitempty"`
+	PGSuper   string `json:"pg_super"`
+	PGApp     string `json:"pg_app"`
+	Valkey    string `json:"valkey,omitempty"`
+	RabbitMQ  string `json:"rabbitmq,omitempty"`
+	MySQLRoot string `json:"mysql_root,omitempty"`
+	MySQLApp  string `json:"mysql_app,omitempty"`
+	Etcd      string `json:"etcd,omitempty"`
+	GateKey   string `json:"gate_key,omitempty"`
 }
 
 func NewSecrets() (Secrets, error) {
@@ -67,7 +71,7 @@ func NewSecrets() (Secrets, error) {
 }
 
 func (s Secrets) hasAsyncSecrets() bool {
-	return s.Valkey != "" && s.RabbitMQ != "" && s.gateKeyValid()
+	return s.Valkey != "" && s.RabbitMQ != "" && s.MySQLRoot != "" && s.MySQLApp != "" && s.Etcd != "" && s.gateKeyValid()
 }
 
 func (s Secrets) gateKeyValid() bool {
@@ -76,7 +80,7 @@ func (s Secrets) gateKeyValid() bool {
 }
 
 func (s *Secrets) fillAsyncSecrets() error {
-	if err := fillSecrets(16, &s.Valkey, &s.RabbitMQ); err != nil {
+	if err := fillSecrets(16, &s.Valkey, &s.RabbitMQ, &s.MySQLRoot, &s.MySQLApp, &s.Etcd); err != nil {
 		return err
 	}
 	if !s.gateKeyValid() {
@@ -97,4 +101,11 @@ func fillSecrets(size int, fields ...*string) error {
 		*field = hex.EncodeToString(b)
 	}
 	return nil
+}
+
+// CNPG is a replicated Postgres run by the CloudNativePG operator. Image is the operator's Postgres image.
+type CNPG struct {
+	Instances      int
+	MaxConnections int    // the server setting, reserved connections included
+	InitSQL        string // runs once after initdb, as the superuser
 }

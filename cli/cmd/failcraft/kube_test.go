@@ -584,8 +584,8 @@ func TestKubeStackDepsEndpoints(t *testing.T) {
 	if deps.Faults == nil || deps.Faults.Toxi.Base != c.ServiceProxyURL(flashsale.ToxiproxyService, 8474) || deps.Faults.Project != testCluster {
 		t.Fatalf("faults %+v", deps.Faults)
 	}
-	for role, tg := range deps.Faults.Targets { // no Docker on this target: network faults only
-		if len(tg.Services) != 0 || len(tg.Proxies) == 0 {
+	for role, tg := range deps.Faults.Targets { // no Docker on this target: workloads, and proxies for the links
+		if len(tg.Services) != 0 || len(tg.Workloads) == 0 || (role != "checkout" && len(tg.Proxies) == 0) {
 			t.Errorf("target %s: %+v", role, tg)
 		}
 	}
@@ -643,5 +643,15 @@ func TestStackViewK8s(t *testing.T) {
 	}
 	if len(e.docker.calls) != 0 {
 		t.Fatalf("docker calls %q", e.docker.calls)
+	}
+}
+
+func TestUpMeshNeedsFullProfile(t *testing.T) {
+	e := newKubeEnv(t)
+	if code := e.up(t, "--design", "17"); code != 2 {
+		t.Fatalf("exit %d, stderr: %s, out: %s", code, e.errOut, e.out)
+	}
+	if len(e.kind.calls) != 0 || !strings.Contains(e.out.String(), "--profile full") {
+		t.Fatalf("kind calls %v, out: %s", e.kind.calls, e.out)
 	}
 }

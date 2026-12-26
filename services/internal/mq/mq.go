@@ -151,8 +151,11 @@ func (c *Conn) Declare(queue string, b Broker) error {
 		args["x-dead-letter-exchange"] = ""
 		args["x-dead-letter-routing-key"] = dlq
 	}
-	_, err = ch.QueueDeclare(queue, true, false, false, false, args)
-	return err
+	if _, err = ch.QueueDeclare(queue, true, false, false, false, args); err != nil {
+		return err
+	}
+	// Debezium's RabbitMQ sink publishes to a named exchange and cannot use the default one.
+	return ch.QueueBind(queue, queue, "amq.direct", false, nil)
 }
 
 // Publish sends a persistent message and waits for the routing and confirm result.

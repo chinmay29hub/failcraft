@@ -37,3 +37,21 @@ test("shows 'the previous run is still stopping' while the start is retried, and
   act(() => w(false));
   expect(screen.queryByTestId("stopping")).toBeNull();
 });
+
+test("without a CLI it shows the run-locally panel and keeps Run disabled", async () => {
+  vi.resetModules();
+  vi.doMock("@failcraft/engine-client/real", () => ({
+    createRealClient: () => ({
+      session: () => Promise.reject(new Error("Real mode runs from the failcraft CLI")),
+      dispose() {},
+    }),
+  }));
+  const { default: Lab } = await import("@/app/lab/real/page");
+  render(<Lab />);
+  expect(await screen.findByTestId("run-locally")).toHaveTextContent("failcraft up flashsale");
+  expect(screen.getByRole("button", { name: "Run" })).toBeDisabled();
+  expect(screen.getByRole("link", { name: /run-locally guide/ })).toHaveAttribute(
+    "href",
+    expect.stringMatching(/^\/docs\/run-locally\/?$/),
+  );
+});

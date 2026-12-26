@@ -19,20 +19,24 @@ sources:
 
 ## What it models
 
-- Task-queue backlog and schedule-to-start latency.
-- Worker slot saturation.
-- Retries hammering a provider that is down.
-- Persistence database load from the engine itself.
+- A checkout that pays through the saga instead of calling the payment box itself: the checkout starts the workflow and waits for it.
+- The Pay step retries on the saga's `retry` policy (stored `500`s, `429` rate limits, unknown outcomes); the checkout's own `payment_retry` must stay at its default.
+- Compensation: when the retries run out, the order is cancelled and its stock restored; otherwise it is confirmed.
+- Counters `retries_total` (payment retries run) and `compensations_total` (orders cancelled) on the saga box.
+- Not modelled yet: worker slot saturation, schedule-to-start latency and the engine's own persistence load. Those show up in real mode only.
 
 This box is optional. The default design uses a DB transaction plus the outbox pattern, with no saga engine.
 
 ## Settings
 
-Planned (arrives in P9): worker slots, activity timeout and retry policy, and workflow concurrency.
+- `retry`: the Pay activity retry policy (`RetryPolicy`: `max_attempts` (u32) and `backoff`, one of `none`, `fixed` with `ms` (u32, ms), or `exponential` with `base_ms` and `cap_ms` (u32, ms)). Jitter backoffs are rejected because Temporal's retry policy has none.
+
+Connects from a checkout with a `saga` link and to the payment box with `payment_provider`. The checkout must not also link the payment box directly. The activity timeout is the payment box's `timeout_ms`.
 
 ## Failure modes
 
-- Backlog: schedule-to-start latency grows when workers are saturated.
+- Retries run out during a provider outage: orders are cancelled and stock returns to the pool, so a long outage shows as `compensations_total` and a late sell-out.
+- Backlog (real mode only): schedule-to-start latency grows when workers are saturated.
 - Retry pressure against a down payment provider amplifies load when retries are generous. The claim that Temporal's default is unlimited activity retries is unverified in research and omitted here.
 - The engine's own database becomes a bottleneck.
 

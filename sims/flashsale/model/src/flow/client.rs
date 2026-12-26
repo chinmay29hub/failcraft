@@ -91,6 +91,14 @@ pub(crate) struct Sends {
     pub(super) bot_checkout_visits: [Vec<BotVisit>; 2],
 }
 
+/// A slice of a visit below this many buyers is dropped: splitting multiplies fragments per
+/// probe and per try while their mass vanishes, and carrying them makes a run superlinear
+/// (the lost mass is ~1e-7 buyers per fragment).
+const MIN_VISIT_MASS: f64 = 1e-7;
+
+/// Visit lists at most this long are kept as they are.
+const COALESCE_MIN: usize = 64;
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct DrawVisit {
     pub origin: usize,
@@ -116,7 +124,42 @@ impl DrawVisit {
         let width = self.to - self.from;
         let from = self.from + width * start;
         let to = (self.from + width * (start + share)).min(self.to);
-        (to > from).then_some(Self { from, to, ..self })
+        let piece = Self { from, to, ..self };
+        (to > from && piece.mass() >= MIN_VISIT_MASS).then_some(piece)
+    }
+
+    /// Same cohort and state; only the buyer range may differ.
+    fn key(&self) -> impl Ord + use<> {
+        (
+            self.origin,
+            self.try_ix,
+            self.sent_tick,
+            self.replay,
+            self.timed_out,
+            self.tarpitted,
+            self.early.to_bits(),
+            self.room_until_s.to_bits(),
+            self.first_checkout_s.map(f64::to_bits),
+            self.issued_share.map(f64::to_bits),
+        )
+    }
+
+    /// Joins touching ranges of one cohort. A proportional split (e.g. a challenge's 32 probe
+    /// slices) arrives as one fragment per slice; without joining, fragments multiply per
+    /// retry and a run turns superlinear. Mass is unchanged.
+    pub(super) fn coalesce(visits: &mut Vec<Self>) {
+        if visits.len() <= COALESCE_MIN {
+            return;
+        }
+        visits.sort_by(|a, b| a.key().cmp(&b.key()).then(a.from.total_cmp(&b.from)));
+        visits.dedup_by(|next, last| {
+            let touches = last.key() == next.key()
+                && (next.from - last.to).abs() <= 1e-12 * last.to.abs().max(1.0);
+            if touches {
+                last.to = last.to.max(next.to);
+            }
+            touches
+        });
     }
 
     pub(super) fn mass(self) -> f64 {
@@ -353,7 +396,9 @@ impl Sends {
             *x += y;
         }
         self.draw_visits.extend(other.draw_visits);
+        DrawVisit::coalesce(&mut self.draw_visits);
         self.bot_visits.extend(other.bot_visits);
+        BotVisit::coalesce_cohorts(&mut self.bot_visits);
         for (visits, incoming) in self
             .bot_checkout_visits
             .iter_mut()
@@ -2019,12 +2064,17 @@ fn queue_draw_retry(
             .filter(|v| v.live_try(try_ix) && !tracked.is_some_and(|draw| draw.tracks(v)))
         {
             if let Some(part) = visit.slice(start, share) {
-                pending.pending.entry(at).or_default().push(DrawVisit {
+                let bucket = pending.pending.entry(at).or_default();
+                bucket.push(DrawVisit {
                     try_ix: try_ix + 1,
                     sent_tick: at,
                     replay,
                     ..part
                 });
+                // join at doubling sizes: amortised O(log n) per push
+                if bucket.len().is_power_of_two() {
+                    DrawVisit::coalesce(bucket);
+                }
             }
         }
     }
@@ -2063,6 +2113,50 @@ mod tests {
     use serde_json::{Value, json};
 
     const DT: f64 = 0.001;
+
+    fn bot(from: f64, to: f64) -> BotVisit {
+        BotVisit {
+            origin: 0,
+            from,
+            to,
+            cohort_from: 0.0,
+            cohort_to: 1.0,
+            account: 0,
+            attempt: 1,
+            timed_out: false,
+            reset_checkout: false,
+            tarpitted: false,
+            issued_share: None,
+            gap: 0,
+        }
+    }
+
+    /// Perf guard: repeated proportional splits and merges keep the bot fragments bounded
+    /// (without coalescing they double per round), and slivers below the mass floor vanish.
+    #[test]
+    fn bot_visit_fragments_stay_bounded() {
+        let mut held = Sends::default();
+        held.bot_visits.push(bot(0.0, 1.0));
+        for _ in 0..16 {
+            let mut next = Sends::default();
+            for v in held.bot_visits.drain(..) {
+                let mut incoming = Sends::default();
+                incoming
+                    .bot_visits
+                    .extend((0..32).filter_map(|i| v.slice(f64::from(i) / 32.0, 1.0 / 32.0)));
+                next.merge(incoming);
+            }
+            held = next;
+            assert!(
+                held.bot_visits.len() <= 2 * COALESCE_MIN,
+                "{} fragments",
+                held.bot_visits.len()
+            );
+        }
+        let mass: f64 = held.bot_visits.iter().map(|v| v.mass()).sum();
+        assert!((mass - 1.0).abs() < 1e-9, "mass {mass}");
+        assert!(bot(0.0, 1.0).slice(0.0, 1e-9).is_none());
+    }
 
     #[test]
     fn decorrelated_retry_probes_start_at_base_and_respect_cap() {
@@ -2113,6 +2207,7 @@ mod tests {
             buyer_refreshes: m.counter("refreshes"),
             buyer_latency: m.histogram("latency"),
             edges: Vec::new(),
+            lb_queue: Vec::new(),
             lb_forwarded: Vec::new(),
             checkouts: Vec::new(),
             stores: Vec::new(),
@@ -2123,6 +2218,7 @@ mod tests {
             workers: Vec::new(),
             relays: Vec::new(),
             expiry: None,
+            sagas: vec![],
             reconcilers: Vec::new(),
             k8s: None,
             faults: Vec::new(),

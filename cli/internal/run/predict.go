@@ -39,7 +39,7 @@ func Extract(d flashsale.Design, s engine.RunSummary, buckets []engine.BucketSna
 	if err := json.Unmarshal(s.SimSummary, &summary); err != nil {
 		return nil, fmt.Errorf("decode flashsale summary: %w", err)
 	}
-	b, c, p := first(d, "buyers"), first(d, "checkout"), first(d, "postgres")
+	b, c, p := first(d, "buyers"), first(d, "checkout"), flashsale.StoreBoxID(d)
 	queueID := flashsale.MetricID("queue_depth", "box", c)
 	connsID := flashsale.MetricID("db_connections", "box", p)
 	counts := make(map[string]uint64)

@@ -3,6 +3,7 @@ package render
 import (
 	"fmt"
 	"math"
+	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -56,4 +57,35 @@ func cpuAutoscaler(meta metav1.ObjectMeta, a *stack.Autoscale) (*autoscalingv2.H
 		}
 	}
 	return out, nil
+}
+
+const kedaAPI = "keda.sh/v1alpha1"
+
+// scaledObject scales a worker Deployment on its RabbitMQ queue length. The trigger reads the broker URL from the
+// Deployment's FAILCRAFT_AMQP, so no credential lands in the object.
+// shortcut: allow_idle_consumers is Kafka-only and ignored; the broker URL goes through Toxiproxy, so a broker fault also blinds KEDA.
+func scaledObject(ns, name string, a *stack.Autoscale) (Manifest, error) {
+	k := a.KEDA
+	if k == nil || k.Queue == "" || k.LagThreshold < 1 || k.ActivationLagThreshold < 0 || a.Min < 0 || a.Max < max(1, a.Min) {
+		return Manifest{}, fmt.Errorf("autoscaler %s: needs a queue, lag_threshold >= 1 and valid replica bounds", a.ID)
+	}
+	if k.PollingIntervalMS < 0 || k.CooldownMS < 0 {
+		return Manifest{}, fmt.Errorf("autoscaler %s: negative polling interval or cooldown", a.ID)
+	}
+	spec := map[string]any{
+		"scaleTargetRef":  map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": name},
+		"minReplicaCount": int64(a.Min),
+		"maxReplicaCount": int64(a.Max),
+		"triggers": []any{map[string]any{"type": "rabbitmq", "metadata": map[string]any{
+			"protocol": "amqp", "mode": "QueueLength", "queueName": k.Queue, "hostFromEnv": "FAILCRAFT_AMQP",
+			"value": strconv.Itoa(k.LagThreshold), "activationValue": strconv.Itoa(k.ActivationLagThreshold),
+		}}},
+	}
+	if k.PollingIntervalMS > 0 {
+		spec["pollingInterval"] = seconds(k.PollingIntervalMS)
+	}
+	if k.CooldownMS > 0 {
+		spec["cooldownPeriod"] = seconds(k.CooldownMS)
+	}
+	return gatewayManifest(kedaAPI, "ScaledObject", ns, name, spec), nil
 }

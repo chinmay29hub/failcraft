@@ -26,11 +26,19 @@ Policies:
 - `least_conn`: lowest in-flight count; ties go to the lowest replica index.
 - `p2c` (power of two choices): two random draws from the load balancer's own random stream, pick the less loaded.
 
-Later: (peak-)EWMA, ring hash, queueing (HAProxy `maxconn`) versus overloading backends, and health checks.
+- `ewma`: two random draws, pick the lower `ewma latency x (in-flight + 1)`. The EWMA decays with a 10 s time constant.
+- `peak_ewma`: like `ewma`, but a slower response jumps the score up at once. No real software offers it, so it is model only.
+- `ring_hash`: 100 virtual nodes per replica; the same buyer always reaches the same replica.
+
+`max_conn_per_backend` (HAProxy `maxconn`): the load balancer never sends to a backend that already has that many requests in flight. Extra requests wait in a FIFO at the load balancer (`queue_depth{box=<lb>}`).
+
+Later: health checks. On a checkout managed by a Deployment, `ring_hash` falls back to round robin and the EWMA policies to `p2c`.
 
 ## Settings
 
-- `algorithm`: `round_robin`, `least_conn` or `p2c`.
+- `algorithm`: `round_robin`, `least_conn`, `p2c`, `ewma`, `peak_ewma` or `ring_hash`.
+- `tech` (optional, default `nginx`): `nginx`, `haproxy`, `envoy`, `traefik` or `apisix`. It picks the real software and limits the algorithms: for example `ewma` needs `apisix`, and only `haproxy` has `max_conn_per_backend`.
+- `max_conn_per_backend` (optional): in-flight cap per backend.
 
 Links: `http` role from buyers (or another load balancer) to checkout. Every checkout must be reachable from buyers via `http` links, optionally through one or more load balancers.
 

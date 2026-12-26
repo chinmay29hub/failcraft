@@ -10,7 +10,10 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -140,5 +143,93 @@ func TestProxyURLs(t *testing.T) {
 	if got, want := c.ServiceProxyURL("fc-checkout", 8080),
 		"https://127.0.0.1:6443/api/v1/namespaces/failcraft-flashsale/services/fc-checkout:8080/proxy"; got != want {
 		t.Fatalf("ServiceProxyURL = %q, want %q", got, want)
+	}
+}
+
+func fakeRollout(name string, replicas, ready int64) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
+		"metadata": map[string]any{"name": name, "namespace": testNS},
+		"spec":     map[string]any{"replicas": replicas},
+		"status":   map[string]any{"readyReplicas": ready},
+	}}
+}
+
+func withRollouts(c *Cluster, objs ...*unstructured.Unstructured) {
+	var rs []runtime.Object
+	for _, o := range objs {
+		rs = append(rs, o)
+	}
+	c.Dynamic = dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{rolloutGVR: "RolloutList", cnpgGVR: "ClusterList"}, rs...)
+}
+
+func TestRedeployPatchesTemplate(t *testing.T) {
+	c, cs := fakeCluster(deployment("pg", 1, 1))
+	withRollouts(c, fakeRollout("checkout", 2, 2))
+	ctx := context.Background()
+	if err := c.Redeploy(ctx, "pg"); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := cs.AppsV1().Deployments(testNS).Get(ctx, "pg", metav1.GetOptions{})
+	if d.Spec.Template.Annotations[redeployAt] == "" {
+		t.Fatalf("deployment annotations = %v", d.Spec.Template.Annotations)
+	}
+	if err := c.Redeploy(ctx, "checkout"); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := c.Dynamic.Resource(rolloutGVR).Namespace(testNS).Get(ctx, "checkout", metav1.GetOptions{})
+	if v, _, _ := unstructured.NestedString(r.Object, "spec", "template", "metadata", "annotations", redeployAt); v == "" {
+		t.Fatalf("rollout = %v", r.Object)
+	}
+	if err := c.Redeploy(ctx, "nope"); err == nil || !strings.Contains(err.Error(), "nope") {
+		t.Fatalf("Redeploy(nope) = %v", err)
+	}
+}
+
+func TestWaitReadyIncludesRollouts(t *testing.T) {
+	c, _ := fakeCluster(deployment("pg", 1, 1))
+	withRollouts(c, fakeRollout("checkout", 2, 1))
+	for _, names := range [][]string{nil, {"checkout"}} {
+		err := c.WaitReady(context.Background(), time.Second, nil, names...)
+		if err == nil || !strings.Contains(err.Error(), "rollout/checkout 1/2") {
+			t.Fatalf("WaitReady(%v) = %v", names, err)
+		}
+	}
+}
+
+func TestLabelNamespace(t *testing.T) {
+	c, cs := fakeCluster(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNS}})
+	want := map[string]string{"istio.io/dataplane-mode": "ambient", "istio.io/use-waypoint": "waypoint"}
+	if err := c.LabelNamespace(context.Background(), want); err != nil {
+		t.Fatal(err)
+	}
+	ns, _ := cs.CoreV1().Namespaces().Get(context.Background(), testNS, metav1.GetOptions{})
+	if !reflect.DeepEqual(ns.Labels, want) {
+		t.Fatalf("labels = %v", ns.Labels)
+	}
+}
+
+func TestLabelNamespaceCreatesIt(t *testing.T) {
+	c, cs := fakeCluster()
+	if err := c.LabelNamespace(context.Background(), map[string]string{"a": "b"}); err != nil {
+		t.Fatal(err)
+	}
+	ns, err := cs.CoreV1().Namespaces().Get(context.Background(), testNS, metav1.GetOptions{})
+	if err != nil || ns.Labels["a"] != "b" {
+		t.Fatalf("namespace %v, %v", ns, err)
+	}
+}
+
+func TestWaitReadyIncludesCNPGClusters(t *testing.T) {
+	cl := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster", "metadata": map[string]any{"name": "pg", "namespace": testNS},
+		"spec": map[string]any{"instances": int64(3)}, "status": map[string]any{"readyInstances": int64(2)}}}
+	c, _ := fakeCluster()
+	withRollouts(c, cl)
+	for _, names := range [][]string{nil, {"pg"}} {
+		if err := c.WaitReady(context.Background(), time.Second, nil, names...); err == nil || !strings.Contains(err.Error(), "cluster/pg 2/3") {
+			t.Fatalf("WaitReady(%v) = %v", names, err)
+		}
 	}
 }

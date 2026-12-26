@@ -133,3 +133,23 @@ export function connectEndNotice(
   const r = canConnect(design, src, resolveConnectTarget(design, src, dst));
   return r.ok ? null : r.reason;
 }
+
+/** The first spot at or below `at` that no box covers (boxes are 200x136; a 24px gap). */
+export function freeSpot(
+  layout: Record<string, { x: number; y: number }>,
+  at: { x: number; y: number },
+): { x: number; y: number } {
+  const taken = Object.values(layout);
+  const hit = (p: { x: number; y: number }) =>
+    taken.some((o) => Math.abs(o.x - p.x) < 224 && Math.abs(o.y - p.y) < 160);
+  const p = { ...at };
+  // shortcut: bounded scan down then right, so a crowded canvas still returns a spot.
+  for (let i = 0; i < 50 && hit(p); i++) {
+    p.y += 160;
+    if (i % 6 === 5) {
+      p.x += 224;
+      p.y = at.y;
+    }
+  }
+  return p;
+}

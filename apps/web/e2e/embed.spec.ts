@@ -45,3 +45,19 @@ test("the share dialog's snippet opens the same design", async ({ page, baseURL 
   await page.goto((src ?? "").replace(SITE_URL, baseURL ?? ""));
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(name ?? "");
 });
+
+test("a damaged share link and an unknown preset show an error, not a blank player", async ({
+  page,
+}) => {
+  for (const hash of ["#d=garbage", "#preset=no-such-preset"]) {
+    await page.goto(`/embed/${hash}`);
+    await expect(notice(page)).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  }
+});
+
+test("a missing fragment opens the default preset without an error", async ({ page }) => {
+  await page.goto("/embed/");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("naive-checkout");
+  await expect(notice(page)).toHaveCount(0);
+});

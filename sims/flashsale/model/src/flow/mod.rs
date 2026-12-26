@@ -68,7 +68,7 @@ fn check_modeled_box(c: &BoxConfig) {
         | StockStrategy::RowPerUnit { .. }
         | StockStrategy::Bucketed { .. }
         | StockStrategy::LuaReservation {}
-        | StockStrategy::KvDecr {}
+        | StockStrategy::KvDecr { .. }
         | StockStrategy::RedisLock { .. }
         | StockStrategy::AdvisoryLock { .. } => (),
     };
@@ -88,6 +88,7 @@ fn check_modeled_box(c: &BoxConfig) {
         | BoxConfig::OutboxRelay(_)
         | BoxConfig::Reconciler(_)
         | BoxConfig::ReservationExpiry(_)
+        | BoxConfig::OrderSaga(_)
         | BoxConfig::Cluster(_)
         | BoxConfig::Deployment(_)
         | BoxConfig::Autoscaler(_)
@@ -289,10 +290,14 @@ pub(crate) fn check_edge_routes(p: &FlashSaleParams, topo: &Topology) -> Result<
             } else {
                 topo.stock_store
             };
+            // an Aerospike AP `partition` is the one NoSQL fault the flow models (`sql::Split`)
+            let partition = matches!(f.kind, FaultKind::Partition { .. });
             if matches!(
                 topo.stores[store].cfg,
-                crate::validate::StoreCfg::CacheKv(_) | crate::validate::StoreCfg::Nosql(_)
-            ) || f.stores.is_empty()
+                crate::validate::StoreCfg::CacheKv(_)
+            ) || (matches!(topo.stores[store].cfg, crate::validate::StoreCfg::Nosql(_))
+                && !partition)
+                || f.stores.is_empty()
                 || f.stores.iter().any(|&target| target != store)
             {
                 return Err("scenario: no flow model for faults on this store role yet".into());

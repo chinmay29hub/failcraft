@@ -51,9 +51,13 @@ func TestNoForbiddenImages(t *testing.T) {
 func TestLicencesAreOSI(t *testing.T) {
 	ok := map[string]bool{
 		"PostgreSQL": true, "BSD-2-Clause": true, "BSD-3-Clause": true, "MIT": true,
-		"Apache-2.0": true, "AGPL-3.0-only": true, "MPL-2.0": true, "ISC": true,
+		"Apache-2.0": true, "AGPL-3.0-only": true, "AGPL-3.0": true, "MPL-2.0": true, "ISC": true,
+		"GPL-2.0": true, "GPL-3.0": true,
 	}
 	for name, im := range mustLoad(t) {
+		if strings.Contains(im.OptIn, "licen") {
+			continue // source-available or non-OSI: the user opts in, so the licence need not be OSI
+		}
 		if im.License == "" {
 			t.Errorf("%s: no licence", name)
 		}
@@ -71,6 +75,9 @@ func TestPinnedImagesHaveBothPlatforms(t *testing.T) {
 			continue
 		}
 		for _, p := range []string{"linux/amd64", "linux/arm64"} {
+			if p == "linux/arm64" && strings.Contains(im.OptIn, "amd64 only") {
+				continue
+			}
 			if im.Sizes[p] <= 0 {
 				t.Errorf("%s: no size for %s", name, p)
 			}

@@ -138,7 +138,13 @@ function ProfileCard({
           Apply to design
         </Button>
         {onDelete && (
-          <Button size="sm" variant="outline" disabled={busy} onClick={onDelete}>
+          <Button
+            size="sm"
+            variant="outline"
+            className="text-red hover:bg-red-bg"
+            disabled={busy}
+            onClick={onDelete}
+          >
             Delete
           </Button>
         )}

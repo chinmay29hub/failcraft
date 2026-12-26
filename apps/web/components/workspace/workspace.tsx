@@ -2,22 +2,29 @@
 
 import { SIM_ID, validateParams } from "@failcraft/sim-flashsale-ui";
 import dynamic from "next/dynamic";
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { StoreApi } from "zustand";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Breadcrumb } from "@/components/workspace/breadcrumb";
-import { CompareTab } from "@/components/workspace/compare/compare-tab";
-import { DesignsDialog } from "@/components/workspace/designs-dialog";
+import { BoxList } from "@/components/workspace/canvas/box-list";
+import { GuideStrip, ResultHeadline } from "@/components/workspace/guide";
 import { Inspector } from "@/components/workspace/inspector/inspector";
 import { ChecksPanel } from "@/components/workspace/results/checks-panel";
 import { EventsPanel } from "@/components/workspace/results/events-panel";
 import { StatCards } from "@/components/workspace/results/stat-cards";
 import { Timeline } from "@/components/workspace/results/timeline";
-import { RunsTab } from "@/components/workspace/runs-tab";
-import { ShareDialog } from "@/components/workspace/share-dialog";
-import { TitleRow } from "@/components/workspace/title-row";
+import { TabSkeleton } from "@/components/workspace/tab-skeleton";
+import { openPreset, TitleRow } from "@/components/workspace/title-row";
 import {
   useWorkspace,
   useWorkspaceStore,
@@ -27,59 +34,72 @@ import { getEngineClient } from "@/lib/engine";
 import { ENGINE_VERSION } from "@/lib/engine-version.generated";
 import type { ExperimentState } from "@/lib/experiments/store";
 import type { ReportSources } from "@/lib/report/sources";
+import { useMediaQuery } from "@/lib/use-media";
 import { useAutosave } from "@/lib/workspace/autosave";
 import { parseDoc, type WorkspaceDoc } from "@/lib/workspace/doc";
-import { fragmentFor, parseFragment } from "@/lib/workspace/fragment";
+import {
+  fragmentFor,
+  parseFragment,
+  parseTab,
+  TAB_IDS,
+  type TabId,
+  withTab,
+} from "@/lib/workspace/fragment";
 import { defaultDoc, loadFromFragment, withLayout } from "@/lib/workspace/load";
 import { usePlaybackClock } from "@/lib/workspace/playback";
 import { createRunController, type RunController } from "@/lib/workspace/run-controller";
 import { getRun, saveRun } from "@/lib/workspace/storage";
-import { createWorkspaceStore } from "@/lib/workspace/store";
+import { createWorkspaceStore, isStale } from "@/lib/workspace/store";
+
+const RunsTab = dynamic(() => import("./runs-tab").then((m) => m.RunsTab), {
+  ssr: false,
+  loading: () => <TabSkeleton label="Loading runs" />,
+});
+const CompareTab = dynamic(() => import("./compare/compare-tab").then((m) => m.CompareTab), {
+  ssr: false,
+  loading: () => <TabSkeleton label="Loading compare" />,
+});
+
+// Dialogs mount on first open: their Radix/cmdk code stays out of the initial JS.
+const ShareDialog = dynamic(() => import("./share-dialog").then((m) => m.ShareDialog), {
+  ssr: false,
+});
+const DesignsDialog = dynamic(() => import("./designs-dialog").then((m) => m.DesignsDialog), {
+  ssr: false,
+});
 
 // React Flow loads only here, in its own chunk, so it stays out of the page's initial JS.
 const Canvas = dynamic(() => import("./canvas/canvas"), {
   ssr: false,
-  loading: () => (
-    <div aria-busy="true" className="grid h-full place-items-center text-sm text-gray-900">
-      Loading canvas…
-    </div>
-  ),
+  loading: () => <TabSkeleton label="Loading canvas" />,
 });
 
 // The Experiments tab and its store load only when the tab opens (P10-6).
 const ExperimentsPanel = dynamic(() => import("./experiments/experiments-tab"), {
   ssr: false,
-  loading: () => (
-    <p aria-busy="true" className="text-sm text-gray-900">
-      Loading experiments…
-    </p>
-  ),
+  loading: () => <TabSkeleton label="Loading experiments" />,
 });
 
 // The Report tab loads only when it opens.
 const ReportPanel = dynamic(() => import("./report/report-tab"), {
   ssr: false,
-  loading: () => (
-    <p aria-busy="true" className="text-sm text-gray-900">
-      Loading report…
-    </p>
-  ),
+  loading: () => <TabSkeleton label="Loading report" />,
 });
 
 const CalibrationPanel = dynamic(() => import("./calibration-tab"), {
   ssr: false,
-  loading: () => (
-    <p aria-busy="true" className="text-sm text-gray-900">
-      Loading calibration…
-    </p>
-  ),
+  loading: () => <TabSkeleton label="Loading calibration" />,
 });
 
 const NO_SOURCES: ReportSources = { stories: [], boxes: [] };
 
-export type TabId = "workspace" | "experiments" | "compare" | "runs" | "calibration" | "report";
+export type { TabId };
 
-type TabsContextValue = { tab: TabId; setTab(t: TabId): void };
+type TabsContextValue = {
+  tab: TabId;
+  setTab(t: TabId): void /** The Compare tab has been opened this visit. */;
+  compared?: boolean;
+};
 
 export const WorkspaceTabsContext = createContext<TabsContextValue | null>(null);
 
@@ -89,14 +109,25 @@ export function useWorkspaceTabs(): TabsContextValue {
   return ctx;
 }
 
-const TABS: { id: TabId; label: string }[] = [
-  { id: "workspace", label: "Workspace" },
-  { id: "experiments", label: "Experiments" },
-  { id: "compare", label: "Compare" },
-  { id: "runs", label: "Runs" },
-  { id: "calibration", label: "Calibration" },
-  { id: "report", label: "Report" },
-];
+const LABEL: Record<TabId, string> = {
+  workspace: "Workspace",
+  experiments: "Experiments",
+  compare: "Compare",
+  runs: "Runs",
+  calibration: "Calibration",
+  report: "Report",
+};
+const TABS = TAB_IDS.map((id) => ({ id, label: LABEL[id] }));
+
+/** Run metrics, greyed once the design is edited: they describe the previous run. */
+function Results() {
+  const stale = useWorkspace(isStale);
+  return (
+    <div className={stale ? "opacity-50 grayscale" : undefined} aria-busy={stale || undefined}>
+      <StatCards />
+    </div>
+  );
+}
 
 export function NoticeBanner({
   className = "",
@@ -145,8 +176,23 @@ export function Workspace({
   controller?: RunController;
   sources?: ReportSources;
 } = {}) {
-  const [tab, setTab] = useState<TabId>("workspace");
-  const value = useMemo(() => ({ tab, setTab }), [tab]);
+  const [tab, setTabState] = useState<TabId>("workspace");
+  // The tab lives in the hash (`#tab=compare`) so it can be linked; a switch starts at the top.
+  const setTab = useCallback((t: TabId) => {
+    setTabState(t);
+    history.replaceState(
+      history.state,
+      "",
+      `${location.pathname}${location.search}${withTab(location.hash, t)}`,
+    );
+    window.scrollTo?.(0, 0);
+  }, []);
+  const [compared, setCompared] = useState(false);
+  useEffect(() => {
+    if (tab === "compare") setCompared(true);
+  }, [tab]);
+  const value = useMemo(() => ({ tab, setTab, compared }), [tab, setTab, compared]);
+  const wide = useMediaQuery("(min-width: 768px)");
   const [store] = useState(() => createWorkspaceStore(defaultDoc()));
   const unavailable = (message: string) =>
     store.getState().setNotice({
@@ -173,6 +219,12 @@ export function Workspace({
   );
   const experiments = useRef<StoreApi<ExperimentState> | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
+  // Radix only restores focus to a Trigger; this dialog is mounted on demand, so remember the opener.
+  const shareOpener = useRef<HTMLElement | null>(null);
+  const openShare = (e: React.MouseEvent<HTMLElement>) => {
+    shareOpener.current = e.currentTarget;
+    setShareOpen(true);
+  };
   const [designsOpen, setDesignsOpen] = useState(false);
   useAutosave(store, { onUnavailable: unavailable });
   usePlaybackClock(store);
@@ -183,7 +235,7 @@ export function Workspace({
       if (!r) throw new Error("That run is no longer saved.");
       const doc = parseDoc(r.doc, validateParams);
       store.getState().loadRun(doc, r.summary, r.buckets, id, r.mode);
-      history.replaceState(null, "", fragmentFor({ kind: "run", id }));
+      history.replaceState(history.state, "", fragmentFor({ kind: "run", id }));
       setTab("workspace");
     } catch (e) {
       const text = e instanceof Error ? e.message : String(e);
@@ -195,7 +247,7 @@ export function Workspace({
   const onOpenDesign = (doc: WorkspaceDoc) => {
     ctl.cancel();
     store.getState().importDoc(withLayout(doc));
-    history.replaceState(null, "", location.pathname);
+    history.replaceState(history.state, "", location.pathname);
     setTab("workspace");
   };
   // Open what the fragment names on mount and on every `hashchange`; a newer load wins.
@@ -204,21 +256,33 @@ export function Workspace({
     const open = async () => {
       const mine = ++latest;
       const state = parseFragment(location.hash);
+      const linked = parseTab(location.hash);
+      // A back/forward to a design, run or preset link shows the workspace that holds it.
+      if (linked) setTabState(linked);
+      else if (state.kind !== "none") setTabState("workspace");
+      // A tab-only hash change (`#tab=runs`) must not reload the design.
+      if (latest > 1 && state.kind === "none" && linked) return;
       const r = await loadFromFragment(state);
       if (mine !== latest) return;
       const s = store.getState();
       // On mount, a bare URL with nothing saved keeps the default doc, and an edit made while
       // storage was opening is never replaced.
-      if (mine === 1 && (s.dirty || (state.kind === "none" && !r.designId))) return;
+      if (mine === 1 && s.dirty) return;
+      // A first visit (nothing saved) keeps the default doc, but still runs it: results on open.
+      const fresh = mine === 1 && state.kind === "none" && !r.designId;
       ctl.cancel();
       const doc = withLayout(r.doc);
-      if (r.run) s.loadRun(doc, r.run.summary, r.run.buckets, r.run.runId, r.run.mode);
+      if (fresh) store.setState({ notice: null });
+      else if (r.run) s.loadRun(doc, r.run.summary, r.run.buckets, r.run.runId, r.run.mode);
       else s.loadDoc(doc, { designId: r.designId });
-      store.setState({
-        engineVersion: r.engineVersion ?? ENGINE_VERSION,
-        notice: r.notice ?? null,
-      });
-      if (!r.autoRun) return;
+      if (!fresh)
+        store.setState({
+          engineVersion: r.engineVersion ?? ENGINE_VERSION,
+          notice: r.notice ?? null,
+        });
+      // Opening a design, preset or fresh page shows results at once; a saved run or an error doesn't rerun.
+      const auto = r.autoRun || (!r.run && !r.notice && state.kind !== "share");
+      if (!auto) return;
       // Results are recomputed on open (§8.5), once the engine is known to be there.
       const status = await ctl.checkEngine();
       if (mine === latest && status.ok === true) ctl.run();
@@ -241,11 +305,12 @@ export function Workspace({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
+        e.stopPropagation(); // capture phase: a focused trigger must not also open
         ctl.run();
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [ctl]);
   return (
     <WorkspaceProvider store={store}>
@@ -255,9 +320,12 @@ export function Workspace({
           onManage={() => setDesignsOpen(true)}
         />
         <Tabs value={tab} onValueChange={(t) => setTab(t as TabId)}>
-          <TabsList aria-label="Workspace sections">
+          <TabsList
+            aria-label="Workspace sections"
+            className="overflow-x-auto max-md:[mask-image:linear-gradient(to_right,#000_calc(100%-32px),transparent)]"
+          >
             {TABS.map((t) => (
-              <TabsTrigger key={t.id} value={t.id}>
+              <TabsTrigger key={t.id} value={t.id} className="shrink-0">
                 {t.label}
               </TabsTrigger>
             ))}
@@ -266,29 +334,37 @@ export function Workspace({
             <TabsContent
               key={t.id}
               value={t.id}
-              className="mx-auto w-full max-w-[1440px] px-8 pt-10 pb-20"
+              className="mx-auto w-full min-w-0 max-w-[1440px] px-4 pt-6 pb-20 sm:px-8 sm:pt-10"
             >
               {t.id === "workspace" ? (
                 <>
-                  <TitleRow controller={ctl} onShare={() => setShareOpen(true)} />
+                  <TitleRow controller={ctl} onShare={openShare} />
                   <NoticeBanner className="mt-6" onRerun={rerunCurrent} />
+                  <div className="mt-6 flex flex-col gap-4">
+                    <GuideStrip onRun={() => ctl.run()} />
+                    <ResultHeadline
+                      onRun={() => ctl.run()}
+                      onTryFix={(id) => openPreset(store, ctl, id)}
+                    />
+                  </div>
+                  <Results />
                   <Card
                     data-testid="workspace-panel"
-                    className="mt-8 grid grid-cols-1 overflow-hidden lg:h-[680px] lg:grid-cols-[1fr_384px]"
+                    className="mt-4 grid grid-cols-1 overflow-hidden min-[900px]:h-[max(640px,60vh)] min-[900px]:grid-cols-[1fr_384px]"
                   >
-                    <div className="h-[520px] min-w-0 lg:h-auto">
-                      <Canvas />
+                    <div className={`min-w-0 ${wide ? "h-[520px] min-[900px]:h-auto" : ""}`}>
+                      {wide ? <Canvas /> : <BoxList />}
                     </div>
                     <aside
+                      id="inspector-panel"
                       aria-label="Inspector"
-                      className="min-h-0 overflow-y-auto border-t lg:border-t-0 lg:border-l"
+                      className="min-h-0 min-w-0 overflow-y-auto border-t min-[900px]:border-t-0 min-[900px]:border-l"
                     >
                       <Inspector />
                     </aside>
                   </Card>
                   <Timeline />
-                  <StatCards />
-                  <div className="mt-4 grid gap-4 lg:grid-cols-[1.45fr_1fr]">
+                  <div className="mt-4 grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
                     <EventsPanel />
                     <ChecksPanel />
                   </div>
@@ -310,6 +386,8 @@ export function Workspace({
                       name: `${doc.name} · ${label}`.slice(0, 200).trim(),
                       request,
                     });
+                    // Same as `autorun=1`: results on open, once the engine is known to be there.
+                    void ctl.checkEngine().then((st) => st.ok === true && ctl.run());
                   }}
                 />
               ) : t.id === "calibration" ? (
@@ -319,19 +397,29 @@ export function Workspace({
               ) : (
                 <>
                   <h1 className="sr-only">Compare runs</h1>
-                  <CompareTab />
+                  <CompareTab onShare={openShare} />
                 </>
               )}
             </TabsContent>
           ))}
         </Tabs>
-        <ShareDialog open={shareOpen} onOpenChange={setShareOpen} />
-        <DesignsDialog
-          open={designsOpen}
-          onOpenChange={setDesignsOpen}
-          onOpen={(id) => location.assign(fragmentFor({ kind: "design", id }))}
-          onOpenDesign={onOpenDesign}
-        />
+        {shareOpen && (
+          <ShareDialog
+            open
+            onOpenChange={(o) => {
+              setShareOpen(o);
+              if (!o) setTimeout(() => shareOpener.current?.focus());
+            }}
+          />
+        )}
+        {designsOpen && (
+          <DesignsDialog
+            open
+            onOpenChange={setDesignsOpen}
+            onOpen={(id) => location.assign(fragmentFor({ kind: "design", id }))}
+            onOpenDesign={onOpenDesign}
+          />
+        )}
       </WorkspaceTabsContext.Provider>
     </WorkspaceProvider>
   );

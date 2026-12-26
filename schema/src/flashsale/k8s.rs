@@ -140,6 +140,16 @@ pub struct HopRetry {
 pub struct GatewayConfig {
     pub timeout_ms: u32,
     pub retry: HopRetry,
+    #[serde(default, skip_serializing_if = "super::design::is_default")]
+    pub tech: GatewayTech,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayTech {
+    #[default]
+    EnvoyGateway,
+    Traefik,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]

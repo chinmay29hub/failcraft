@@ -2,6 +2,12 @@ import { describe, expect, it } from "vitest";
 import { CSP_BASE, cspFor, injectCsp, inlineScriptHashes } from "../scripts/csp.mjs";
 
 describe("exported Content Security Policy", () => {
+  it("ignores JSON-LD data blocks", () => {
+    expect(
+      inlineScriptHashes('<head><script type="application/ld+json">{}</script></head>'),
+    ).toEqual([]);
+  });
+
   it("hashes inline script text once and ignores external scripts", () => {
     const html = `<head data-x=">"><script data-src="label">a</script>
       <script a="src=pretend" SRC='/x.js'>ignore me</script>

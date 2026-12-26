@@ -4,7 +4,8 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { XvalTable } from "@/components/docs/xval-table";
 import { DocsContainer } from "@/components/docs-container";
-import { pageMetadata } from "@/lib/seo";
+import { JsonLd } from "@/components/json-ld";
+import { articleLd, breadcrumbLd, pageMetadata } from "@/lib/seo";
 import { docsSource } from "@/lib/source";
 
 export const generateStaticParams = () => docsSource.generateParams();
@@ -27,8 +28,23 @@ export default async function Page({ params }: { params: Promise<{ slug?: string
   const page = docsSource.getPage((await params).slug);
   if (!page) notFound();
   const MDX = page.data.body;
+  const url = page.url.replace(/\/?$/, "/"); // fumadocs may omit the trailing slash
   return (
     <DocsPage toc={page.data.toc} slots={{ container: DocsContainer }}>
+      <JsonLd
+        data={[
+          articleLd("TechArticle", {
+            headline: page.data.title,
+            description: page.data.description ?? page.data.title,
+            path: url,
+          }),
+          breadcrumbLd([
+            { name: "Failcraft", path: "/" },
+            { name: "Docs", path: "/docs/" },
+            ...(url === "/docs/" ? [] : [{ name: page.data.title, path: url }]),
+          ]),
+        ]}
+      />
       <DocsTitle>{page.data.title}</DocsTitle>
       <DocsDescription>{page.data.description}</DocsDescription>
       <DocsBody>

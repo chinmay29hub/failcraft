@@ -3,7 +3,7 @@ slug: shopify-inventory-reservations-2026
 title: "Shopify inventory reservations, 2026: one row per unit"
 company: Shopify
 year: 2026
-summary: "Shopify moved from a single quantity row and a Redis counter to a row per sellable unit claimed with SKIP LOCKED, then found the real ceiling was database connections."
+summary: "Shopify moved from one quantity row and a Redis counter to a row per unit claimed with SKIP LOCKED, then found the real ceiling was database connections."
 presets: [02-select-for-update, 06-row-per-unit]
 scenario: null
 tags: [inventory, row-per-unit, skip-locked, connections, dual-write]

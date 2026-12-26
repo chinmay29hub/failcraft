@@ -31,7 +31,7 @@ pub(crate) fn race(strategy: &StockStrategy, iso: Isolation) -> Race {
             | StockStrategy::RowPerUnit { .. }
             | StockStrategy::Bucketed { .. }
             | StockStrategy::LuaReservation {}
-            | StockStrategy::KvDecr {}
+            | StockStrategy::KvDecr { .. }
             | StockStrategy::RedisLock { .. }
             | StockStrategy::AdvisoryLock { .. },
         ) => Race::None,
@@ -40,19 +40,22 @@ pub(crate) fn race(strategy: &StockStrategy, iso: Isolation) -> Race {
 
 /// The race window `w` (s). `pre_snapshot_s`: the time from the txn's snapshot (its first
 /// statement) to the submit of its locking statement; 0 when that statement is the first.
+/// `occ_hold_s`: Aurora DSQL's optimistic txns have no lock, so their window runs on to the
+/// commit: the mean time from the write's submit to the commit (0 for lock-based stores).
 pub(crate) fn window_s(
     race: Race,
     app_mean_s: f64,
     cpu_wait_s: f64,
     lock_wait_s: f64,
     pre_snapshot_s: f64,
+    occ_hold_s: f64,
 ) -> f64 {
     match race {
         Race::None => 0.0,
         // from the `Read` to the lock grant
         Race::LostUpdate | Race::Rerun => app_mean_s + cpu_wait_s + lock_wait_s,
         // from the first statement's snapshot to the lock grant
-        Race::Abort => pre_snapshot_s + lock_wait_s,
+        Race::Abort => pre_snapshot_s + lock_wait_s + occ_hold_s,
     }
 }
 
@@ -125,14 +128,25 @@ mod tests {
         let cu = StockStrategy::ConditionalUpdate {};
         let sfu = StockStrategy::SelectForUpdate {};
         let naive = StockStrategy::NaiveRmw {};
-        assert_eq!(window_s(race(&cu, RC), 0.002, 0.0001, 0.003, 0.001), 0.0);
-        assert_eq!(window_s(race(&sfu, RC), 0.002, 0.0001, 0.003, 0.001), 0.0);
         assert_eq!(
-            window_s(race(&naive, RC), 0.002, 0.0001, 0.003, 0.0),
+            window_s(race(&cu, RC), 0.002, 0.0001, 0.003, 0.001, 0.0),
+            0.0
+        );
+        assert_eq!(
+            window_s(race(&sfu, RC), 0.002, 0.0001, 0.003, 0.001, 0.0),
+            0.0
+        );
+        assert_eq!(
+            window_s(race(&naive, RC), 0.002, 0.0001, 0.003, 0.0, 0.0),
             0.0051
         );
         // snapshot at the UPDATE: the lock wait only
-        assert_eq!(window_s(race(&cu, RR), 0.002, 0.0, 0.003, 0.0), 0.003);
+        assert_eq!(window_s(race(&cu, RR), 0.002, 0.0, 0.003, 0.0, 0.0), 0.003);
+        // optimistic (DSQL): the window runs to the commit, the hold adds
+        assert_eq!(
+            window_s(race(&cu, RR), 0.002, 0.0, 0.0, 0.001, 0.004),
+            0.005
+        );
     }
 
     #[test]

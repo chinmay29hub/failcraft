@@ -10,6 +10,7 @@ mod faults;
 pub mod flow;
 mod k8s;
 mod kv;
+mod lb;
 mod locks;
 mod metrics;
 mod model;
@@ -32,10 +33,9 @@ mod worker;
 
 use failcraft_engine_core::{Engine, EngineOptions};
 use failcraft_schema::{BoxSpec, EngineKind, FlashSaleParams, Link, RunRequest};
-use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-pub use capabilities::{CAPABILITIES, Capability, capability};
+pub use capabilities::{CAPABILITIES, Capability, LB_CAPABILITIES, capability, lb_supports};
 pub use checks::WITNESS_CAP;
 pub use kv::KvView;
 pub use model::{
@@ -126,8 +126,7 @@ pub fn parse_and_validate(req: &RunRequest) -> Result<(FlashSaleParams, Topology
         ));
     }
     name_item_errors(&req.params)?;
-    let params: FlashSaleParams =
-        serde_json::from_value(req.params.clone()).map_err(|e| format!("invalid params: {e}"))?;
+    let params = parse_params(&req.params)?;
     if req.engine == EngineKind::Flow {
         flow::check_kinds(&params)?;
     }
@@ -138,20 +137,94 @@ pub fn parse_and_validate(req: &RunRequest) -> Result<(FlashSaleParams, Topology
     Ok((params, topo))
 }
 
+/// Deserializes `v`; a serde error comes back as (JSON path of the offending field, message).
+/// serde loses the path inside internally tagged / flattened enums (every box), so then the
+/// field is found by probing: the one leaf that, set to a plausible value, makes `v` parse.
+fn parse_at<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, (String, String)> {
+    serde_path_to_error::deserialize(v).map_err(|e| {
+        let path = e.path().to_string();
+        let path = if path == "." {
+            probe_field::<T>(v).unwrap_or_default()
+        } else {
+            path
+        };
+        (path, e.into_inner().to_string())
+    })
+}
+
+fn probe_field<T: serde::de::DeserializeOwned>(v: &Value) -> Option<String> {
+    fn leaves(v: &Value, ptr: String, out: &mut Vec<String>) {
+        match v {
+            Value::Object(m) => m.iter().for_each(|(k, c)| {
+                leaves(
+                    c,
+                    format!("{ptr}/{}", k.replace('~', "~0").replace('/', "~1")),
+                    out,
+                )
+            }),
+            Value::Array(a) => a
+                .iter()
+                .enumerate()
+                .for_each(|(i, c)| leaves(c, format!("{ptr}/{i}"), out)),
+            _ => out.push(ptr),
+        }
+    }
+    let mut all = Vec::new();
+    leaves(v, String::new(), &mut all);
+    all.into_iter()
+        .find(|ptr| {
+            [json!(0), json!(1), json!(true), Value::Null, json!("")]
+                .into_iter()
+                .any(|probe| {
+                    let mut w = v.clone();
+                    *w.pointer_mut(ptr).expect("leaf") = probe;
+                    T::deserialize(&w).is_ok()
+                })
+        })
+        .map(|ptr| {
+            ptr[1..]
+                .split('/')
+                .fold(String::new(), |acc, seg| match seg.parse::<usize>() {
+                    Ok(i) => format!("{acc}[{i}]"),
+                    Err(_) if acc.is_empty() => seg.to_owned(),
+                    Err(_) => format!("{acc}.{seg}"),
+                })
+        })
+}
+
+fn parse_params(params: &Value) -> Result<FlashSaleParams, String> {
+    parse_at(params).map_err(|(path, msg)| {
+        let at = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{path}: ")
+        };
+        format!("invalid params: {at}{msg}")
+    })
+}
+
 /// Parses every box and link on its own first, so a serde error names the item: the box id
-/// (`boxes[i]` when it has none) or `links[i]`.
+/// (`boxes[i]` when it has none) or `links[i]`, then the field path inside it.
 fn name_item_errors(params: &Value) -> Result<(), String> {
     let design = &params["design"];
+    let at = |who: &str, (path, msg): (String, String)| {
+        let field = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{path}: ")
+        };
+        format!("invalid params: {who}: {field}{msg}")
+    };
     for (i, b) in design["boxes"].as_array().into_iter().flatten().enumerate() {
-        if let Err(e) = BoxSpec::deserialize(b) {
+        if let Err(e) = parse_at::<BoxSpec>(b) {
             let who = b["id"]
                 .as_str()
                 .map_or_else(|| format!("boxes[{i}]"), str::to_owned);
-            return Err(format!("invalid params: {who}: {e}"));
+            return Err(at(&who, e));
         }
     }
     for (i, l) in design["links"].as_array().into_iter().flatten().enumerate() {
-        Link::deserialize(l).map_err(|e| format!("invalid params: links[{i}]: {e}"))?;
+        parse_at::<Link>(l).map_err(|e| at(&format!("links[{i}]"), e))?;
     }
     Ok(())
 }

@@ -19,6 +19,7 @@ import (
 
 type ValkeyProxies interface {
 	SetUpstream(ctx context.Context, proxy, upstream string) error
+	SetEnabled(ctx context.Context, proxy string, enabled bool) error
 	AddLatency(ctx context.Context, proxy string, lagMS, jitterMS uint32) (string, error)
 }
 
@@ -131,22 +132,25 @@ func (v *Valkey) client(addr string) (valkey.Client, error) {
 	return client, nil
 }
 
-func (v *Valkey) readyClient(ctx context.Context, addr string) (valkey.Client, error) {
+// readyClient waits for the address addr() names to answer. addr is re-read on every try, so a failover that moves the
+// active endpoint while a snapshot is waiting on the killed primary is followed instead of timing out on it.
+func (v *Valkey) readyClient(ctx context.Context, addr func() string) (valkey.Client, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
+		a := addr()
 		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("wait for managed Valkey at %s: %w", addr, err)
+			return nil, fmt.Errorf("wait for managed Valkey at %s: %w", a, err)
 		}
-		client, err := v.client(addr)
+		client, err := v.client(a)
 		if err == nil {
 			return client, nil
 		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("wait for managed Valkey at %s: %w", addr, ctx.Err())
+			return nil, fmt.Errorf("wait for managed Valkey at %s: %w", a, ctx.Err())
 		case <-ticker.C:
 		}
 	}
@@ -158,7 +162,7 @@ func (v *Valkey) Reset(ctx context.Context, skus map[string]int64, lagMS, jitter
 	if v.Proxies == nil || v.StockProxy == "" || v.PrimaryUpstream == "" {
 		return errors.New("managed Valkey reset requires its stock proxy")
 	}
-	client, err := v.readyClient(ctx, v.PrimaryAddress)
+	client, err := v.readyClient(ctx, func() string { return v.PrimaryAddress })
 	if err != nil {
 		return err
 	}
@@ -208,10 +212,13 @@ func (v *Valkey) restoreReplica(ctx context.Context, replica ValkeyReplica, lagM
 	if replica.Proxy == "" || replica.ProxyHost == "" || replica.ProxyPort <= 0 {
 		return errors.New("Valkey replica lacks its replication route")
 	}
+	if err := v.Proxies.SetEnabled(ctx, replica.Proxy, true); err != nil { // Fence disabled it
+		return err
+	}
 	if err := v.Proxies.SetUpstream(ctx, replica.Proxy, v.PrimaryUpstream); err != nil {
 		return err
 	}
-	client, err := v.readyClient(ctx, replica.Address)
+	client, err := v.readyClient(ctx, func() string { return replica.Address })
 	if err != nil {
 		return err
 	}
@@ -270,7 +277,21 @@ func (v *Valkey) useAddress(addr string) {
 	v.active = addr
 }
 
-// PromoteFirst reads the first replica's promoted stock before it starts receiving new writes.
+// Fence is the instant the primary dies for its clients: it cuts the first replica's replication link, so writes still
+// delayed by the lag are lost, then routes the stock proxy to the replica, which is read-only until PromoteFirst. This
+// runs before the container is killed because Toxiproxy's proxy update blocks on its serial upstream dial, so
+// repointing after the kill hangs 10 s to forever under load (measured).
+func (v *Valkey) Fence(ctx context.Context) error {
+	if len(v.Replicas) == 0 || v.Proxies == nil {
+		return errors.New("Valkey failover requires a managed replica")
+	}
+	if err := v.Proxies.SetEnabled(ctx, v.Replicas[0].Proxy, false); err != nil {
+		return err
+	}
+	return v.Proxies.SetUpstream(ctx, v.StockProxy, v.Replicas[0].Upstream)
+}
+
+// PromoteFirst promotes the first replica and reads its stock before the fenced route can write to it.
 func (v *Valkey) PromoteFirst(ctx context.Context, skus []string) (map[string]int64, error) {
 	if len(v.Replicas) == 0 || v.Proxies == nil {
 		return nil, errors.New("Valkey failover requires a managed replica")
@@ -285,9 +306,6 @@ func (v *Valkey) PromoteFirst(ctx context.Context, skus []string) (map[string]in
 		return nil, fmt.Errorf("promote Valkey replica: %w", err)
 	}
 	stock, readErr := readStockValues(ctx, client, skus)
-	if err := v.Proxies.SetUpstream(ctx, v.StockProxy, replica.Upstream); err != nil {
-		return nil, err
-	}
 	v.useAddress(replica.Address)
 	return stock, readErr
 }
@@ -300,17 +318,20 @@ func (v *Valkey) Values(ctx context.Context, skus []string) (map[string]int64, e
 func (v *Valkey) SnapshotValues(ctx context.Context, skus []string) (map[string]int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return v.readValues(ctx, skus, func(addr string) (valkey.Client, error) { return v.readyClient(ctx, addr) })
+	return v.readValues(ctx, skus, func(string) (valkey.Client, error) { return v.readyClient(ctx, v.activeAddress) })
+}
+
+func (v *Valkey) activeAddress() string {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.active == "" {
+		return v.PrimaryAddress
+	}
+	return v.active
 }
 
 func (v *Valkey) readValues(ctx context.Context, skus []string, connect func(string) (valkey.Client, error)) (map[string]int64, error) {
-	v.mu.RLock()
-	addr := v.active
-	v.mu.RUnlock()
-	if addr == "" {
-		addr = v.PrimaryAddress
-	}
-	client, err := connect(addr)
+	client, err := connect(v.activeAddress())
 	if err != nil {
 		return nil, err
 	}

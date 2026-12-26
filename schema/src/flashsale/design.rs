@@ -31,7 +31,14 @@ pub struct BoxSpec {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BoxConfig {
     Buyers {},
-    LoadBalancer { algorithm: LbAlgorithm },
+    LoadBalancer {
+        algorithm: LbAlgorithm,
+        #[serde(default, skip_serializing_if = "is_default")]
+        tech: LbTech,
+        /// HAProxy-style `maxconn` per backend: excess requests queue at the LB.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_conn_per_backend: Option<u32>,
+    },
     Checkout(CheckoutConfig),
     Postgres(PostgresConfig),
     Payment(PaymentConfig),
@@ -45,6 +52,7 @@ pub enum BoxConfig {
     OutboxRelay(OutboxRelayConfig),
     Reconciler(ReconcilerConfig),
     ReservationExpiry(ReservationExpiryConfig),
+    OrderSaga(OrderSagaConfig),
     Cluster(ClusterConfig),
     Deployment(DeploymentConfig),
     Autoscaler(AutoscalerConfig),
@@ -82,6 +90,21 @@ pub enum LbAlgorithm {
     RoundRobin,
     LeastConn,
     P2c,
+    Ewma,
+    PeakEwma,
+    RingHash,
+}
+
+/// Which real software a load balancer stands for; the model reads only the algorithm.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LbTech {
+    #[default]
+    Nginx,
+    Haproxy,
+    Envoy,
+    Traefik,
+    Apisix,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -140,7 +163,32 @@ pub enum PerUserLimitCheck {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Replication {
     None {},
-    Async { replicas: u32, lag: Dist },
+    Async {
+        replicas: u32,
+        lag: Dist,
+    },
+    /// Synchronous commit: a commit (or kv write) waits one `lag` sample for the replicas' ack, and
+    /// the replicas hold it when it is acked, so a failover loses no acked write.
+    Sync {
+        replicas: u32,
+        lag: Dist,
+    },
+}
+
+impl Replication {
+    /// `(replicas, lag)`, `None` without replication.
+    pub fn parts(&self) -> Option<(u32, &Dist)> {
+        match self {
+            Replication::None {} => None,
+            Replication::Async { replicas, lag } | Replication::Sync { replicas, lag } => {
+                Some((*replicas, lag))
+            }
+        }
+    }
+
+    pub fn is_sync(&self) -> bool {
+        matches!(self, Replication::Sync { .. })
+    }
 }
 
 impl Default for Replication {
@@ -177,15 +225,35 @@ pub enum Isolation {
 pub enum StockStrategy {
     NaiveRmw {},
     SelectForUpdate {},
-    Optimistic { max_retries: u32 },
+    Optimistic {
+        max_retries: u32,
+    },
     ConditionalUpdate {},
-    GroupCommit { max_batch: u32, max_wait_us: u32 },
-    RowPerUnit { on_empty: OnEmpty },
-    Bucketed { buckets: u32, probes: u32 },
+    GroupCommit {
+        max_batch: u32,
+        max_wait_us: u32,
+    },
+    RowPerUnit {
+        on_empty: OnEmpty,
+    },
+    Bucketed {
+        buckets: u32,
+        probes: u32,
+    },
     LuaReservation {},
-    KvDecr {},
-    RedisLock { ttl_ms: u32, fencing: bool },
-    AdvisoryLock { scope: LockScope },
+    /// `on_zero` is Memcached's reading of a `decr` that returns 0 (see [`OnZero`]); Valkey and
+    /// Redis go negative and ignore it.
+    KvDecr {
+        #[serde(default, skip_serializing_if = "is_default")]
+        on_zero: OnZero,
+    },
+    RedisLock {
+        ttl_ms: u32,
+        fencing: bool,
+    },
+    AdvisoryLock {
+        scope: LockScope,
+    },
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +261,17 @@ pub enum StockStrategy {
 pub enum OnEmpty {
     SoldOut,
     WaitLocked,
+}
+
+/// Memcached `decr` clamps at 0 and answers 0 both for "took the last unit" and "was empty".
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OnZero {
+    /// 0 is a sale: every buyer after the last unit wins too (oversold).
+    #[default]
+    Success,
+    /// 0 is a refusal: the buyer of the last unit is turned away (undersold).
+    SoldOut,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,6 +383,7 @@ pub enum Role {
     Probes,
     Sidecar,
     RatelimitBackend,
+    Saga,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -356,8 +436,24 @@ pub struct DistributedSqlConfig {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DsqlFlavor {
-    Yugabyte { read_committed_enabled: bool },
-    Tidb { tso_time: Dist },
+    Yugabyte {
+        read_committed_enabled: bool,
+    },
+    Tidb {
+        tso_time: Dist,
+    },
+    /// MySQL semantics behind a tablet hot-row gate (5 running + 20 queued per row).
+    Vitess {},
+    /// Postgres semantics, SERIALIZABLE only.
+    Cockroachdb {},
+    /// Postgres semantics (model only).
+    Aurora {},
+    /// Optimistic concurrency, no row locks: conflicts abort at commit with 40001 (model only).
+    AuroraDsql {},
+    /// SERIALIZABLE; every read-write commit holds its locks one extra `commit_wait` (model only).
+    Spanner {
+        commit_wait: Dist,
+    },
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -379,6 +475,8 @@ pub enum NosqlFlavor {
         rtt: Dist,
         cas_timeout_ms: u32,
     },
+    /// AP mode: an atomic conditional write per copy (model only).
+    AerospikeAp {},
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -431,6 +529,17 @@ pub struct QueueStreamConfig {
     pub broker: Broker,
     pub publish_time: Dist,
     pub deliver_time: Dist,
+    /// Redpanda speaks Kafka's protocol; the model ignores it. Only valid with a `kafka` broker.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub tech: QueueTech,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueTech {
+    #[default]
+    Default,
+    Redpanda,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -535,6 +644,16 @@ pub struct ReconcilerConfig {
     pub repair_stock: bool,
     pub repair_payments: bool,
     pub settle_after_ms: u32,
+}
+
+/// A durable order saga (Temporal): the checkout starts it and waits; it pays with `retry`
+/// (the checkout's own `payment_retry` must stay at its default), then confirms the order, or
+/// cancels it and restores the stock once the retries run out. Backoff is `none`, `fixed` or
+/// `exponential`: Temporal's retry policy has no jitter variants.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OrderSagaConfig {
+    pub retry: RetryPolicy,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]

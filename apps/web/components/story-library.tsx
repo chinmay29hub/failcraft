@@ -8,8 +8,10 @@ import { cn } from "@/lib/utils";
 
 type Tag = { tag: string; count: number };
 
+const TOP_TAGS = 8;
+
 const pill =
-  "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] text-gray-900 shadow-[var(--line)] hover:bg-gray-100 hover:text-gray-1000";
+  "inline-flex h-8 max-md:h-11 items-center gap-1.5 rounded-full px-3 text-[13px] text-gray-900 shadow-[var(--line)] hover:bg-gray-100 hover:text-gray-1000";
 const on = "bg-accent-bg text-accent shadow-[0_0_0_1px_var(--accent-line)] hover:bg-accent-bg";
 
 /** No hooks: also the static fallback, so every card is in the exported HTML. */
@@ -23,6 +25,19 @@ export function StoryLibraryView({
   activeTag: string | null;
 }) {
   const shown = filterByTag(cards, activeTag);
+  const more = tags.slice(TOP_TAGS);
+  const tagLink = ({ tag, count }: Tag) => (
+    <li key={tag}>
+      <Link
+        href={`/scenarios/?tag=${tag}`}
+        scroll={false}
+        aria-current={activeTag === tag ? "page" : undefined}
+        className={cn(pill, activeTag === tag && on)}
+      >
+        {tag} <span className="font-mono text-[12px]">{count}</span>
+      </Link>
+    </li>
+  );
   return (
     <div className="flex flex-col gap-4">
       <nav aria-label="Story tags">
@@ -37,19 +52,16 @@ export function StoryLibraryView({
               All
             </Link>
           </li>
-          {tags.map(({ tag, count }) => (
-            <li key={tag}>
-              <Link
-                href={`/scenarios/?tag=${tag}`}
-                scroll={false}
-                aria-current={activeTag === tag ? "page" : undefined}
-                className={cn(pill, activeTag === tag && on)}
-              >
-                {tag} <span className="font-mono text-[12px]">{count}</span>
-              </Link>
-            </li>
-          ))}
+          {tags.slice(0, TOP_TAGS).map(tagLink)}
         </ul>
+        {more.length > 0 && (
+          <details className="mt-2" open={more.some((t) => t.tag === activeTag)}>
+            <summary className="inline-flex h-8 max-md:h-11 cursor-pointer items-center text-[13px] text-accent">
+              {more.length} more tags
+            </summary>
+            <ul className="mt-2 flex flex-wrap gap-2">{more.map(tagLink)}</ul>
+          </details>
+        )}
       </nav>
       <p aria-live="polite" className="text-[13px] text-gray-900">
         Showing {shown.length} of {cards.length} stories

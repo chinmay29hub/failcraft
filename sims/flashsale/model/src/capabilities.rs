@@ -1,7 +1,7 @@
 //! The capability matrix: which stock strategies and isolation levels each store kind (or
 //! flavor) supports. Each row cites the vendor page that justifies it.
 
-use failcraft_schema::Isolation;
+use failcraft_schema::{Isolation, LbAlgorithm, LbTech};
 
 use crate::validate::{Kind, StoreCfg};
 
@@ -43,6 +43,17 @@ const SQL_STRATEGIES: &[&str] = &[
     "bucketed",
     "redis_lock",
 ];
+const POSTGRES_STRATEGIES: &[&str] = &[
+    "naive_rmw",
+    "select_for_update",
+    "optimistic",
+    "conditional_update",
+    "group_commit",
+    "row_per_unit",
+    "bucketed",
+    "redis_lock",
+    "advisory_lock",
+];
 const NOSQL_STRATEGIES: &[&str] = &["naive_rmw", "optimistic", "conditional_update", "bucketed"];
 const SCRIPTED_KV_STRATEGIES: &[&str] = &["lua_reservation", "kv_decr"];
 
@@ -66,17 +77,7 @@ pub const CAPABILITIES: &[Capability] = &[
     row(
         Kind::Postgres,
         None,
-        &[
-            "naive_rmw",
-            "select_for_update",
-            "optimistic",
-            "conditional_update",
-            "group_commit",
-            "row_per_unit",
-            "bucketed",
-            "redis_lock",
-            "advisory_lock",
-        ],
+        POSTGRES_STRATEGIES,
         ALL_ISOLATIONS,
         "https://www.postgresql.org/docs/current/explicit-locking.html",
     ),
@@ -109,6 +110,63 @@ pub const CAPABILITIES: &[Capability] = &[
         ],
         &[Isolation::ReadCommitted, Isolation::RepeatableRead],
         "https://docs.pingcap.com/tidb/stable/transaction-isolation-levels",
+    ),
+    row(
+        Kind::DistributedSql,
+        Some("vitess"),
+        &[
+            "naive_rmw",
+            "select_for_update",
+            "optimistic",
+            "conditional_update",
+        ],
+        &[Isolation::ReadCommitted, Isolation::RepeatableRead],
+        "https://vitess.io/docs/reference/features/",
+    ),
+    row(
+        Kind::DistributedSql,
+        Some("cockroachdb"),
+        &[
+            "naive_rmw",
+            "select_for_update",
+            "optimistic",
+            "conditional_update",
+        ],
+        &[Isolation::Serializable],
+        "https://www.cockroachlabs.com/docs/stable/transactions#isolation-levels",
+    ),
+    row(
+        Kind::DistributedSql,
+        Some("aurora"),
+        POSTGRES_STRATEGIES,
+        ALL_ISOLATIONS,
+        "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.AuroraPostgreSQL.html",
+    ),
+    row(
+        Kind::DistributedSql,
+        Some("aurora_dsql"),
+        &["optimistic", "conditional_update", "select_for_update"],
+        &[Isolation::RepeatableRead],
+        "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-concurrency-control.html",
+    ),
+    row(
+        Kind::DistributedSql,
+        Some("spanner"),
+        &[
+            "naive_rmw",
+            "select_for_update",
+            "optimistic",
+            "conditional_update",
+        ],
+        &[Isolation::Serializable],
+        "https://cloud.google.com/spanner/docs/transactions",
+    ),
+    row(
+        Kind::Nosql,
+        Some("aerospike_ap"),
+        &["conditional_update"],
+        &[],
+        "https://aerospike.com/docs/server/guide/consistency",
     ),
     row(
         Kind::Nosql,
@@ -160,4 +218,51 @@ pub fn capability(cfg: &StoreCfg) -> &'static Capability {
                 .find(|c| c.kind == kind && c.flavor.is_none())
         })
         .expect("CAPABILITIES has a row for every store kind")
+}
+
+use LbAlgorithm::{Ewma, LeastConn, P2c, PeakEwma, RingHash, RoundRobin};
+
+/// Which balancing algorithms each load-balancer software offers, and whether it has a
+/// per-backend connection cap (`maxconn`). `peak_ewma` has no real software: it is model only,
+/// so every tech accepts it (real mode reports it as simulation only).
+pub const LB_CAPABILITIES: &[(LbTech, &[LbAlgorithm], bool, &str)] = &[
+    (
+        LbTech::Nginx,
+        &[RoundRobin, LeastConn, P2c, RingHash],
+        false,
+        "https://nginx.org/en/docs/http/ngx_http_upstream_module.html",
+    ),
+    (
+        LbTech::Haproxy,
+        &[RoundRobin, LeastConn, P2c, RingHash],
+        true,
+        "https://docs.haproxy.org/3.2/configuration.html#4-balance",
+    ),
+    (
+        LbTech::Envoy,
+        &[RoundRobin, P2c, RingHash],
+        false,
+        "https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/load_balancing/load_balancers",
+    ),
+    (
+        LbTech::Traefik,
+        &[RoundRobin, P2c],
+        false,
+        "https://doc.traefik.io/traefik/routing/services/",
+    ),
+    (
+        LbTech::Apisix,
+        &[RoundRobin, LeastConn, RingHash, Ewma],
+        false,
+        "https://apisix.apache.org/docs/apisix/terminology/upstream/",
+    ),
+];
+
+/// Whether `tech` offers `alg`, and whether it supports `max_conn_per_backend`.
+pub fn lb_supports(tech: LbTech, alg: LbAlgorithm) -> (bool, bool) {
+    let (_, algs, cap, _) = LB_CAPABILITIES
+        .iter()
+        .find(|r| r.0 == tech)
+        .expect("a row per LbTech");
+    (alg == PeakEwma || algs.contains(&alg), *cap)
 }

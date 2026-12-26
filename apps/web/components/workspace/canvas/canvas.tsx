@@ -26,7 +26,7 @@ import {
 } from "@xyflow/react";
 import { Maximize, Minus, Plus } from "lucide-react";
 import dynamic from "next/dynamic";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useWorkspace, useWorkspaceStore } from "@/components/workspace/workspace-provider";
 import { useMediaQuery } from "@/lib/use-media";
@@ -35,6 +35,7 @@ import { AddBoxMenu } from "./add-box-menu";
 import {
   type BoxNodeData,
   connectEndNotice,
+  freeSpot,
   routeEdgeChanges,
   routeNodeChanges,
   toEdges,
@@ -64,6 +65,9 @@ const FALLBACK_HANDLES = [
 
 const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
+// Fit to the graph, but not smaller than 60%: tiny boxes are unreadable.
+const FIT = { minZoom: 0.6, maxZoom: 1, padding: 0.08 };
+
 function Toolbar({
   editable,
   tokenWeight,
@@ -83,7 +87,7 @@ function Toolbar({
       {editable && (
         <>
           <Button variant="outline" size="sm" onClick={onAdd}>
-            <span aria-hidden="true">＋</span> Add smart box
+            <Plus aria-hidden="true" /> Add smart box
             <kbd className="font-mono text-xs text-gray-700">{isMac() ? "⌘K" : "Ctrl K"}</kbd>
           </Button>
           <Button variant="outline" size="sm" onClick={onLayout}>
@@ -129,7 +133,7 @@ function Toolbar({
           size="sm"
           className="rounded-none border-l"
           aria-label="Fit view"
-          onClick={() => fitView()}
+          onClick={() => fitView(FIT)}
         >
           <Maximize aria-hidden="true" />
         </Button>
@@ -147,7 +151,14 @@ function CanvasInner() {
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const hasTokens = useWorkspace((s) => s.run.tokens !== undefined);
   const tokenWeight = useWorkspace((s) => s.run.tokenWeight);
-  const showTokens = hasTokens && !reducedMotion;
+  // Decorative dots: the WebGL renderer (~115KB gz) is loaded once the page has settled, not in the first-load long tasks.
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    if (!hasTokens) return;
+    const t = setTimeout(() => setSettled(true), 2500);
+    return () => clearTimeout(t);
+  }, [hasTokens]);
+  const showTokens = hasTokens && settled && !reducedMotion;
   // The legend describes dots on screen: only once the layer drew (WebGL) and the weight is known.
   const [layerReady, setLayerReady] = useState(false);
   const onLayerState = useCallback((s: string) => setLayerReady(s === "ready"), []);
@@ -223,7 +234,15 @@ function CanvasInner() {
       x: (r?.left ?? 0) + (r?.width ?? 0) / 2,
       y: (r?.top ?? 0) + (r?.height ?? 0) / 2,
     });
-    store.getState().addBox(kind, { x: at.x - NODE_W / 2, y: at.y - NODE_H / 2 });
+    const free = freeSpot(store.getState().doc.layout, {
+      x: at.x - NODE_W / 2,
+      y: at.y - NODE_H / 2,
+    });
+    store.getState().addBox(kind, free);
+    // The new box is selected: bring its inspector into view when it is stacked below the canvas.
+    requestAnimationFrame(() =>
+      document.getElementById("inspector-panel")?.scrollIntoView?.({ block: "nearest" }),
+    );
   };
 
   return (
@@ -234,7 +253,10 @@ function CanvasInner() {
         onAdd={() => setMenuOpen(true)}
         onLayout={() => store.getState().autoLayout()}
       />
-      <div ref={area} className="relative min-h-0 flex-1">
+      <div
+        ref={area}
+        className="relative min-h-0 flex-1 [&_.react-flow__attribution]:!bg-transparent [&_.react-flow__attribution]:!px-1 [&_.react-flow__attribution]:!text-[10px] [&_.react-flow__attribution]:opacity-50"
+      >
         <ReactFlow
           nodes={nodes}
           edges={edges}
@@ -251,6 +273,7 @@ function CanvasInner() {
           nodesConnectable={editable}
           deleteKeyCode={editable ? DELETE_KEYS : null}
           fitView
+          fitViewOptions={FIT}
           minZoom={0.25}
           maxZoom={2}
         >
@@ -259,7 +282,7 @@ function CanvasInner() {
         {showTokens && <TokenLayer onState={onLayerState} />}
         {!editable && (
           <p className="absolute top-3 right-4 left-4 z-10 rounded-md bg-bg-100 px-3 py-2 text-[13px] text-gray-900 shadow-[var(--line)]">
-            Editing needs a wider screen. You can still run and inspect.
+            Editing the layout needs a wider screen. You can still switch strategy, run and inspect.
           </p>
         )}
       </div>

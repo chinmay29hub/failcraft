@@ -35,7 +35,8 @@ export async function embedLoad(state: FragmentState, deps?: LoadDeps): Promise<
 
 export function embedHref(state: FragmentState): string {
   const base = WORKSPACE_PATH ?? "/sim/flashsale/";
-  return state.kind === "share" || state.kind === "preset" ? base + fragmentFor(state) : base;
+  if (state.kind === "preset") return base + fragmentFor({ ...state, autorun: true });
+  return state.kind === "share" ? base + fragmentFor(state) : base;
 }
 
 const ESC: Record<string, string> = {

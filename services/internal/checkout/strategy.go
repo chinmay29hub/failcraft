@@ -1,6 +1,7 @@
 package checkout
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 
@@ -16,6 +17,7 @@ type Strategy struct {
 	Buckets    uint32
 	Probes     uint32
 	OnEmpty    string
+	OnZero     string // kv_decr on Memcached: "success" (default) or "sold_out"
 }
 
 // ParseStrategy reads StockStrategy JSON with exact keys and settings for each kind.
@@ -36,6 +38,14 @@ func ParseStrategy(raw json.RawMessage) (Strategy, error) {
 	var fields []uintField
 	switch s.Kind {
 	case "naive_rmw", "select_for_update", "conditional_update", "lua_reservation":
+	case "kv_decr":
+		s.OnZero = "success"
+		if raw, ok := m["on_zero"]; ok {
+			if err := json.Unmarshal(raw, &s.OnZero); err != nil || (s.OnZero != "success" && s.OnZero != "sold_out") {
+				return Strategy{}, fmt.Errorf("strategy %s: on_zero must be success or sold_out", s.Kind)
+			}
+			delete(m, "on_zero")
+		}
 	case "optimistic":
 		fields = []uintField{{"max_retries", &s.MaxRetries}}
 	case "group_commit":
@@ -47,7 +57,7 @@ func ParseStrategy(raw json.RawMessage) (Strategy, error) {
 			return Strategy{}, fmt.Errorf("strategy %s: on_empty must be sold_out or wait_locked", s.Kind)
 		}
 		delete(m, "on_empty")
-	case "kv_decr", "redis_lock", "advisory_lock":
+	case "redis_lock", "advisory_lock":
 		return Strategy{}, laterStrategy(s.Kind)
 	default:
 		return Strategy{}, fmt.Errorf("unknown strategy kind %q", s.Kind)
@@ -91,4 +101,17 @@ func ParseIsolation(s string) (pgx.TxIsoLevel, error) {
 		return pgx.Serializable, nil
 	}
 	return "", fmt.Errorf("unknown isolation %q", s)
+}
+
+// ParseSQLIsolation maps the store box's isolation onto database/sql (the MySQL dialect).
+func ParseSQLIsolation(s string) (sql.IsolationLevel, error) {
+	switch s {
+	case "read_committed":
+		return sql.LevelReadCommitted, nil
+	case "repeatable_read":
+		return sql.LevelRepeatableRead, nil
+	case "serializable":
+		return sql.LevelSerializable, nil
+	}
+	return 0, fmt.Errorf("unknown isolation %q", s)
 }

@@ -14,6 +14,6 @@ export const canvasReady = (page: Page) =>
   expect(page.locator(".react-flow__node").first()).toBeVisible();
 
 export const runAndWait = async (page: Page) => {
-  await page.getByRole("button", { name: "Run" }).click();
+  await page.getByRole("button", { name: "Run", exact: true }).first().click();
   await expect(oversold(page)).toContainText(/FAIL|PASS/, { timeout: 30_000 });
 };

@@ -35,7 +35,7 @@ Checks are computed from ground truth in the model. In real mode they are comput
 | Undersold (false sold-out) | "Sold out" rejections issued while stock was actually available. In real mode, estimated as min(units unsold at end, sold-out rejections) and labelled as an estimate |
 | Duplicate orders           | More than one confirmed order for one idempotency key / purchase intent                                                                                               |
 | Per-user limit             | Buyers holding more than the limit                                                                                                                                    |
-| Payment ↔ order            | Captured payments with no order; confirmed orders with no successful payment; double captures                                                                         |
+| Payment ↔ order match         | Captured payments with no order; confirmed orders with no successful payment; double captures                                                                         |
 | Fairness                   | Share of successful buyers whose first-arrival rank fell within the first _stock_ unique arrivals                                                                     |
 
 Each failing check keeps the IDs of the minimal events that caused it. In the exact engine these are exact. Flow-engine checks are estimates.

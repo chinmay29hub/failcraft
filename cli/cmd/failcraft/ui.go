@@ -38,6 +38,13 @@ func (f *uiFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.devUI, "dev-ui", "", "serve the UI from a local dev server, e.g. http://127.0.0.1:3000")
 }
 
+func (f uiFlags) validate() error {
+	if f.port < 0 || f.port > 65535 {
+		return fmt.Errorf("invalid --ui-port %d: use 0 (a free port) or 1..65535", f.port)
+	}
+	return nil
+}
+
 // source is where the UI comes from: the embedded export, or the --dev-ui server.
 func (f uiFlags) source() (fs.FS, *url.URL, error) {
 	if f.devUI == "" {
@@ -61,6 +68,9 @@ func newUICmd(a *app) *cobra.Command {
 			}
 			if sim != flashsale.SimID {
 				return fmt.Errorf("unknown sim %q: only %q runs for real", sim, flashsale.SimID)
+			}
+			if err := f.validate(); err != nil {
+				return err
 			}
 			home, err := stack.Home()
 			if err != nil {

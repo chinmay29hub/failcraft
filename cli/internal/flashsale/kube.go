@@ -104,7 +104,8 @@ func KubeOf(d Design, id string) (KubeSpec, error) {
 	switch cfg.Rollout.Kind {
 	case "none":
 	case "rolling_update":
-		spec.Rollout = stack.Rollout(cfg.Rollout)
+		r := cfg.Rollout
+		spec.Rollout = stack.Rollout{Kind: r.Kind, AtMS: r.AtMS, MaxSurgePct: r.MaxSurgePct, MaxUnavailablePct: r.MaxUnavailablePct, SetReplicas: r.SetReplicas}
 	default:
 		return KubeSpec{}, fmt.Errorf("box %s: unknown rollout %q", deployment.ID, cfg.Rollout.Kind)
 	}
@@ -305,6 +306,10 @@ func AddonsFor(d Design) []string {
 	}
 	for _, box := range d.Boxes {
 		switch box.Kind {
+		case "postgres":
+			if PostgresReplicas(box) > 0 {
+				out = append(out, "cloudnative-pg")
+			}
 		case "service_mesh":
 			out = append(out, "ztunnel")
 		case "autoscaler":

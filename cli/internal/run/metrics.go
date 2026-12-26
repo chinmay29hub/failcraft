@@ -4,6 +4,7 @@ package run
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/chinmay29hub/failcraft/cli/internal/engine"
@@ -25,7 +26,7 @@ func RealMetricIDs(d flashsale.Design, skus []string) []string {
 		}
 		return ""
 	}
-	b, c, p := first("buyers"), first("checkout"), first("postgres")
+	b, c, p := first("buyers"), first("checkout"), flashsale.StoreBoxID(d)
 	var ids []string
 	for _, o := range buyerOutcomes {
 		ids = append(ids, flashsale.MetricID("requests_total", "box", b, "outcome", o))
@@ -41,6 +42,12 @@ func RealMetricIDs(d flashsale.Design, skus []string) []string {
 		ids = append(ids, flashsale.MetricID(n, "box", c))
 	}
 	ids = append(ids, flashsale.MetricID("db_connections", "box", p))
+	if store, ok := d.Box(p); ok && flashsale.IsMySQLWire(store) { // InnoDB reports deadlocks (1213) as their own code
+		ids = append(ids, flashsale.MetricID("errors_total", "box", c, "code", "deadlock"))
+	}
+	if store, ok := d.Box(p); ok && flashsale.PostgresReplicas(store) > 0 {
+		ids = append(ids, flashsale.MetricID("failover_lost_writes_total", "box", p))
+	}
 	for _, s := range skus {
 		for _, n := range []string{"orders_confirmed_total", "stock_remaining", "stock_true", "oversold_units"} {
 			ids = append(ids, flashsale.MetricID(n, "sku", s))
@@ -140,6 +147,8 @@ func asyncMetricIDs(d flashsale.Design, skus []string) []string {
 			for _, outcome := range []string{"ok", "failed", "duplicate", "poison"} {
 				ids = append(ids, flashsale.MetricID("requests_total", "box", box.ID, "outcome", outcome))
 			}
+		case "order_saga":
+			add(box.ID, "retries_total", "compensations_total")
 		case "reconciler":
 			for _, kind := range []string{"stock", "confirm", "cancel", "refund"} {
 				ids = append(ids, flashsale.MetricID("reconciled_total", "box", box.ID, "kind", kind))
@@ -160,6 +169,9 @@ func asyncMetricIDs(d flashsale.Design, skus []string) []string {
 
 // BuildRequest is the engine request of a real run: schema 1, the exact engine, 100 ms buckets.
 func BuildRequest(design, scenario json.RawMessage, seed string, durationMS uint64) ([]byte, error) {
+	if durationMS == 0 {
+		return nil, errors.New("duration_ms must be at least 1: a run of zero length sends no requests and would pass every check")
+	}
 	params, err := json.Marshal(struct {
 		Design   json.RawMessage `json:"design"`
 		Scenario json.RawMessage `json:"scenario"`

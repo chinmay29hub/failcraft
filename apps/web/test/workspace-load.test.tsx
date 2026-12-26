@@ -54,7 +54,8 @@ test("a share link auto-runs once the engine is ready, and hashchange opens the 
     await screen.findByRole("heading", { level: 1, name: "optimistic-retries" }),
   ).toBeVisible();
   expect(ctl.cancel).toHaveBeenCalled();
-  expect(ctl.run).toHaveBeenCalledOnce();
+  // Opening a preset by link also runs it, so results show at once.
+  await waitFor(() => expect(ctl.run).toHaveBeenCalledTimes(2));
 });
 
 test("an unavailable share engine waits for an explicit rerun", async () => {

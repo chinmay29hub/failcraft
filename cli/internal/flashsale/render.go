@@ -22,6 +22,7 @@ type RenderOptions struct {
 	Images        images.Table
 	Secrets       stack.Secrets
 	Observability bool         // adds the otel-lgtm container and OTLP env on checkout and payment
+	OwnMySQL      *OwnMySQL    // set = no mysql service, the store proxy points at it
 	Own           *OwnPostgres // nil = the Docker postgres container; set = no postgres service, the store proxy points at Own
 	Target        string       // "" or "docker" = Compose; "k8s" = Kubernetes (one service per checkout box, see Services)
 	Namespace     string       // k8s: the namespace, for the cluster DNS names nginx resolves
@@ -81,10 +82,7 @@ func Services(d Design, o RenderOptions) ([]stack.Service, error) {
 		return nil, fmt.Errorf("unknown target %q", o.Target)
 	}
 	if d.requiresManagedCompose() {
-		if o.Target == "k8s" {
-			return nil, errors.New("async stock and checkout layouts require Docker Compose")
-		}
-		if o.Own != nil {
+		if o.Own != nil || o.OwnMySQL != nil {
 			return nil, errors.New("async stock and checkout layouts require managed Postgres")
 		}
 	}
@@ -106,6 +104,13 @@ func Services(d Design, o RenderOptions) ([]stack.Service, error) {
 	for _, b := range d.Boxes {
 		var s []stack.Service
 		var err error
+		if fn, ok := renderers[KindTech{b.Kind, techOf(b)}]; ok {
+			if s, err = fn(r, b); err != nil {
+				return nil, err
+			}
+			out = append(out, s...)
+			continue
+		}
 		switch b.Kind {
 		case "buyers", "bots":
 		case "waiting_room", "lottery", "bot_filter":
@@ -129,7 +134,11 @@ func Services(d Design, o RenderOptions) ([]stack.Service, error) {
 		case "worker":
 			s, err = r.worker(b)
 		case "outbox_relay":
-			s, err = r.relay(b)
+			if relayIsCDC(b) {
+				s, err = r.debezium(b)
+			} else {
+				s, err = r.relay(b)
+			}
 		case "reservation_expiry":
 			s, err = r.expiry(b)
 		case "reconciler":
@@ -145,11 +154,12 @@ func Services(d Design, o RenderOptions) ([]stack.Service, error) {
 		case "autoscaler":
 			var config *autoscalerWire
 			config, err = decodeKubeBox[autoscalerWire](b)
-			if err == nil && config.Metric.Kind != "cpu" {
+			if err == nil && config.Metric.Kind != "cpu" && config.Metric.Kind != "queue_lag" {
 				err = fmt.Errorf("box %s: rendering autoscaler metric %s on Kubernetes is not implemented yet", b.ID, config.Metric.Kind)
 			}
 		case "service_mesh", "chaos":
-			err = fmt.Errorf("box %s: rendering kind %s on Kubernetes is not implemented yet", b.ID, b.Kind)
+			// service_mesh: kube/render.Mesh, and nginx targets the ClusterIP Service so mesh policy applies.
+			// chaos: no object at deploy time; the fault executor creates Chaos Mesh objects during the run.
 		default:
 			err = fmt.Errorf("box %s: kind %s has no real-mode implementation yet (simulation only)", b.ID, b.Kind)
 		}
@@ -248,8 +258,21 @@ func (r *renderer) proxies() {
 		}
 		slices.Sort(tos)
 		for i, to := range tos {
-			up := net.JoinHostPort(to, strconv.Itoa(proxyTargetPort(r.boxes[to].Kind)))
+			host := to
+			if r.k8s() && PostgresReplicas(r.boxes[to]) > 0 {
+				host += "-rw" // CloudNativePG's Service for whichever instance is primary
+			}
+			port := storePort(r.boxes[to].Kind, techOf(r.boxes[to]))
+			if PostgresReplicas(r.boxes[to]) > 0 && r.k8s() {
+				port = 5432 // CloudNativePG's -rw Service
+			} else if PostgresReplicas(r.boxes[to]) > 0 {
+				port = storePort("postgres", "patroni") // Patroni's HAProxy
+			}
+			up := net.JoinHostPort(host, strconv.Itoa(port))
 			if o := r.o.Own; o != nil && r.boxes[to].Kind == "postgres" {
+				up = net.JoinHostPort(o.ContainerHost(), strconv.Itoa(int(o.Port)))
+			}
+			if o := r.o.OwnMySQL; o != nil && r.boxes[to].Kind == "mysql" {
 				up = net.JoinHostPort(o.ContainerHost(), strconv.Itoa(int(o.Port)))
 			}
 			p := proxy{name: ProxyName(role.name, to), to: to, port: role.base + i, upstream: up}
@@ -259,6 +282,14 @@ func (r *renderer) proxies() {
 	}
 	next := 22432
 	for _, b := range r.d.Boxes {
+		if b.Kind == "postgres" && PostgresReplicas(b) > 0 && !r.k8s() && r.o.Own == nil {
+			for _, n := range PatroniNodes(b) { // Patroni's connect_address: replication, pg_rewind and basebackup cross these
+				name := PatroniReplProxy(n)
+				r.port[name] = next
+				r.order = append(r.order, proxy{name: name, to: b.ID, port: next, upstream: n + ":5432"})
+				next++
+			}
+		}
 		if b.Kind != "cache_kv" {
 			continue
 		}
@@ -268,19 +299,6 @@ func (r *renderer) proxies() {
 			r.order = append(r.order, proxy{name: name, to: b.ID, port: next, upstream: b.ID + ":6379"})
 			next++
 		}
-	}
-}
-
-func proxyTargetPort(kind string) int {
-	switch kind {
-	case "cache_kv":
-		return 6379
-	case "queue_stream":
-		return 5672
-	case "payment":
-		return 8080
-	default:
-		return 5432 // Postgres or its pooler
 	}
 }
 
@@ -313,11 +331,20 @@ func (r *renderer) postgres(b Box) ([]stack.Service, error) {
 	if c.MaxConnections <= 0 || c.CPUCores <= 0 {
 		return nil, fmt.Errorf("box %s: postgres needs max_connections > 0 and cpu_cores > 0", b.ID)
 	}
+	if n := PostgresReplicas(b); r.k8s() && n > 0 {
+		return r.cnpg(b, n, c.MaxConnections, c.CPUCores)
+	}
+	if n := PostgresReplicas(b); n > 0 && r.o.Target != "k8s" {
+		return r.patroni(b, c.MaxConnections, c.CPUCores)
+	}
 	s, err := r.base(b, b.ID, "postgres", "postgres")
 	if err != nil {
 		return nil, err
 	}
 	s.Command = []string{"postgres", "-c", "max_connections=" + strconv.Itoa(c.MaxConnections+3), "-c", "superuser_reserved_connections=3"}
+	if r.hasCDCRelay() {
+		s.Command = append(s.Command, "-c", "wal_level=logical", "-c", "max_replication_slots=4", "-c", "max_wal_senders=4")
+	}
 	s.Env = map[string]string{"POSTGRES_USER": "failcraft", "POSTGRES_PASSWORD": r.o.Secrets.PGSuper, "POSTGRES_DB": "failcraft"}
 	s.Ports = []int{5432}
 	// TCP, so it is not fooled by the init-time server that listens on the socket only.
@@ -388,12 +415,30 @@ func (r *renderer) payment(b Box) ([]stack.Service, error) {
 	return []stack.Service{s}, nil
 }
 
+// altLB is the id of a non-nginx load balancer that sends requests to checkout box id, or "": that
+// checkout reports backend_inflight{backend,box=<lb>} so a balancer's per-backend limit can be checked.
+func (r *renderer) altLB(id string) string {
+	for _, l := range r.d.Links {
+		if lb := r.boxes[l.From]; l.To == id && l.Role == "http" && lb.Kind == "load_balancer" && techOf(lb) != "nginx" {
+			return lb.ID
+		}
+	}
+	return ""
+}
+
 func replicaNames(id string, n int) []string {
 	out := make([]string, n)
 	for i := range out {
 		out[i] = id + "-" + strconv.Itoa(i+1)
 	}
 	return out
+}
+
+type checkoutSagaLink struct {
+	BoxID     string `json:"box_id"`
+	Address   string `json:"address"`
+	Namespace string `json:"namespace"`
+	Callback  string `json:"callback"`
 }
 
 func (r *renderer) checkout(b Box) ([]stack.Service, error) {
@@ -427,8 +472,9 @@ func (r *renderer) checkout(b Box) ([]stack.Service, error) {
 		StatusCheck    json.RawMessage `json:"status_check,omitempty"`
 	}
 	var pay *paymentLink
+	var sagaCfg *checkoutSagaLink
 	deps := links.deps
-	if p, ok := r.link(b.ID, paymentRole); ok {
+	if p, saga, ok := r.checkoutPayment(b.ID); ok {
 		var pc struct {
 			TimeoutMS uint32 `json:"timeout_ms"`
 			Capture   struct {
@@ -452,25 +498,18 @@ func (r *renderer) checkout(b Box) ([]stack.Service, error) {
 			pay.StatusCheck = pc.Pending.StatusCheck
 		}
 		deps[p.ID] = healthy
+		if saga.ID != "" { // the saga's worker needs the server, and starts only once it is up
+			sagaCfg = &checkoutSagaLink{BoxID: saga.ID, Address: temporalName(saga.ID) + ":" + strconv.Itoa(temporalPort), Namespace: sagaNamespace}
+			deps[saga.ID], deps[temporalName(saga.ID)] = healthy, healthy
+		}
 	}
 	names := replicaNames(b.ID, replicas)
 	var kubeWorkload *stack.KubeWorkload
 	if r.k8s() {
 		names = []string{b.ID} // one Deployment; each pod derives its replica from FAILCRAFT_POD_NAME (replica 0)
-		kube, err := KubeOf(r.d, b.ID)
-		if err != nil {
+		var err error
+		if kubeWorkload, err = r.kubeWorkload(b.ID); err != nil {
 			return nil, err
-		}
-		if kube.DeploymentID != "" {
-			kubeWorkload = &stack.KubeWorkload{
-				DeploymentID: kube.DeploymentID,
-				Requests:     kube.Requests,
-				Limits:       kube.Limits,
-				Probes:       kube.Probes,
-				Rollout:      kube.Rollout,
-				Termination:  kube.Termination,
-				Autoscale:    kube.Autoscale,
-			}
 		}
 	}
 	var out []stack.Service
@@ -480,16 +519,26 @@ func (r *renderer) checkout(b Box) ([]stack.Service, error) {
 		if r.k8s() {
 			replica = 0
 		}
+		var sagaLink *checkoutSagaLink
+		if sagaCfg != nil { // the saga worker calls this replica back to confirm or cancel its orders
+			c := *sagaCfg
+			c.Callback = "http://" + name + ":8080"
+			sagaLink = &c
+		}
 		cfg, err := json.Marshal(struct {
 			BoxID     string             `json:"box_id"`
 			Replica   int                `json:"replica"`
 			Checkout  json.RawMessage    `json:"checkout"`
 			Store     checkoutStoreLink  `json:"store"`
 			Payment   *paymentLink       `json:"payment"` // null without a payment box
+			Saga      *checkoutSagaLink  `json:"saga,omitempty"`
 			Orders    *checkoutOrderLink `json:"orders,omitempty"`
 			Queue     *queueConfig       `json:"queue,omitempty"`
 			Admission []string           `json:"admission,omitempty"`
-		}{b.ID, replica, inner, links.stock, pay, links.orders, links.queue, admission})
+			Dialect   string             `json:"store_dialect,omitempty"`
+			Pinned    float64            `json:"pinned_share,omitempty"`
+			LB        string             `json:"lb,omitempty"`
+		}{b.ID, replica, inner, links.stock, pay, sagaLink, links.orders, links.queue, admission, links.dialect, links.pinnedShare, r.altLB(b.ID)})
 		if err != nil {
 			return nil, err
 		}
@@ -518,8 +567,33 @@ func (r *renderer) checkout(b Box) ([]stack.Service, error) {
 	return out, nil
 }
 
+// kubeWorkload is the Kubernetes controls (deployment, probes, autoscaler) attached to a box, or nil without a deployment.
+func (r *renderer) kubeWorkload(id string) (*stack.KubeWorkload, error) {
+	kube, err := KubeOf(r.d, id)
+	if err != nil || kube.DeploymentID == "" {
+		return nil, err
+	}
+	return &stack.KubeWorkload{
+		DeploymentID: kube.DeploymentID,
+		Requests:     kube.Requests,
+		Limits:       kube.Limits,
+		Probes:       kube.Probes,
+		Rollout:      kube.Rollout,
+		Termination:  kube.Termination,
+		Autoscale:    kube.Autoscale,
+	}, nil
+}
+
 // storeDSN connects through the link's proxy, using the managed app role or own-instance user.
 func (r *renderer) storeDSN(role, store, application string) string {
+	if o := r.o.OwnMySQL; o != nil {
+		if up, err := r.upstreamPostgres(r.boxes[store]); err == nil && up.Kind == "mysql" {
+			return mysqlDSNFor(o.User, r.proxyAddr(role, store), o.Password)
+		}
+	}
+	if isMySQLFamily(r.boxes[store]) {
+		return MySQLDSNForCheckout(r.proxyAddr(role, store), r.o.Secrets.MySQLApp)
+	}
 	u := url.URL{
 		Scheme: "postgres",
 		User:   url.UserPassword("failcraft_app", r.o.Secrets.PGApp),
@@ -542,13 +616,8 @@ func (r *renderer) proxyAddr(role, target string) string {
 	return net.JoinHostPort(toxiproxyName, strconv.Itoa(r.port[ProxyName(role, target)]))
 }
 
-func (r *renderer) loadBalancer(b Box) ([]stack.Service, error) {
-	var c struct {
-		Algorithm string `json:"algorithm"`
-	}
-	if err := json.Unmarshal(b.Raw, &c); err != nil {
-		return nil, fmt.Errorf("box %s: %w", b.ID, err)
-	}
+// lbBackends is the checkout replica hosts behind a load balancer.
+func (r *renderer) lbBackends(b Box) ([]string, error) {
 	var servers []string
 	for _, l := range r.d.Links {
 		if l.From != b.ID || l.Role != "http" {
@@ -565,7 +634,11 @@ func (r *renderer) loadBalancer(b Box) ([]stack.Service, error) {
 			return nil, fmt.Errorf("box %s: checkout needs replicas >= 1", to.ID)
 		}
 		if r.k8s() {
-			servers = append(servers, to.ID+"-pods."+r.o.Namespace+".svc.cluster.local")
+			host := to.ID + "-pods." + r.o.Namespace + ".svc.cluster.local"
+			if len(r.d.IDsOfKind("service_mesh")) > 0 {
+				host = to.ID + "." + r.o.Namespace + ".svc.cluster.local" // mesh policy applies to Service-addressed traffic
+			}
+			servers = append(servers, host)
 		} else {
 			servers = append(servers, replicaNames(to.ID, cc.Replicas)...)
 		}
@@ -573,9 +646,22 @@ func (r *renderer) loadBalancer(b Box) ([]stack.Service, error) {
 	if len(servers) == 0 {
 		return nil, fmt.Errorf("box %s: load_balancer has no checkout behind it", b.ID)
 	}
+	return servers, nil
+}
+
+func (r *renderer) loadBalancer(b Box) ([]stack.Service, error) {
+	var c struct {
+		Algorithm string `json:"algorithm"`
+	}
+	if err := json.Unmarshal(b.Raw, &c); err != nil {
+		return nil, fmt.Errorf("box %s: %w", b.ID, err)
+	}
+	servers, err := r.lbBackends(b)
+	if err != nil {
+		return nil, err
+	}
 	var conf string
-	var err error
-	if r.k8s() {
+	if r.k8s() && len(r.d.IDsOfKind("service_mesh")) == 0 {
 		conf, err = nginxConfResolve(c.Algorithm, servers...)
 	} else {
 		conf, err = nginxConf(c.Algorithm, servers)
@@ -628,6 +714,9 @@ func (r *renderer) toxiproxy() (stack.Service, error) {
 	}
 	var extra []string
 	if o := r.o.Own; o != nil && o.Loopback {
+		extra = []string{"host.docker.internal:host-gateway"}
+	}
+	if o := r.o.OwnMySQL; o != nil && o.Loopback {
 		extra = []string{"host.docker.internal:host-gateway"}
 	}
 	return stack.Service{

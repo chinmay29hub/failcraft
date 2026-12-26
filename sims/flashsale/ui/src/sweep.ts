@@ -1,5 +1,5 @@
-import type { FlashSaleParams, RunRequest, RunSummary } from "@failcraft/schema-ts";
-import { supportedIsolations, supportedStrategies } from "./capabilities";
+import type { BoxSpec, FlashSaleParams, RunRequest, RunSummary } from "@failcraft/schema-ts";
+import { supportedAlgorithms, supportedIsolations, supportedStrategies } from "./capabilities";
 import type { BoxKind } from "./catalogue";
 import { fmtCount, fmtDuration } from "./format";
 import { BOX_HINTS, type FieldHint, SCENARIO_HINTS } from "./hints";
@@ -20,6 +20,8 @@ export interface SweepField {
   min?: number;
   max?: number;
   options?: { value: string | boolean; label: string }[];
+  /** Why some values are not offered, e.g. "ewma is not supported by nginx". */
+  note?: string;
   union?: true;
   variantDefaults?: Record<string, Record<string, unknown>>;
   current: AxisValue;
@@ -43,18 +45,30 @@ interface Walk {
   group: string;
   hints: Record<string, FieldHint>;
   kind?: BoxKind;
+  box?: BoxSpec;
   out: SweepField[];
 }
 
-/** P10-17: a store's `strategy` and `isolation` offer only what it supports, when it says. */
-function allowed(w: Walk, key: string, values: string[]): string[] {
-  const only =
-    w.kind && key === "strategy"
-      ? supportedStrategies(w.kind)
-      : w.kind && key === "isolation"
-        ? supportedIsolations(w.kind)
-        : [];
-  return only.length ? values.filter((v) => only.includes(v)) : values;
+/** P10-17: a store's `strategy`/`isolation` and a balancer's `algorithm` offer only what the tech supports. */
+function allowed(w: Walk, key: string, values: string[]): { values: string[]; note?: string } {
+  const b = w.box;
+  const only = !b
+    ? []
+    : key === "strategy"
+      ? supportedStrategies(b.kind)
+      : key === "isolation"
+        ? supportedIsolations(b.kind)
+        : key === "algorithm" && b.kind === "load_balancer"
+          ? supportedAlgorithms(b.tech ?? "nginx")
+          : [];
+  if (!only.length) return { values };
+  const kept = values.filter((v) => only.includes(v));
+  const dropped = values.filter((v) => !only.includes(v));
+  const tech = b && "tech" in b && b.tech ? b.tech : b?.kind;
+  return {
+    values: kept,
+    ...(dropped.length && { note: `${dropped.join(", ")} not supported by ${tech}` }),
+  };
 }
 
 const unionKinds = (n: JsonSchema): string[] | null => {
@@ -87,9 +101,14 @@ function walk(
       group: w.group,
       path: abs,
       ...f,
+      ...(note && { note }),
     });
-  const optionsOf = (values: string[]) =>
-    allowed(w, key, values).map((v) => ({ value: v, label: hint?.options?.[v]?.label ?? v }));
+  let note: string | undefined;
+  const optionsOf = (values: string[]) => {
+    const a = allowed(w, key, values);
+    note = a.note;
+    return a.values.map((v) => ({ value: v, label: hint?.options?.[v]?.label ?? v }));
+  };
 
   const kinds = unionKinds(n);
   if (types.includes("integer")) {
@@ -126,6 +145,7 @@ export function sweepFields(request: RunRequest): SweepField[] {
       group: box.id,
       hints: BOX_HINTS[box.kind] ?? {},
       kind: box.kind,
+      box,
       out,
     });
   });

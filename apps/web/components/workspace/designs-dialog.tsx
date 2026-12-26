@@ -10,6 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useConfirm } from "@/components/workspace/confirm";
 import { ImportButton } from "@/components/workspace/import-button";
 import { useWorkspace, useWorkspaceStore } from "@/components/workspace/workspace-provider";
 import { checkName, type WorkspaceDoc } from "@/lib/workspace/doc";
@@ -86,8 +87,9 @@ export function DesignsDialog({
     }
   };
 
+  const { ask, dialog: confirmDialog } = useConfirm();
   const remove = async (id: string, label: string) => {
-    if (!window.confirm(`Delete "${label}" from this browser?`)) return;
+    if (!(await ask(`Delete "${label}" from this browser?`))) return;
     const isOpen = id === designId;
     try {
       // Forget first, so a pending autosave finds nothing to save.
@@ -97,7 +99,7 @@ export function DesignsDialog({
       return fail(e);
     }
     if (!isOpen) return load();
-    history.replaceState(null, "", location.pathname);
+    history.replaceState(history.state, "", location.pathname);
     store.getState().setNotice({
       tone: "info",
       text: `Deleted "${label}" from this browser. It stays open here; edit it to save it again.`,
@@ -166,8 +168,9 @@ export function DesignsDialog({
   );
   const deleteButton = (id: string, label: string) => (
     <Button
-      variant="ghost"
+      variant="outline"
       size="sm"
+      className="text-red hover:bg-red-bg"
       aria-label={`Delete ${label}`}
       onClick={() => remove(id, label)}
     >
@@ -202,6 +205,7 @@ export function DesignsDialog({
           <DialogTitle>Your designs</DialogTitle>
           <DialogDescription>Designs are saved in this browser only.</DialogDescription>
         </DialogHeader>
+        {confirmDialog}
         {error && (
           <p role="alert" className="text-sm text-red">
             {error}

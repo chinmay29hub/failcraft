@@ -219,6 +219,7 @@ mod tests {
             on_backend_down: BackendDown::FailOpen,
             backend_rtt: Dist::Constant { ns: 0 },
             retry_after_ms: None,
+            tech: Default::default(),
         }
     }
 

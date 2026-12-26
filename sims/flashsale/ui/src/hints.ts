@@ -54,6 +54,7 @@ const STRATEGY_HINTS: Record<string, FieldHint> = {
       bucketed: { buckets: 8, probes: 1 },
       redis_lock: { ttl_ms: 1000, fencing: false },
       advisory_lock: { scope: "transaction" },
+      kv_decr: { on_zero: "success" },
     },
   },
   "strategy.max_retries": { label: "Max retries" },
@@ -63,6 +64,11 @@ const STRATEGY_HINTS: Record<string, FieldHint> = {
     label: "When empty",
     widget: "segmented",
     options: opts({ sold_out: "Sold out", wait_locked: "Wait for locks" }),
+  },
+  "strategy.on_zero": {
+    label: "Memcached reply of 0",
+    widget: "segmented",
+    options: opts({ success: "Sale (oversells)", sold_out: "Sold out (undersells)" }),
   },
   "strategy.buckets": { label: "Buckets" },
   "strategy.probes": { label: "Probes per attempt" },
@@ -79,9 +85,10 @@ const REPLICATION_HINTS: Record<string, FieldHint> = {
   replication: {
     label: "Replication",
     widget: "segmented",
-    options: opts({ none: "None", async: "Async" }),
+    options: opts({ none: "None", async: "Async", sync: "Sync" }),
     variantDefaults: {
       async: { replicas: 1, lag: { kind: "exponential", mean_ns: 1_000_000 } },
+      sync: { replicas: 1, lag: { kind: "exponential", mean_ns: 1_000_000 } },
     },
   },
   "replication.replicas": { label: "Read replicas" },
@@ -187,14 +194,28 @@ export const BOX_HINTS: Record<BoxKind, Record<string, FieldHint>> = {
     flavor: {
       label: "Engine flavor",
       widget: "segmented",
-      options: opts({ yugabyte: "YugabyteDB", tidb: "TiDB" }),
+      options: opts({
+        yugabyte: "YugabyteDB",
+        tidb: "TiDB",
+        vitess: "Vitess",
+        cockroachdb: "CockroachDB (opt-in license)",
+        aurora: "Aurora (model only)",
+        aurora_dsql: "Aurora DSQL (model only)",
+        spanner: "Spanner (model only)",
+      }),
       variantDefaults: {
         yugabyte: { read_committed_enabled: false },
         tidb: { tso_time: { kind: "constant", ns: 100_000 } },
+        vitess: {},
+        cockroachdb: {},
+        aurora: {},
+        aurora_dsql: {},
+        spanner: { commit_wait: { kind: "constant", ns: 5_000_000 } },
       },
     },
     "flavor.read_committed_enabled": { label: "READ COMMITTED enabled" },
     "flavor.tso_time": { label: "TSO timestamp fetch" },
+    "flavor.commit_wait": { label: "Commit wait" },
     isolation: ISOLATION_HINT,
     max_connections: { label: "max_connections" },
     nodes: { label: "Nodes" },
@@ -208,9 +229,14 @@ export const BOX_HINTS: Record<BoxKind, Record<string, FieldHint>> = {
     flavor: {
       label: "Engine flavor",
       widget: "segmented",
-      options: opts({ dynamodb: "DynamoDB", cassandra_lwt: "Cassandra LWT" }),
+      options: opts({
+        dynamodb: "DynamoDB",
+        cassandra_lwt: "Cassandra LWT (model only)",
+        aerospike_ap: "Aerospike AP (model only)",
+      }),
       variantDefaults: {
         dynamodb: { item_wcu: 1000 },
+        aerospike_ap: {},
         cassandra_lwt: {
           rounds: 2,
           rtt: { kind: "constant", ns: 2_000_000 },
@@ -229,7 +255,11 @@ export const BOX_HINTS: Record<BoxKind, Record<string, FieldHint>> = {
     flavor: {
       label: "Pooler",
       widget: "segmented",
-      options: opts({ pgbouncer: "PgBouncer", proxysql: "ProxySQL", rds_proxy: "RDS Proxy" }),
+      options: opts({
+        pgbouncer: "PgBouncer",
+        proxysql: "ProxySQL",
+        rds_proxy: "RDS Proxy (model only)",
+      }),
     },
     mode: {
       label: "Pooling mode",
@@ -252,6 +282,14 @@ export const BOX_HINTS: Record<BoxKind, Record<string, FieldHint>> = {
     ...REPLICATION_HINTS,
   },
   queue_stream: {
+    tech: {
+      label: "Real software",
+      widget: "select",
+      options: opts({
+        default: "As the broker",
+        redpanda: "Redpanda (Kafka only, opt-in license)",
+      }),
+    },
     broker: {
       label: "Broker",
       widget: "select",
@@ -354,15 +392,38 @@ export const BOX_HINTS: Record<BoxKind, Record<string, FieldHint>> = {
     repair_payments: { label: "Repair pending payments" },
     settle_after_ms: { label: "Settle threshold", unit: "ms" },
   },
+  order_saga: {
+    // jitter backoffs are rejected by validation: Temporal's retry policy has none
+    ...retry("retry", "Payment retries"),
+  },
   reservation_expiry: {
     interval_ms: { label: "Sweep interval", unit: "ms" },
     batch: { label: "Batch size" },
   },
   load_balancer: {
+    tech: {
+      label: "Real software",
+      widget: "select",
+      options: opts({
+        nginx: "nginx / OpenResty",
+        haproxy: "HAProxy",
+        envoy: "Envoy",
+        traefik: "Traefik",
+        apisix: "APISIX",
+      }),
+    },
+    max_conn_per_backend: { label: "Max in-flight per backend" },
     algorithm: {
       label: "Algorithm",
       widget: "segmented",
-      options: opts({ round_robin: "Round robin", least_conn: "Least-conn", p2c: "Power of two" }),
+      options: opts({
+        round_robin: "Round robin",
+        least_conn: "Least-conn",
+        p2c: "Power of two",
+        ewma: "EWMA latency",
+        peak_ewma: "Peak EWMA (model only)",
+        ring_hash: "Ring hash",
+      }),
     },
   },
   checkout: {
@@ -554,6 +615,11 @@ export const BOX_HINTS: Record<BoxKind, Record<string, FieldHint>> = {
     ...probeHints("startup", "Startup probe"),
   },
   gateway: {
+    tech: {
+      label: "Real software",
+      widget: "select",
+      options: opts({ envoy_gateway: "Envoy Gateway", traefik: "Traefik" }),
+    },
     timeout_ms: { label: "Request timeout", unit: "ms", help: "Envoy default gateway timeout." },
     ...hopRetryHints("retry"),
   },
@@ -611,6 +677,11 @@ export const BOX_HINTS: Record<BoxKind, Record<string, FieldHint>> = {
   },
   bots: {},
   cdn: {
+    tech: {
+      label: "Real software",
+      widget: "select",
+      options: opts({ varnish: "Varnish", nginx_cache: "nginx proxy_cache" }),
+    },
     edge_time: { label: "Edge latency" },
     ttl_ms: { label: "Cache TTL", unit: "ms" },
     stale_ms: { label: "Stale grace window", unit: "ms" },
@@ -626,6 +697,11 @@ export const BOX_HINTS: Record<BoxKind, Record<string, FieldHint>> = {
     origin_concurrency: { label: "Origin concurrency" },
   },
   bot_filter: {
+    tech: {
+      label: "Real software",
+      widget: "select",
+      options: opts({ crowdsec: "CrowdSec", modsecurity: "ModSecurity + CRS" }),
+    },
     inspect_time: { label: "Inspect latency" },
     detect_prob: { label: "Bot detect probability" },
     false_positive_prob: { label: "False-positive probability" },
@@ -644,6 +720,11 @@ export const BOX_HINTS: Record<BoxKind, Record<string, FieldHint>> = {
     "action.delay_ms": { label: "Tarpit delay", unit: "ms" },
   },
   rate_limiter: {
+    tech: {
+      label: "Real software",
+      widget: "select",
+      options: opts({ nginx_envoy: "nginx + Envoy", apisix: "APISIX", haproxy: "HAProxy" }),
+    },
     algorithm: {
       label: "Algorithm",
       widget: "select",

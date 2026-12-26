@@ -2,16 +2,20 @@ package checkout
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"fmt"
 	"math"
+	"math/rand/v2"
 	"time"
 
+	mysqldrv "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/chinmay29hub/failcraft/services/internal/mq"
 	"github.com/chinmay29hub/failcraft/services/internal/stock"
-	"github.com/chinmay29hub/failcraft/services/internal/vstock"
 )
 
 // Stock runs one strategy's purchase and payment compensation programs.
@@ -30,7 +34,7 @@ type StockDeps struct {
 	Rand            func() uint64
 	StoreBox        string
 	PaymentWindowMS func() uint64
-	Valkey          *vstock.Client
+	Valkey          StockKV // the stock client of a cache_kv or nosql store: Valkey, Redis, Memcached or DynamoDB
 	Publish         func(context.Context, string, mq.Message) error
 	Retry           func(context.Context, func(context.Context) Result) Result
 	Land            func(func(context.Context) error) error
@@ -54,6 +58,9 @@ func NewStock(cfg Config, pool *pgxpool.Pool, deps StockDeps) (Stock, error) {
 			store.expiryWindow = func() uint64 { return 0 }
 		}
 	}
+	if cfg.Store.Kind == "cache_kv" || cfg.Store.Kind == "nosql" {
+		return newKV(cfg, store, deps)
+	}
 	switch strategy.Kind {
 	case "group_commit":
 		return newGroupCommit(store, deps), nil
@@ -64,8 +71,6 @@ func NewStock(cfg Config, pool *pgxpool.Pool, deps StockDeps) (Stock, error) {
 		return &Buckets{Store: store, rand: deps.Rand}, nil
 	case "row_per_unit":
 		return &Units{Store: store}, nil
-	case "lua_reservation":
-		return newKV(cfg, store, deps)
 	default:
 		return store, nil
 	}
@@ -104,4 +109,64 @@ func (s *Store) cancelAndRestore(ctx context.Context, order uint64, reason strin
 		}
 		return stock.RestoreTx(ctx, tx, s.Strategy.Kind, order)
 	})
+}
+
+// NewMySQLStock is NewStock for the mysql dialect (validate admits only the four SQL strategies).
+func NewMySQLStock(cfg Config, db *sql.DB, deps StockDeps) (Stock, error) {
+	strategy, err := ParseStrategy(cfg.Store.Strategy)
+	if err != nil {
+		return nil, err
+	}
+	iso, err := ParseSQLIsolation(cfg.orderIsolation())
+	if err != nil {
+		return nil, err
+	}
+	store := NewMySQLStore(db, strategy, iso, cfg.Checkout.PerUserLimitCheck, cfg.Payment == nil, nil, deps.OnAcquire)
+	store.waitAppTime = deps.AppTime
+	if cfg.expiryEnabled() {
+		store.expiryWindow = deps.PaymentWindowMS
+		if store.expiryWindow == nil {
+			store.expiryWindow = func() uint64 { return 0 }
+		}
+	}
+	return store, nil
+}
+
+// openMySQL opens the order pool: poolSize connections, none kept warm beyond use.
+// pinnedShare of the new connections pin themselves (see Config.PinnedShare).
+func openMySQL(dsn string, poolSize int, pinnedShare float64) (*sql.DB, error) {
+	conf, err := MySQLDSN(dsn)
+	if err != nil {
+		return nil, err
+	}
+	mc, err := mysqldrv.ParseDSN(conf)
+	if err != nil {
+		return nil, fmt.Errorf("pool: %w", err)
+	}
+	base, err := mysqldrv.NewConnector(mc)
+	if err != nil {
+		return nil, fmt.Errorf("pool: %w", err)
+	}
+	db := sql.OpenDB(pinningConnector{base, pinnedShare})
+	db.SetMaxOpenConns(poolSize)
+	db.SetMaxIdleConns(poolSize)
+	return db, nil
+}
+
+// pinningConnector runs SET @failcraft_pin = 1 on a share of the connections it opens.
+type pinningConnector struct {
+	driver.Connector
+	share float64
+}
+
+func (p pinningConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	c, err := p.Connector.Connect(ctx)
+	if err != nil || p.share <= 0 || rand.Float64() >= p.share {
+		return c, err
+	}
+	if _, err := c.(driver.ExecerContext).ExecContext(ctx, "SET @failcraft_pin = 1", nil); err != nil {
+		_ = c.Close()
+		return nil, fmt.Errorf("pin connection: %w", err)
+	}
+	return c, nil
 }

@@ -140,3 +140,12 @@ test("toNodes attaches pod rows on deployment nodes and connectEndNotice resolve
   };
   expect(connectEndNotice(withHpa, "hpa", "checkout", false)).toBeNull();
 });
+
+test("freeSpot moves a new box off the ones already there", async () => {
+  const { freeSpot } = await import("@/components/workspace/canvas/flow-model");
+  const at = { x: 40, y: 40 };
+  expect(freeSpot({}, at)).toEqual(at);
+  const p = freeSpot({ a: { x: 40, y: 40 }, b: { x: 60, y: 200 } }, at);
+  expect(Math.abs(p.y - 40) >= 160 || Math.abs(p.x - 40) >= 224).toBe(true);
+  expect(Math.abs(p.y - 200) >= 160 || Math.abs(p.x - 60) >= 224).toBe(true);
+});

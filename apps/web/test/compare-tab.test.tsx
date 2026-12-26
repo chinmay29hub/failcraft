@@ -162,3 +162,11 @@ test("a run saved while Compare is open joins the list", async () => {
   await saveRun(named("second", 2));
   expect(await screen.findByTestId("charts")).toBeInTheDocument();
 });
+
+test("two identical runs compare without a differing-seeds or engines warning", async () => {
+  await save(named("a", 1), named("b", 2));
+  render(withStore(<CompareTab />));
+  expect(await screen.findByTestId("charts")).toBeInTheDocument();
+  expect(screen.queryByText(/^Seeds differ/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Engines differ/)).not.toBeInTheDocument();
+});

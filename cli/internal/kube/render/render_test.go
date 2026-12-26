@@ -26,7 +26,8 @@ const (
 	goldenPath = "testdata/preset1.golden.yaml"
 )
 
-var testSecrets = stack.Secrets{PGSuper: strings.Repeat("a", 32), PGApp: strings.Repeat("b", 32)}
+var testSecrets = stack.Secrets{PGSuper: strings.Repeat("a", 32), PGApp: strings.Repeat("b", 32),
+	Valkey: strings.Repeat("c", 32), RabbitMQ: strings.Repeat("d", 32), GateKey: strings.Repeat("e", 32)}
 
 func preset(t *testing.T, n string) map[string]any {
 	t.Helper()

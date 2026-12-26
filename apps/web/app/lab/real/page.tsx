@@ -10,6 +10,7 @@ import {
   parseSummary,
   witnessGroups,
 } from "@failcraft/sim-flashsale-ui";
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { PredictionTable } from "@/components/real/prediction-table";
 import { Stat } from "@/components/stat";
@@ -26,6 +27,7 @@ interface Stats {
   p99: number | null;
 }
 const ZERO: Stats = { sent: 0, ok: 0, soldOut: 0, errors: 0, p99: null };
+const CLI_COMMAND = "failcraft up flashsale";
 const STATUS_TEXT = { fail: "FAIL", pass: "PASS", warn: "WARN" } as const;
 
 /** Sums the buyers box's `requests_total` counters and keeps the last `latency_ns` p99. */
@@ -55,6 +57,41 @@ function witnessText(s: FlashSaleSummary): string | null {
   const [a, b] = witnessGroups(s, "oversold")[0] ?? [];
   if (a?.kind.type !== "read" || b?.kind.type !== "read") return null;
   return `req #${a.buyer} and #${b.buyer} both read stock = ${a.kind.value}`;
+}
+
+function RunLocally() {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(CLI_COMMAND);
+      setCopied(true);
+    } catch {
+      setCopied(false); // the command is visible text, so it can still be selected by hand
+    }
+  };
+  return (
+    <Card data-testid="run-locally">
+      <CardHeader>
+        <CardTitle>Run it locally</CardTitle>
+      </CardHeader>
+      <CardContent className="grid gap-3 text-sm">
+        <p className="text-gray-900">
+          Real mode needs the failcraft CLI. Start the stack, then open the link it prints.
+        </p>
+        <div className="flex items-center gap-2">
+          <code className="min-w-0 flex-1 overflow-x-auto rounded-md bg-gray-100 px-3 py-2 font-mono">
+            {CLI_COMMAND}
+          </code>
+          <Button type="button" variant="outline" onClick={copy}>
+            {copied ? "Copied" : "Copy"}
+          </Button>
+        </div>
+        <Link href="/docs/run-locally/" className="text-accent underline">
+          Read the run-locally guide
+        </Link>
+      </CardContent>
+    </Card>
+  );
 }
 
 export default function RealLab() {
@@ -141,6 +178,11 @@ export default function RealLab() {
         The same buyers, sent over HTTP to the services running in your local Docker.
       </p>
 
+      {!session && status.startsWith("Error") && (
+        <div className="mt-8 max-w-[720px]">
+          <RunLocally />
+        </div>
+      )}
       <div className="mt-8 grid items-start gap-6 lg:grid-cols-[360px_1fr]">
         <Card>
           <CardHeader>
@@ -151,9 +193,11 @@ export default function RealLab() {
               <div className="text-[13px] text-gray-900">Status</div>
               <div
                 data-testid="status"
-                className={`mt-1 text-sm ${status.startsWith("Error") ? "text-red" : ""}`}
+                className={`mt-1 text-sm ${status.startsWith("Error") ? (session ? "text-red" : "text-amber") : ""}`}
               >
-                {status}
+                {!session && status.startsWith("Error")
+                  ? status.replace("Error: ", "Not running: ")
+                  : status}
               </div>
             </div>
             {stopping && (

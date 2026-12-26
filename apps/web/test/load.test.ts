@@ -287,3 +287,9 @@ test("a measured run named by #run= is refused; a flow run opens", async () => {
   expect(f.run?.runId).toBe(flow.id);
   expect(f.doc.request.engine).toBe("flow");
 });
+
+test("a preset link with autorun=1 runs on open; without it does not", async () => {
+  const on = await loadFromFragment(parseFragment("#preset=01-naive-rmw&autorun=1"), deps());
+  const off = await loadFromFragment(parseFragment("#preset=01-naive-rmw"), deps());
+  expect([on.autoRun, off.autoRun]).toEqual([true, false]);
+});

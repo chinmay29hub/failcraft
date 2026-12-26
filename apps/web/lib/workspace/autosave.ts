@@ -49,7 +49,7 @@ export function useAutosave(store: StoreApi<WorkspaceState>, opts: AutosaveOptio
       // A load while saving owns the store now (and, after unmount, the URL is another page's).
       if (!s.designId && gen === loads && !disposed) {
         store.getState().setDesignId(id);
-        history.replaceState(null, "", fragmentFor({ kind: "design", id }));
+        history.replaceState(history.state, "", fragmentFor({ kind: "design", id }));
       }
     };
 

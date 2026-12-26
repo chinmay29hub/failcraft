@@ -155,6 +155,7 @@ mod tests {
                 abandon_prob: 0.0,
                 solve_time: Dist::Constant { ns: 200_000_000 },
             },
+            tech: Default::default(),
         };
         let mut f = Filter::new(1);
         let t = Traits {

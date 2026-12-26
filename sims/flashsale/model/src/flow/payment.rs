@@ -47,7 +47,9 @@ const CH_EXP_ENTER: usize = 17;
 const CH_PENDING_ACK: usize = 18;
 const CH_PENDING_SETTLE: usize = 19;
 const CH_LATE_AUTHORIZATION: usize = 20;
-const CHANNELS: usize = 21;
+/// A retry call after an outage or interrupted reply (no provider counter of its own).
+const CH_RETRY: usize = 21;
+const CHANNELS: usize = 22;
 
 /// The payment outcomes due in one tick (masses).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -90,6 +92,8 @@ pub(crate) struct PaymentDue {
     pub worker_captured_restore: f64,
     pub system_confirmed: f64,
     pub system_restored: f64,
+    /// Retry calls the provider never saw as replays: after an outage or a lost reply.
+    pub outage_retries: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -1445,6 +1449,9 @@ impl PaymentStage {
                 if timed_out {
                     ended[CH_PAY_TO] = w;
                 }
+                if self.retry_bo.get(attempt).is_some() {
+                    ended[CH_RETRY] = w;
+                }
                 if let Some(exp) = self.exp.filter(|_| timed_out) {
                     let mut pending = [0.0; CHANNELS];
                     pending[CH_EXP_ENTER] = w;
@@ -2316,6 +2323,7 @@ impl PaymentStage {
             worker_captured_restore,
             system_confirmed: 0.0,
             system_restored: 0.0,
+            outage_retries: v[CH_RETRY],
         };
         if let Some(exp) = self.exp
             && let Some(pending) = &mut self.pending_expiry
@@ -2752,6 +2760,7 @@ mod tests {
             worker_captured_restore: a.worker_captured_restore + d.worker_captured_restore,
             system_confirmed: a.system_confirmed + d.system_confirmed,
             system_restored: a.system_restored + d.system_restored,
+            outage_retries: a.outage_retries + d.outage_retries,
         })
     }
 

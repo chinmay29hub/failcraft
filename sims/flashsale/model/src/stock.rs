@@ -156,6 +156,28 @@ impl StockTable {
         apply_write(r, value, read_version, commit_seq, read_ev, write_ev)
     }
 
+    /// Replaces every row's value (a healed partition's winning copy), keeping the row sums.
+    pub fn set_rows(&mut self, values: &[i64]) {
+        for (row, &v) in values.iter().enumerate() {
+            let sku = self.sku_of(row as u32);
+            let r = &mut self.rows[row];
+            self.sums[sku] += v - r.value;
+            r.value = v;
+            r.version += 1;
+        }
+        if self.layout == Layout::Units {
+            for (row, &v) in values.iter().enumerate() {
+                match self.units[row] {
+                    s if v == 1 && s != UnitStatus::Free => {
+                        self.set_unit(row as u32, UnitStatus::Free)
+                    }
+                    UnitStatus::Free if v == 0 => self.set_unit(row as u32, UnitStatus::Reserved),
+                    _ => {}
+                }
+            }
+        }
+    }
+
     #[cfg(test)]
     pub fn unit_status(&self, row: u32) -> UnitStatus {
         self.units[row as usize]

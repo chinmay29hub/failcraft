@@ -240,3 +240,68 @@ func TestUpdates(t *testing.T) {
 		t.Error("Done is not tagged")
 	}
 }
+
+func TestRealMetricsKnowPostgresFailoverLoss(t *testing.T) {
+	simFS, err := assets.Sim("flashsale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, raw, err := flashsale.ResolveDesign(simFS, "4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = `failover_lost_writes_total{box="pg"}`
+	plain, err := flashsale.ParseDesign(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(RealMetricIDs(plain, nil), id) {
+		t.Errorf("a store without replicas lists %s", id)
+	}
+	var d map[string]any
+	if err := json.Unmarshal(raw, &d); err != nil {
+		t.Fatal(err)
+	}
+	d["boxes"].([]any)[3].(map[string]any)["replication"] = map[string]any{"kind": "async", "replicas": 1, "lag": map[string]any{"kind": "constant", "ns": 1e8}}
+	if raw, err = json.Marshal(d); err != nil {
+		t.Fatal(err)
+	}
+	repl, err := flashsale.ParseDesign(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(RealMetricIDs(repl, nil), id) {
+		t.Errorf("a replicated store lacks %s", id)
+	}
+}
+
+// A zero-length or absurdly long run is refused by the engine with a message, never started.
+func TestRunDurationBounds(t *testing.T) {
+	e := testEngine(t)
+	simFS, err := assets.Sim("flashsale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, raw, err := flashsale.ResolveDesign(simFS, "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scenario, err := flashsale.ResolveScenario(simFS, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ms := range []uint64{0, 1 << 62} {
+		req, err := BuildRequest(raw, scenario, "000000000000002a", ms)
+		if err == nil {
+			_, _, err = e.Run(context.Background(), req)
+		}
+		if err == nil {
+			t.Errorf("duration %d ms was accepted", ms)
+			continue
+		}
+		t.Logf("duration %d ms: %v", ms, err)
+		if !strings.Contains(err.Error(), "duration") {
+			t.Errorf("duration %d ms: error %q does not name the duration", ms, err)
+		}
+	}
+}

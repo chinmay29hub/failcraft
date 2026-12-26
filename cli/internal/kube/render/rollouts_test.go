@@ -1,0 +1,92 @@
+package render
+
+import (
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/chinmay29hub/failcraft/cli/internal/stack"
+)
+
+func rolloutSvc(r stack.Rollout) stack.Service {
+	return stack.Service{Name: "checkout", Box: "checkout", Kind: "checkout", Image: "i", Ports: []int{8080}, Replicas: 2,
+		Kube: &stack.KubeWorkload{Rollout: r}}
+}
+
+func TestCanaryRollout(t *testing.T) {
+	ms, err := Render(ns, "flashsale", []stack.Service{rolloutSvc(stack.Rollout{Kind: "canary", MaxSurgePct: 25, MaxUnavailablePct: 0,
+		Steps: []stack.RolloutStep{{WeightPct: 20, PauseMS: 30000}, {WeightPct: 50, PauseMS: 30000}}})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range ms {
+		if m.Kind == "Deployment" {
+			t.Fatal("a Deployment was rendered next to the Rollout")
+		}
+	}
+	r := find[map[string]any](t, ms, "Rollout", "checkout")
+	steps, _, _ := unstructured.NestedSlice(r, "spec", "strategy", "canary", "steps")
+	want := []any{
+		map[string]any{"setWeight": int64(20)}, map[string]any{"pause": map[string]any{"duration": "30s"}},
+		map[string]any{"setWeight": int64(50)}, map[string]any{"pause": map[string]any{"duration": "30s"}},
+	}
+	if len(steps) != len(want) {
+		t.Fatalf("steps = %v", steps)
+	}
+	for i := range want {
+		if w, g := want[i].(map[string]any), steps[i].(map[string]any); len(g) != 1 || (w["setWeight"] != nil && g["setWeight"] != w["setWeight"]) {
+			t.Fatalf("step %d = %v, want %v", i, g, w)
+		}
+	}
+	if s, _, _ := unstructured.NestedString(r, "spec", "strategy", "canary", "maxSurge"); s != "25%" {
+		t.Fatalf("maxSurge = %q", s)
+	}
+	if l, _, _ := unstructured.NestedString(r, "spec", "selector", "matchLabels", "app.kubernetes.io/name"); l != "checkout" {
+		t.Fatalf("selector = %q", l)
+	}
+}
+
+func TestBlueGreenRollout(t *testing.T) {
+	ms, err := Render(ns, "flashsale", []stack.Service{rolloutSvc(stack.Rollout{Kind: "blue_green"})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := find[map[string]any](t, ms, "Rollout", "checkout")
+	bg, _, _ := unstructured.NestedMap(r, "spec", "strategy", "blueGreen")
+	if bg["activeService"] != "checkout" || bg["previewService"] != "checkout-preview" || bg["autoPromotionEnabled"] != true || bg["scaleDownDelaySeconds"] != int64(30) {
+		t.Fatalf("blueGreen = %v", bg)
+	}
+	find[any](t, ms, "Service", "checkout-preview")
+}
+
+func TestCNPGCluster(t *testing.T) {
+	pg := stack.Service{Name: "pg", Box: "pg", Kind: "postgres", Image: "ghcr.io/x/pg:18@sha256:abc", CPUs: 2, Ports: []int{5432},
+		CNPG: &stack.CNPG{Instances: 3, MaxConnections: 103, InitSQL: "CREATE ROLE failcraft;"}}
+	ms, err := Render(ns, "flashsale", []stack.Service{pg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range ms {
+		if m.Kind == "StatefulSet" || m.Kind == "Deployment" {
+			t.Fatalf("rendered a %s next to the Cluster", m.Kind)
+		}
+	}
+	c := find[map[string]any](t, ms, "Cluster", "pg")
+	if n, _, _ := unstructured.NestedInt64(c, "spec", "instances"); n != 3 {
+		t.Fatalf("instances = %d", n)
+	}
+	if s, _, _ := unstructured.NestedString(c, "spec", "imageName"); s != pg.Image {
+		t.Fatalf("imageName = %q", s)
+	}
+	if s, _, _ := unstructured.NestedString(c, "spec", "postgresql", "parameters", "max_connections"); s != "103" {
+		t.Fatalf("max_connections = %q", s)
+	}
+	if s, _, _ := unstructured.NestedString(c, "spec", "resources", "limits", "cpu"); s != "2" {
+		t.Fatalf("cpu = %q", s)
+	}
+	refs, _, _ := unstructured.NestedSlice(c, "spec", "bootstrap", "initdb", "postInitSQLRefs", "secretRefs")
+	if len(refs) != 1 || refs[0].(map[string]any)["name"] != "pg-init" {
+		t.Fatalf("secretRefs = %v", refs)
+	}
+	find[any](t, ms, "Secret", "pg-init")
+}

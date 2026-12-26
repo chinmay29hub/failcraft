@@ -1,7 +1,12 @@
-.PHONY: setup schema schema-check wasm engine-assets test e2e lighthouse visual visual-update goldens ci cli go-test go-lint services-image go-integration perf cli-sims wasi cli-wasm cli-web cli-assets e2e-real nightly-real scripts-test xval go-vet-k8s k8s-it
+.PHONY: dev setup schema schema-check wasm engine-assets test e2e lighthouse visual visual-update goldens ci cli go-test go-lint services-image patroni-image go-integration perf cli-sims wasi cli-wasm cli-web cli-assets e2e-real nightly-real scripts-test xval go-vet-k8s k8s-it
 
 VERSION ?= dev
+.DEFAULT_GOAL := dev
 GO_MODULES := cli services
+
+# Clean clone to a running web app: needs rustup, node, pnpm, go installed.
+dev: setup engine-assets
+	pnpm --filter @failcraft/web dev
 
 setup:
 	rustup target add wasm32-unknown-unknown wasm32-wasip1
@@ -116,6 +121,9 @@ k8s-it:
 
 services-image:
 	docker build -t failcraft-services:dev services
+
+patroni-image:
+	docker build -t failcraft-patroni:dev cli/internal/flashsale/patroni
 
 go-integration: services-image
 	for m in $(GO_MODULES); do (cd $$m && go test -race -tags integration -count=1 ./...) || exit 1; done

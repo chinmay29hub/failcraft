@@ -11,7 +11,7 @@ test("landing renders the design system", async ({ page }) => {
     "rgb(0, 0, 0)",
   );
   expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toContain("Geist");
-  const cta = main.getByRole("link", { name: "Browse scenarios" });
+  const cta = main.getByRole("link", { name: "Run the flash sale" });
   expect(await cta.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
     "rgb(34, 211, 238)",
   );
@@ -22,5 +22,17 @@ test("landing renders the design system", async ({ page }) => {
   await expect(main.getByRole("link", { name: "Run locally" })).toHaveAttribute(
     "href",
     "/docs/run-locally/",
+  );
+});
+
+test("footer is pinned to the viewport bottom on a short page", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.goto("/missing-page/");
+  const footer = page.locator("footer");
+  await expect(footer).toBeVisible();
+  const bottom = await footer.evaluate((el) => el.getBoundingClientRect().bottom);
+  expect(Math.round(bottom)).toBeGreaterThanOrEqual(1000);
+  expect(await footer.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
+    "rgba(0, 0, 0, 0)",
   );
 });

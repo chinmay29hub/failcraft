@@ -251,3 +251,25 @@ test("Stop cancels the sweep and keeps finished points", async () => {
   expect(await screen.findByText("Sweep stopped: 0 of 4 points")).toHaveAttribute("role", "status");
   expect(exp.getState().results).toEqual([undefined, undefined, undefined, undefined]);
 });
+
+test("a failed point shows its message and offers no Open in workspace", async () => {
+  const user = userEvent.setup();
+  const good = fakes().newClient;
+  const newClient = (): EngineClient => {
+    const c = good();
+    return {
+      ...c,
+      run(req, ...rest) {
+        if (replicasOf(req) !== 2) return c.run(req, ...rest);
+        return { done: Promise.reject(new Error("engine exploded")), cancel: () => {} };
+      },
+    };
+  };
+  exp = createExperimentStore({ newClient, hardwareConcurrency: () => 8 });
+  render(withStore(<ExperimentsTab store={exp} checkEngine={ok} onOpenPoint={vi.fn()} />));
+  await addReplicas(user);
+  await user.click(screen.getByRole("button", { name: "Run sweep" }));
+  expect(await screen.findByText("Sweep finished: 4 points, 1 failed")).toBeInTheDocument();
+  expect(screen.getByText("engine exploded")).toBeVisible();
+  expect(screen.getAllByRole("button", { name: "Open in workspace" })).toHaveLength(3);
+});

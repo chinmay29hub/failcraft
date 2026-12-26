@@ -23,6 +23,7 @@ const BOXES = [
   "gateway",
   "service_mesh",
   "chaos",
+  "order_saga",
 ] as const;
 
 test.each(BOXES)("%s settings document every schema field", (kind) => {
@@ -39,11 +40,4 @@ test.each(BOXES)("%s settings document every schema field", (kind) => {
   for (const f of Object.keys(branch.properties).filter((k) => k !== "kind")) {
     expect(settings, `${kind}.${f}`).toContain(`\`${f}\``);
   }
-});
-
-test("order_saga is not promised for P2b", () => {
-  const page = readFileSync("../../sims/flashsale/content/boxes/order_saga.mdx", "utf8");
-  expect(page).not.toMatch(/available_from/);
-  const settings = page.split(/^## Settings$/m)[1]?.split(/^## /m)[0] ?? "";
-  expect(settings).toMatch(/^Planned \(arrives in P9\):/m);
 });

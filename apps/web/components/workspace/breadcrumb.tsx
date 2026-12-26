@@ -43,14 +43,14 @@ export function Breadcrumb({
   return createPortal(
     <nav aria-label="Breadcrumb" className="flex min-w-0 items-center print:hidden">
       <Slash />
-      <span className="text-sm font-medium">Flash sale</span>
+      <span className="text-sm font-medium whitespace-nowrap">Flash sale</span>
       <Slash />
       <DropdownMenu
         onOpenChange={(open) => {
           if (open) recentDesigns(SIM_ID).then(setDesigns, () => setDesigns([]));
         }}
       >
-        <DropdownMenuTrigger className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-medium hover:bg-gray-100">
+        <DropdownMenuTrigger className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-medium hover:bg-gray-100 max-sm:min-h-11">
           <span className="truncate">{name}</span>
           <ChevronDown aria-hidden="true" className="size-3 shrink-0 text-gray-900" />
         </DropdownMenuTrigger>

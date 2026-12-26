@@ -26,6 +26,7 @@ sources:
 
 ## Settings
 
+- `tech` (optional, `envoy_gateway` default or `traefik`): the real gateway for Kubernetes real mode; the model ignores it.
 - `timeout_ms`: overall downstream request deadline at the gateway (default `3000`, u32, ms)
 - `retry`: HTTPRoute retry policy (`retries` default `2`, `per_try_timeout_ms` default `500`, and `backoff` default `none` / `fixed` / `exponential` / `full_jitter`)
 

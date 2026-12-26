@@ -182,3 +182,29 @@ test("a v1 database upgrades with its buckets moved", async () => {
   expect(await s.getRun("old")).toEqual(rec);
   expect("buckets" in (await s.listRuns(SIM_ID))[0]).toBe(false);
 });
+
+test("saveRun keeps only the latest of identical runs", async () => {
+  const same = (id: string, createdAt: number) => {
+    const r = runRecord({ id, createdAt });
+    return { ...r, summary: { ...r.summary, output_hash: "same" } };
+  };
+  await saveRun(same("a", 1));
+  await saveRun(same("b", 2));
+  expect((await listRuns(SIM_ID)).map((r) => r.id)).toEqual(["b"]);
+});
+
+test("listings skip damaged rows and a damaged run opens as missing", async () => {
+  const good = runRecord({ id: "ok" });
+  await saveRun(good);
+  const { Dexie } = await import("dexie");
+  const d = new Dexie("failcraft");
+  await d.open();
+  await d.table("runs").put({ id: "bad", sim: SIM_ID, name: "x", createdAt: 5, doc: { v: 1 } });
+  await d.table("designs").put({ id: "badd", sim: SIM_ID, updatedAt: 5 });
+  d.close();
+  expect((await listRuns(SIM_ID)).map((r) => r.id)).toEqual(["ok"]);
+  expect(await getRun("bad")).toBeUndefined();
+  expect(await listDesigns(SIM_ID)).toEqual([]);
+  expect(await recentDesigns(SIM_ID, 1)).toEqual([]);
+  await saveRun(runRecord({ id: "next" })); // pruning must not trip over the damaged row
+});

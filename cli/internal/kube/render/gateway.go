@@ -62,6 +62,30 @@ func Gateway(ns string, g flashsale.GatewaySpec) ([]Manifest, error) {
 	}, nil
 }
 
+// GatewayTraefik renders the Gateway and HTTPRoute for Traefik's own GatewayClass.
+// Not wired into `kube up` yet: the schema has no gateway tech field and the Traefik chart is not pinned in addons.json.
+func GatewayTraefik(ns string, g flashsale.GatewaySpec) ([]Manifest, error) {
+	if g.Backend == "" {
+		return nil, fmt.Errorf("gateway %s: missing Service backend", g.ID)
+	}
+	rule, err := gatewayRule(g)
+	if err != nil {
+		return nil, err
+	}
+	gwAPI, name := gatewayGroup+"/v1", "failcraft-traefik"
+	return []Manifest{
+		gatewayManifest(gwAPI, "GatewayClass", "", "traefik", map[string]any{"controllerName": "traefik.io/gateway-controller"}),
+		gatewayManifest(gwAPI, "Gateway", ns, name, map[string]any{
+			"gatewayClassName": "traefik",
+			"listeners":        []any{map[string]any{"name": "http", "protocol": "HTTP", "port": gatewayPort}},
+		}),
+		gatewayManifest(gwAPI, "HTTPRoute", ns, g.ID, map[string]any{
+			"parentRefs": []any{map[string]any{"name": name}},
+			"rules":      []any{rule},
+		}),
+	}, nil
+}
+
 func gatewayManifest(api, kind, ns, name string, spec map[string]any) Manifest {
 	meta := map[string]any{"name": name}
 	if ns != "" {

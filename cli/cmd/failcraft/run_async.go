@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 
 	"github.com/chinmay29hub/failcraft/cli/internal/faults"
 	"github.com/chinmay29hub/failcraft/cli/internal/flashsale"
@@ -24,7 +26,22 @@ func asyncRunDeps(d flashsale.Design, svcs []stack.Service, endpoints map[string
 	}
 	for _, svc := range svcs {
 		switch svc.Kind {
-		case "worker", "outbox_relay", "reservation_expiry", "reconciler":
+		case "worker", "outbox_relay", "reservation_expiry", "reconciler", "order_saga":
+			if svc.Kind == "outbox_relay" && slices.ContainsFunc(d.Boxes, func(b flashsale.Box) bool { return b.ID == svc.Box && flashsale.IsCDCRelay(b) }) { // no admin API: the run stops and recreates it
+				if fx == nil || fx.Kube != nil {
+					return nil, nil, fmt.Errorf("%s: a cdc relay runs on the Docker target only", svc.Name)
+				}
+				name := svc.Name
+				opts.CDC = &realrun.CDC{Box: svc.Box,
+					Stop: func(ctx context.Context) error { return fx.Docker.ComposeKill(ctx, fx.Project, name) },
+					Recreate: func(ctx context.Context) error {
+						if err := fx.Docker.ComposeRemove(ctx, fx.Project, name); err != nil {
+							return err
+						}
+						return fx.Docker.ComposeUp(ctx, fx.Project, "", nil, name)
+					}}
+				continue
+			}
 			host, err := address(svc.Name, servicePort)
 			if err != nil {
 				return nil, nil, err
@@ -49,31 +66,55 @@ func asyncRunDeps(d flashsale.Design, svcs []stack.Service, endpoints map[string
 		if box.Kind != "queue_stream" {
 			continue
 		}
-		host, err := address(box.ID, 15672)
-		if err != nil {
-			return nil, nil, err
-		}
 		var raw struct {
 			Broker struct {
-				DeadLetter bool `json:"dead_letter"`
+				Kind       string `json:"kind"`
+				DeadLetter bool   `json:"dead_letter"`
 			} `json:"broker"`
 		}
 		if err := json.Unmarshal(box.Raw, &raw); err != nil {
 			return nil, nil, err
 		}
 		opts.QueueBox, opts.Queue, opts.DeadLetter = box.ID, box.ID, raw.Broker.DeadLetter
-		opts.Rabbit = &flashsale.RabbitAdmin{BaseURL: "http://" + host, User: "failcraft", Password: secrets.RabbitMQ}
+		if raw.Broker.Kind == "rabbitmq" {
+			host, err := address(box.ID, 15672)
+			if err != nil {
+				return nil, nil, err
+			}
+			opts.Rabbit = &flashsale.RabbitAdmin{BaseURL: "http://" + host, User: "failcraft", Password: secrets.RabbitMQ}
+			continue
+		}
+		host, err := address(box.ID, flashsale.QueuePort(raw.Broker.Kind))
+		if err != nil {
+			return nil, nil, err
+		}
+		switch raw.Broker.Kind {
+		case "kafka":
+			opts.Broker = &flashsale.KafkaAdmin{Addr: host}
+		case "nats":
+			opts.Broker = &flashsale.NATSAdmin{URL: (&url.URL{Scheme: "nats", User: url.UserPassword("failcraft", secrets.RabbitMQ), Host: host}).String()}
+		case "redis_streams":
+			opts.Broker = &flashsale.StreamsAdmin{Addr: host, Password: secrets.Valkey}
+		case "sqs":
+			opts.Broker = &flashsale.SQSAdmin{Endpoint: "http://" + host}
+		default:
+			return nil, nil, fmt.Errorf("box %s: broker %q has no real-mode implementation", box.ID, raw.Broker.Kind)
+		}
 	}
 	var proxies flashsale.ValkeyProxies
 	if fx != nil && fx.Toxi != nil {
 		proxies = fx.Toxi
 	}
-	valkey, lag, jitter, err := flashsale.ManagedValkey(d, endpoints, secrets.Valkey, proxies)
+	kv, lag, jitter, err := flashsale.ManagedKV(d, endpoints, secrets.Valkey, proxies)
 	if err != nil {
 		return nil, nil, err
 	}
+	valkey, _ := kv.(*flashsale.Valkey)
+	if valkey == nil {
+		opts.KV = kv
+	}
 	opts.Valkey, opts.ValkeyLagMS, opts.ValkeyJitterMS = valkey, lag, jitter
-	if layout == flashsale.LayoutRow && len(jobs) == 0 && opts.Rabbit == nil && opts.Pooler == nil && valkey == nil {
+	if layout == flashsale.LayoutRow && len(jobs) == 0 && opts.Rabbit == nil && opts.Broker == nil && opts.Pooler == nil && kv == nil {
 		return nil, nil, nil
 	}
 	return opts, jobs, nil

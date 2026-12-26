@@ -12,6 +12,8 @@ test("workspace matches the approved look", async ({ page, browserName }) => {
     .getByRole("button", { name: /Oversold violation at/ })
     .first()
     .click();
+  // The click scrolls the page; a sticky top bar would otherwise be captured mid-page.
+  await page.evaluate(() => window.scrollTo(0, 0));
   await expect(page).toHaveScreenshot("workspace-naive.png", {
     fullPage: true,
     maxDiffPixelRatio: 0.01,

@@ -30,6 +30,7 @@ sources:
 
 ## Settings
 
+- `tech` (optional, `nginx_envoy` default, `apisix` or `haproxy`): the real limiter stack for real mode; the model ignores it.
 - `algorithm` (`token_bucket`, `leaky_bucket`, `fixed_window`, `sliding_window`): rate-limiting rule.
 - `rate_per_s` (u32, req/s, `1..=1_000_000`): sustained admission rate.
 - `burst` (u32): bucket capacity / max leaky delay multiple (`burst × ⌈1s / rate_per_s⌉`).

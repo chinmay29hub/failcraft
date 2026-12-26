@@ -274,3 +274,8 @@ body:has(#embed-root) [data-site-chrome] {
     scroll-behavior: auto !important;
   }
 }
+
+/* Set by the inline script in layout.tsx when the getting-started guide was dismissed. */
+html[data-guide="off"] [data-testid="guide"] {
+  display: none;
+}

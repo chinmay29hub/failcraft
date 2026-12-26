@@ -7,12 +7,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/chinmay29hub/failcraft/services/internal/vstock"
 )
 
 // RestoreCancelledKV retries committed cancellations whose Valkey increment still needs acknowledgment.
-func RestoreCancelledKV(ctx context.Context, pool *pgxpool.Pool, kv *vstock.Client, reason string, batch uint32) error {
+func RestoreCancelledKV(ctx context.Context, pool *pgxpool.Pool, kv interface {
+	ReleaseOnce(ctx context.Context, sku string, qty int64, operation string) error
+}, reason string, batch uint32) error {
 	rows, err := pool.Query(ctx, `SELECT id, sku, qty, created_at FROM orders
 WHERE status = 'cancelled' AND cancel_reason = $1 AND stock_restored_at IS NULL
 ORDER BY id LIMIT $2`, reason, int64(batch))

@@ -24,7 +24,7 @@ type Relay struct {
 	ctx            context.Context
 	pool           *pgxpool.Pool
 	queue          string
-	broker         mq.Broker
+	broker         json.RawMessage
 	amqpURL        string
 	interval       time.Duration
 	restart        time.Duration
@@ -38,7 +38,7 @@ type Relay struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	closed bool
-	client *mq.Conn // owned by the poller while it runs, otherwise guarded by mu
+	client mq.Bus // owned by the poller while it runs, otherwise guarded by mu
 	draw   func() float64
 }
 
@@ -50,8 +50,7 @@ func New(ctx context.Context, cfg Config, getenv func(string) string) (*Relay, e
 	if cfg.BoxID == "" || cfg.Source.BoxID == "" || cfg.Queue.Name == "" {
 		return nil, errors.New("relay requires a box ID, source box and queue name")
 	}
-	broker, err := mq.ParseBroker(cfg.Queue.Broker)
-	if err != nil {
+	if err := mq.Validate(cfg.Queue.Broker); err != nil {
 		return nil, err
 	}
 	dsn, amqpURL := getenv("FAILCRAFT_DSN"), getenv("FAILCRAFT_AMQP")
@@ -63,7 +62,7 @@ func New(ctx context.Context, cfg Config, getenv func(string) string) (*Relay, e
 		return nil, errors.New("invalid relay database configuration")
 	}
 	r := &Relay{
-		ctx: ctx, pool: pool, queue: cfg.Queue.Name, broker: broker, amqpURL: amqpURL,
+		ctx: ctx, pool: pool, queue: cfg.Queue.Name, broker: cfg.Queue.Broker, amqpURL: amqpURL,
 		interval: time.Duration(polling.Mode.IntervalMS) * time.Millisecond,
 		restart:  time.Duration(polling.RestartMS) * time.Millisecond,
 		batch:    polling.Mode.Batch, crashProb: polling.CrashProb,
@@ -177,11 +176,11 @@ func (r *Relay) connect() error {
 	if r.client != nil {
 		return nil
 	}
-	client, err := mq.Dial(r.amqpURL)
+	client, err := mq.Open(r.ctx, r.amqpURL, r.broker)
 	if err != nil {
 		return errors.New("connect relay to message broker")
 	}
-	if err := client.Declare(r.queue, r.broker); err != nil {
+	if err := client.Declare(r.queue); err != nil {
 		_ = client.Close()
 		return fmt.Errorf("declare relay queue: %w", err)
 	}

@@ -21,6 +21,9 @@ func newDownCmd(a *app) *cobra.Command {
 			if len(args) == 1 {
 				sim = args[0]
 			}
+			if sim != flashsale.SimID {
+				return fmt.Errorf("unknown sim %q: only %q has a stack", sim, flashsale.SimID)
+			}
 			home, err := stack.Home()
 			if err != nil {
 				return err
@@ -56,8 +59,16 @@ func newDownCmd(a *app) *cobra.Command {
 			// Only --purge reaches an own instance; its DSN is checked again before use (D6).
 			var own flashsale.OwnPostgres
 			var ownErr error
+			var ownMy flashsale.OwnMySQL
 			if purge {
 				prompt := fmt.Sprintf("delete all %s data? [y/N] ", sim)
+				if st.OwnMySQL != "" {
+					where := "your own mysql"
+					if ownMy, ownErr = flashsale.ParseOwnMySQL(cmd.Context(), st.OwnMySQL, a.lookup); ownErr == nil {
+						where = ownMy.Display()
+					}
+					prompt = fmt.Sprintf("delete all %s data, including database %s on %s? [y/N] ", sim, flashsale.MySQLDatabase, where)
+				}
 				if st.OwnPostgres != "" {
 					where := "your own postgres"
 					if own, ownErr = flashsale.ParseOwnPostgres(cmd.Context(), st.OwnPostgres, a.lookup); ownErr == nil {
@@ -83,6 +94,17 @@ func newDownCmd(a *app) *cobra.Command {
 				}
 				if ownErr != nil {
 					return fmt.Errorf("%w; drop it by hand: DROP SCHEMA %s CASCADE;", ownErr, flashsale.OwnSchema)
+				}
+			}
+			if purge && st.OwnMySQL != "" {
+				if ownErr == nil {
+					ownErr = a.purgeOwnMySQL(cmd.Context(), ownMy)
+				}
+				if errors.Is(ownErr, flashsale.ErrOwnRefused) {
+					return exitError{code: 2, err: ownErr}
+				}
+				if ownErr != nil {
+					return fmt.Errorf("%w; drop it by hand: DROP DATABASE %s;", ownErr, flashsale.MySQLDatabase)
 				}
 			}
 			if purge {

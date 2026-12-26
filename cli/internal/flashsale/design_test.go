@@ -63,14 +63,14 @@ func TestUnsupportedNamesEveryMissingPiece(t *testing.T) {
 			t.Errorf("preset %d: %q", n, got)
 		}
 	}
-	raw := setBox(t, presetRaw(t, 8), "kv", func(b map[string]any) { b["flavor"] = "redis" })
-	raw = setBox(t, raw, "orders", func(b map[string]any) { b["broker"] = map[string]any{"kind": "kafka"} })
+	raw := setBox(t, presetRaw(t, 8), "kv", func(b map[string]any) { b["flavor"] = "dragonfly" })
+	raw = setBox(t, raw, "orders", func(b map[string]any) { b["broker"] = map[string]any{"kind": "kafka", "consumer": "share"} })
 	raw = edit(t, raw, func(b, l []any) ([]any, []any) {
 		return append(b, map[string]any{"id": "pg2", "kind": "postgres"}), l
 	})
 	want := []string{
-		"box kv: flavor redis runs for real in P9",
-		"box orders: broker kafka runs for real in P9 (named swap: set broker to rabbitmq)",
+		"box kv: flavor dragonfly runs for real in P9",
+		"box orders: kafka share groups run in simulation only",
 		"box pg2: real mode runs at most one postgres box",
 	}
 	if got := mustDesign(t, raw).Unsupported(); !slices.Equal(got, want) {
@@ -214,16 +214,43 @@ func TestUnsupportedCheckoutSimulationKnobs(t *testing.T) {
 	}
 }
 
-func TestEdgePresetsReportRemainingUnsupportedBoxes(t *testing.T) {
-	for _, tc := range []struct {
-		preset int
-		want   string
-	}{
-		{9, "box cdn: kind cdn has no real-mode implementation yet (simulation only)"},
-		{10, "box limiter: kind rate_limiter has no real-mode implementation yet (simulation only)"},
-	} {
-		if got := mustDesign(t, presetRaw(t, tc.preset)).Unsupported(); !slices.Equal(got, []string{tc.want}) {
-			t.Errorf("preset %d Unsupported() = %v, want %q", tc.preset, got, tc.want)
+func TestEdgePresetsRunForReal(t *testing.T) {
+	for _, n := range []int{9, 10} { // the CDN (Varnish) and the nginx + Envoy limiter now render
+		if got := mustDesign(t, presetRaw(t, n)).Unsupported(); len(got) != 0 {
+			t.Errorf("preset %d Unsupported() = %v, want none", n, got)
 		}
+	}
+}
+
+func TestUnsupportedModelOnlyStoreVariants(t *testing.T) {
+	for box, want := range map[string]string{
+		`{"id":"s","kind":"nosql","flavor":{"kind":"aerospike_ap"}}`:                                "nosql tech aerospike_ap has no real-mode implementation",
+		`{"id":"s","kind":"cache_kv","flavor":"valkey","replication":{"kind":"sync","replicas":1}}`: "cache_kv replication sync runs in simulation only",
+	} {
+		d := Design{Boxes: []Box{{ID: "s", Kind: kindOf(t, box), Raw: json.RawMessage(box)}}}
+		if got := strings.Join(d.Unsupported(), "; "); !strings.Contains(got, want) {
+			t.Errorf("%s: Unsupported() = %q, want %q", box, got, want)
+		}
+	}
+	d := Design{
+		Boxes: []Box{{ID: "w", Kind: "worker", Raw: json.RawMessage(`{"id":"w","kind":"worker"}`)}, {ID: "m", Kind: "cache_kv", Raw: json.RawMessage(`{"id":"m","kind":"cache_kv","flavor":"memcached"}`)}},
+		Links: []Link{{From: "w", To: "m", Role: "stock_store"}},
+	}
+	if got := strings.Join(d.Unsupported(), "; "); !strings.Contains(got, "worker on a Memcached stock store runs in simulation only") {
+		t.Errorf("Unsupported() = %q", got)
+	}
+}
+
+// A key-value or NoSQL stock store with no order database cannot run for real: the checkout keeps its orders in
+// Postgres. `up` must say so (and the conformance suite skips it) instead of failing while it renders.
+func TestUnsupportedNoSQLStockWithoutOrderStore(t *testing.T) {
+	d := mustDesign(t, edit(t, presetRaw(t, 4), func(b, l []any) ([]any, []any) {
+		b[3] = map[string]any{"id": "pg", "kind": "nosql", "flavor": map[string]any{"kind": "dynamodb", "item_wcu": 1000},
+			"op_time": map[string]any{"kind": "exponential", "mean_ns": 3000000}, "strategy": map[string]any{"kind": "conditional_update"}}
+		return b, l
+	}))
+	got := strings.Join(d.Unsupported(), "\n")
+	if !strings.Contains(got, "box checkout: a nosql stock store needs an order store") {
+		t.Fatalf("Unsupported() = %q", got)
 	}
 }

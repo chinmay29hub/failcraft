@@ -95,7 +95,7 @@
       "status": "alternative",
       "labels": ["ModSecurity + OWASP CRS 4.25 LTS"],
       "model": "P2c",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": null,
       "arm64": true,
       "strategies": null
@@ -183,7 +183,7 @@
       "status": "default",
       "labels": ["Varnish 9.1"],
       "model": "P2c",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": null,
       "arm64": true,
       "strategies": null
@@ -205,7 +205,7 @@
       "status": "alternative",
       "labels": ["nginx proxy_cache"],
       "model": "P2c",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": null,
       "arm64": true,
       "strategies": null
@@ -326,7 +326,7 @@
       "status": "alternative",
       "labels": ["ProxySQL 3.0 (MySQL)"],
       "model": "P2b",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": null,
       "arm64": true,
       "strategies": null
@@ -402,7 +402,7 @@
       "status": "alternative",
       "labels": ["CockroachDB single-node (opt-in)"],
       "model": "P9",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": "license: CockroachDB Software License (source-available)",
       "arm64": true,
       "strategies": ["conditional_update", "naive_rmw", "optimistic", "select_for_update"]
@@ -424,7 +424,7 @@
       "status": "alternative",
       "labels": ["TiDB"],
       "model": "P2b",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": null,
       "arm64": true,
       "strategies": [
@@ -443,7 +443,7 @@
       "status": "alternative",
       "labels": ["Vitess (opt-in)"],
       "model": "P9",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": "amd64 only; needs more than 4 GB",
       "arm64": false,
       "strategies": ["conditional_update", "naive_rmw", "optimistic", "select_for_update"]
@@ -454,7 +454,7 @@
       "status": "default",
       "labels": ["YugabyteDB"],
       "model": "P2b",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": null,
       "arm64": true,
       "strategies": [
@@ -529,7 +529,7 @@
       "status": "alternative",
       "labels": ["APISIX 3.21"],
       "model": "P2a",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": null,
       "arm64": true,
       "strategies": null
@@ -540,7 +540,7 @@
       "status": "alternative",
       "labels": ["Envoy 1.40"],
       "model": "P2a",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": null,
       "arm64": true,
       "strategies": null
@@ -551,7 +551,7 @@
       "status": "alternative",
       "labels": ["HAProxy 3.4 LTS"],
       "model": "P2a",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": null,
       "arm64": true,
       "strategies": null
@@ -584,7 +584,7 @@
       "status": "alternative",
       "labels": ["Traefik 3.8"],
       "model": "P2a",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": null,
       "arm64": true,
       "strategies": null
@@ -606,7 +606,7 @@
       "status": "default",
       "labels": ["MySQL 9.7 LTS"],
       "model": "P2b",
-      "real": { "docker": "P9", "k8s": "P9", "own": "P9" },
+      "real": { "docker": "P9", "k8s": null, "own": "P9" },
       "opt_in": null,
       "arm64": true,
       "strategies": [
@@ -659,7 +659,7 @@
       "status": "default",
       "labels": ["model only", "DynamoDB Local (API semantics only)"],
       "model": "P2b",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": "license: Amazon DynamoDB Local licence (not OSI)",
       "arm64": true,
       "strategies": ["bucketed", "conditional_update", "naive_rmw", "optimistic"]
@@ -670,7 +670,7 @@
       "status": "default",
       "labels": ["Temporal dev server"],
       "model": "P9",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": null,
       "arm64": true,
       "strategies": null
@@ -692,7 +692,7 @@
       "status": "alternative",
       "labels": ["Debezium Server 3.7"],
       "model": "P2b",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": null,
       "arm64": true,
       "strategies": null
@@ -832,7 +832,7 @@
       "status": "alternative",
       "labels": ["Redpanda (opt-in)"],
       "model": "P2b",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": "license: BSL (source-available)",
       "arm64": true,
       "strategies": null
@@ -854,7 +854,7 @@
       "status": "alternative",
       "labels": ["ElasticMQ (SQS semantics)"],
       "model": "P2b",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": null,
       "arm64": true,
       "strategies": null
@@ -865,7 +865,7 @@
       "status": "alternative",
       "labels": ["APISIX (sliding window)"],
       "model": "P2c",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": null,
       "arm64": true,
       "strategies": null
@@ -887,7 +887,7 @@
       "status": "alternative",
       "labels": ["HAProxy stick tables"],
       "model": "P2c",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": null,
       "arm64": true,
       "strategies": null
@@ -898,7 +898,7 @@
       "status": "default",
       "labels": ["nginx limit_req + Envoy global rate limit (Redis)"],
       "model": "P2c",
-      "real": { "docker": "P9", "k8s": "P9", "own": null },
+      "real": { "docker": "P9", "k8s": null, "own": null },
       "opt_in": null,
       "arm64": true,
       "strategies": null

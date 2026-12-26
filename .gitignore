@@ -16,3 +16,9 @@ test-results/
 cli/internal/assets/dist/*
 !cli/internal/assets/dist/README.md
 cli/e2e/measured-ram.json
+
+# built by go build in cli/
+/cli/pin-images
+
+.pnpm-store/
+.claude/launch.json

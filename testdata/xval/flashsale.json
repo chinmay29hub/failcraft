@@ -77,6 +77,18 @@
     "check:fairness": {
       "rel": 0,
       "abs": 0.05
+    },
+    "errors_hot_row": {
+      "rel": 0.3,
+      "abs": 200
+    },
+    "saga_retries": {
+      "rel": 0.3,
+      "abs": 100
+    },
+    "saga_compensations": {
+      "rel": 0.15,
+      "abs": 100
     }
   },
   "tiers": {
@@ -193,11 +205,56 @@
       ]
     },
     {
+      "name": "p4-saga",
+      "tier": "100k",
+      "preset": "04-conditional-update",
+      "patch": {
+        "/boxes/4/error_prob": 0.3,
+        "/boxes/5": {
+          "id": "saga",
+          "kind": "order_saga",
+          "retry": {
+            "max_attempts": 3,
+            "backoff": {
+              "kind": "fixed",
+              "ms": 50
+            }
+          }
+        },
+        "/links/3": {
+          "from": "checkout",
+          "to": "saga",
+          "role": "saga"
+        },
+        "/links/4": {
+          "from": "saga",
+          "to": "pay",
+          "role": "payment_provider"
+        }
+      },
+      "metrics": [
+        "orders_confirmed",
+        "sell_out_s",
+        "ok",
+        "sold_out",
+        "client_failures",
+        "latency_p50_ms",
+        "latency_p99_ms",
+        "cpu_busy_mean",
+        "payment_captured",
+        "saga_retries",
+        "saga_compensations"
+      ]
+    },
+    {
       "name": "p5",
       "tier": "100k",
       "preset": "05-group-commit",
       "patch": {
-        "/boxes/4/latency": { "kind": "constant", "ns": 2000000 }
+        "/boxes/4/latency": {
+          "kind": "constant",
+          "ns": 2000000
+        }
       },
       "metrics": [
         "orders_confirmed",
@@ -581,6 +638,40 @@
         "payment_captured",
         "check:fairness"
       ]
+    },
+    {
+      "name": "p2-vitess",
+      "tier": "100k",
+      "preset": "02-select-for-update",
+      "patch": {
+        "/boxes/3": {
+          "id": "pg",
+          "kind": "distributed_sql",
+          "flavor": {
+            "kind": "vitess"
+          },
+          "isolation": "read_committed",
+          "max_connections": 100,
+          "nodes": 3,
+          "cores_per_node": 2,
+          "stmt_time": {
+            "kind": "exponential",
+            "mean_ns": 300000
+          },
+          "commit_time": {
+            "kind": "exponential",
+            "mean_ns": 1000000
+          },
+          "raft_rtt": {
+            "kind": "exponential",
+            "mean_ns": 2000000
+          },
+          "strategy": {
+            "kind": "select_for_update"
+          }
+        }
+      },
+      "metrics": ["orders_confirmed", "ok", "sold_out", "errors_hot_row", "check:oversold"]
     }
   ],
   "known_gaps": [
@@ -711,6 +802,14 @@
       "exact": 668,
       "flow": 2935,
       "reason": "Matches orders_confirmed discrepancy under near-livelock of synchronised un-jittered retries at 1M scale."
+    },
+    {
+      "tier": "100k",
+      "case": "p2-vitess",
+      "metric": "ok",
+      "exact": 32311,
+      "flow": 34924,
+      "reason": "Residual after the refusal fix: a try the hot-row gate refuses now gives its connection back at once in flow (as in exact), which closed the confirmed-orders and refusal-count gaps. Flow still finishes ~8% more buyers inside their 10 s timeout than exact, whose Poisson refusal storm times a few more buyers out; counts of confirmed orders and refusals agree within tolerance."
     }
   ]
 }

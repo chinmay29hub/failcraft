@@ -3,6 +3,9 @@
 
 use std::collections::VecDeque;
 
+use failcraft_engine_core::Xoshiro256PlusPlus;
+use failcraft_engine_core::rand_core::Rng;
+
 /// Nanoseconds per second.
 const S: u64 = 1_000_000_000;
 
@@ -99,6 +102,63 @@ impl LwtQueue {
     /// Writes waiting behind a head, over every row.
     pub(crate) fn queued(&self) -> usize {
         self.waiting
+    }
+}
+
+/// Aerospike AP under a `partition` fault: the side-1 clients write a copy of the stock rows
+/// taken when the split began; the other side keeps writing the real rows.
+pub(crate) struct ApCopies {
+    stream: Xoshiro256PlusPlus,
+    shadow: Option<Vec<i64>>,
+    real_writes: u32,
+    shadow_writes: u32,
+}
+
+impl ApCopies {
+    pub(crate) fn new(stream: Xoshiro256PlusPlus) -> Self {
+        ApCopies {
+            stream,
+            shadow: None,
+            real_writes: 0,
+            shadow_writes: 0,
+        }
+    }
+
+    pub(crate) fn start(&mut self, rows: Vec<i64>) {
+        self.shadow = Some(rows);
+        (self.real_writes, self.shadow_writes) = (0, 0);
+    }
+
+    /// True when a client drawn now sits on the side-1 copy (a fair coin); `None` without a split.
+    pub(crate) fn side(&mut self) -> Option<bool> {
+        self.shadow.as_ref()?;
+        Some(self.stream.next_u64() & 1 == 1)
+    }
+
+    pub(crate) fn value(&self, row: usize) -> Option<i64> {
+        self.shadow.as_ref().map(|s| s[row])
+    }
+
+    pub(crate) fn write(&mut self, row: usize, value: i64, shadow: bool) {
+        if let Some(s) = &mut self.shadow {
+            if shadow {
+                s[row] = value;
+                self.shadow_writes += 1;
+            } else {
+                self.real_writes += 1;
+            }
+        }
+    }
+
+    /// The split heals: last-write-wins by generation (the side with more writes). Returns the
+    /// rows side 1 holds when it wins and the losing side's writes (lost updates).
+    pub(crate) fn heal(&mut self) -> Option<(Option<Vec<i64>>, u32)> {
+        let shadow = self.shadow.take()?;
+        let lost = self.real_writes.min(self.shadow_writes);
+        Some((
+            (self.shadow_writes > self.real_writes).then_some(shadow),
+            lost,
+        ))
     }
 }
 

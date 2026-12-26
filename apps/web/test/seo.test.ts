@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pageMetadata, sitemapPaths } from "../lib/seo";
+import { breadcrumbLd, pageMetadata, seoTitle, sitemapPaths } from "../lib/seo";
 
 describe("pageMetadata", () => {
   it("sets canonical and default image", () => {
@@ -52,5 +52,43 @@ describe("sitemapPaths", () => {
       "/stories/a/",
       "/stories/b/",
     ]);
+  });
+});
+
+describe("seoTitle and description padding", () => {
+  it("drops the subtitle and keeps long titles under the limit", () => {
+    expect(seoTitle("Shopify and Kylie Cosmetics, 2016: throttling checkout")).toBe(
+      "Shopify and Kylie Cosmetics, 2016",
+    );
+    expect(Array.from(seoTitle("word ".repeat(30))).length).toBeLessThanOrEqual(48);
+  });
+
+  it("never cuts the padding sentence", () => {
+    const d = pageMetadata({ title: "T", description: "A".repeat(100), path: "/" }).description;
+    expect(d).toMatch(/\.$/);
+    expect(d).not.toContain("…");
+  });
+
+  it("pads short descriptions into the 120-160 range", () => {
+    const n = Array.from(
+      pageMetadata({
+        title: "T",
+        description: "A short summary of a box in the library.",
+        path: "/",
+      }).description ?? "",
+    ).length;
+    expect(n).toBeGreaterThanOrEqual(120);
+    expect(n).toBeLessThanOrEqual(160);
+  });
+});
+
+describe("breadcrumbLd", () => {
+  it("numbers items and uses absolute URLs", () => {
+    const ld = breadcrumbLd([
+      { name: "Failcraft", path: "/" },
+      { name: "Docs", path: "/docs/" },
+    ]);
+    expect(ld.itemListElement.map((i) => i.position)).toEqual([1, 2]);
+    expect(ld.itemListElement[1]?.item).toBe("https://failcraft.vercel.app/docs/");
   });
 });

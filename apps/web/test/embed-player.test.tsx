@@ -84,7 +84,7 @@ test("the player shows the engine error", async () => {
 test("the player opens the workspace in a new tab", async () => {
   await play();
   const link = await screen.findByRole("link", { name: /Open in Failcraft/ });
-  expect(link).toHaveAttribute("href", "/sim/flashsale/#preset=01-naive-rmw");
+  expect(link).toHaveAttribute("href", "/sim/flashsale/#preset=01-naive-rmw&autorun=1");
   expect(link).toHaveAttribute("target", "_blank");
   expect(link).toHaveAttribute("rel", "noopener");
   // jsdom's name computation drops the space a browser keeps between inline spans.

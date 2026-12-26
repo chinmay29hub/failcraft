@@ -25,6 +25,7 @@ export const CATALOGUE: Record<BoxKind, KindMeta> = {
   worker: { label: "Worker", icon: "W", category: "Services", single: false },
   outbox_relay: { label: "Outbox relay", icon: "O", category: "Services", single: false },
   reconciler: { label: "Reconciler", icon: "R", category: "Services", single: false },
+  order_saga: { label: "Order saga", icon: "S", category: "Services", single: false },
   reservation_expiry: {
     label: "Reservation expiry",
     icon: "T",

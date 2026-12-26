@@ -121,16 +121,26 @@ export function selectStats(
   const first = ctx.summary ? firstViolationNs(ctx.summary, "oversold") : null;
   const oversold = cur ? (cur.gauges[n.oversold] ?? 0) : 0;
   const left = cur?.gauges[n.stockTrue];
-  const p99 = cur?.histograms[n.latency]?.p99_ns;
+  // Histograms appear only in buckets that saw samples, so look back to the latest one.
+  const lastHist = (id: string) => {
+    if (!cur) return;
+    for (let j = Math.min(i, buckets.length - 1); j >= 0; j--) {
+      const h = buckets[j].histograms[id];
+      if (h) return h;
+    }
+  };
+  const atEnd = i >= buckets.length - 1;
+  const p99 =
+    lastHist(n.latency)?.p99_ns ?? (cur && atEnd ? ctx.summary?.latency.p99_ns : undefined);
   const waits = cur
-    ? n.checkouts.flatMap((c) => cur.histograms[metricId("pool_wait_ns", { box: c })]?.p95_ns ?? [])
+    ? n.checkouts.flatMap((c) => lastHist(metricId("pool_wait_ns", { box: c }))?.p95_ns ?? [])
     : [];
   const wait = waits.length ? Math.max(...waits) : undefined;
   return [
     stat({
       id: "orders",
-      label: "Orders",
-      foot: sku ? `for ${fmtCount(sku.stock)} units` : DASH,
+      label: "Orders accepted",
+      foot: sku ? `of ${fmtCount(sku.stock)} in stock` : DASH,
       ...(cur && { value: fmtCount(sum(n.orders)), status: "ok" }),
     }),
     stat({
@@ -258,6 +268,9 @@ const LB_LABEL: Record<string, string> = {
   round_robin: "round robin",
   least_conn: "least-conn",
   p2c: "power of two",
+  ewma: "EWMA",
+  peak_ewma: "peak EWMA",
+  ring_hash: "ring hash",
 };
 
 const fmtMsCompact = (ms: number): string =>
@@ -401,6 +414,17 @@ export function nodeLines(
             .filter(Boolean)
             .join(" + ") || "idle",
         ),
+      ];
+    }
+    case "order_saga": {
+      return [
+        line(`${box.retry.max_attempts} attempts · ${box.retry.backoff.kind}`),
+        ...(bucket
+          ? [
+              line(`${approx}${fmtCount(counter("retries_total"))} retries`),
+              line(`${approx}${fmtCount(counter("compensations_total"))} cancelled`),
+            ]
+          : []),
       ];
     }
     case "reservation_expiry": {

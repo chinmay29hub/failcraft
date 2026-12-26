@@ -36,7 +36,7 @@ sources:
   - `optimistic`: version column, retry up to `max_retries`.
   - `conditional_update`: `UPDATE ... WHERE stock >= 1`. Under READ COMMITTED the WHERE is re-checked after the lock wait, so no retry is needed; under REPEATABLE READ it gives 40001.
 - Locks as strategy: `FOR UPDATE` now; `SKIP LOCKED`, `NOWAIT` and advisory locks later. Session advisory locks leak under PgBouncer transaction pooling.
-- Later: read replicas with lag, failover losing async commits.
+- Failover (`failover` fault on a stock store with `replication` async or sync, the Patroni or CloudNativePG failover): the primary is unavailable for a uniform 10 to 30 s (the flow engine uses the 20 s mean as an outage), then replica 0 is promoted. Async loses every acked write replica 0 had not applied (about one `lag` worth): the stock rows revert to the replica's copy, the lost writes count as lost updates and show as a `FAILOVER` event, so buyers can oversell. Sync loses nothing. Without replicas a `failover` is rejected.
 
 ## Settings
 
@@ -58,6 +58,7 @@ sources:
 - `replication`: optional replication mode (defaults to `none`):
   - `none`: primary only, no replication
   - `async`: asynchronous replication to `replicas` (u32, 1 to 8 read replicas) with delay `lag` (`Dist`, ns)
+  - `sync`: synchronous replication to `replicas` with ack wait `lag` (`Dist`, ns): a commit waits one `lag` sample, and the replicas hold the write when it is acked, so replica reads are never stale. On Docker this renders Patroni with `synchronous_mode` on, so a failover loses no committed write (async loses the lag)
 
 ## Failure modes
 

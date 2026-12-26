@@ -23,11 +23,12 @@ export function SeedControl() {
   const inputId = useId();
 
   const apply = () => {
-    if (!SEED.test(value)) {
-      setError("Seed must be 16 lowercase hex characters.");
+    const v = value.trim().toLowerCase();
+    if (!SEED.test(v)) {
+      setError("Seed must be 16 hex characters (0-9, a-f).");
       return;
     }
-    store.getState().setRequestField(["seed"], value);
+    store.getState().setRequestField(["seed"], v);
     setOpen(false);
   };
 
@@ -43,7 +44,10 @@ export function SeedControl() {
       }}
     >
       <PopoverTrigger
-        className={cn(badgeVariants(), "cursor-pointer font-mono tabular-nums hover:bg-gray-100")}
+        className={cn(
+          badgeVariants(),
+          "relative h-8 cursor-pointer font-mono tabular-nums hover:bg-gray-100 max-sm:before:absolute max-sm:before:inset-x-0 max-sm:before:-inset-y-1.5", // 44px tap area
+        )}
       >
         seed {seed}
       </PopoverTrigger>

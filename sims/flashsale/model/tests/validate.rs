@@ -168,7 +168,7 @@ fn rejects_invalid_designs() {
                     json!({"kind":"log_normal","median_ns":5,"sigma":-1.0}),
                 )
             }),
-            "pay: latency.sigma must be finite and ≥ 0",
+            "pay: latency.sigma must be in [0, 5]",
         ),
         (
             "dup sku",
@@ -652,7 +652,7 @@ fn topology_resolves_preset_08() {
 fn box_defaults_cover_every_kind_and_swaps_validate() {
     let d = testdata("flashsale/box-defaults.json");
     let kinds: Vec<&str> = d.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(kinds.len(), 28);
+    assert_eq!(kinds.len(), 29);
     for kind in ["mysql", "distributed_sql", "nosql"] {
         let mut design = preset("04-conditional-update");
         let mut b = d[kind].clone();
@@ -736,7 +736,7 @@ fn rejects_invalid_p2b_designs() {
                 s["faults"] =
                     json!([{"at_ms":1000,"target":"stock_store","kind":{"kind":"failover"}}])
             }),
-            "scenario: failover of kv needs replication async",
+            "scenario: failover of kv needs a replicated cache_kv, a replicated postgres or an aurora store",
         ),
         (
             "memcached lua",

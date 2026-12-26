@@ -59,3 +59,43 @@ func TestRenderKubeDesignIncludesGateway(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderKubeDesignIncludesMesh(t *testing.T) {
+	d, err := flashsale.ParseDesign([]byte(`{
+		"boxes":[{"id":"mesh","kind":"service_mesh","retry":{"retries":2,"per_try_timeout_ms":500,"backoff":{"kind":"none"}},
+			"retry_budget_pct":0,"outlier":{"enabled":false,"consecutive_5xx":0,"base_ejection_ms":0,"max_ejection_pct":0},
+			"sidecar":{"max_concurrency":8,"max_pending":8,"cpu_request_millis":0,"cpu_limit_millis":0,"cpu_per_request":{"kind":"constant","ns":0}}}],
+		"links":[]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms, err := renderKubeDesign("failcraft-mesh-test", "flashsale", d, []stack.Service{
+		{Name: "checkout", Kind: "checkout", Image: "test"}, {Name: "pg", Kind: "postgres", Image: "test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rules []string
+	for _, m := range ms {
+		if m.Kind == "DestinationRule" || m.Kind == "VirtualService" {
+			rules = append(rules, m.Kind+"/"+m.Name)
+		}
+	}
+	if want := []string{"DestinationRule/checkout", "VirtualService/checkout"}; !slices.Equal(rules, want) {
+		t.Fatalf("mesh objects %v, want %v", rules, want)
+	}
+}
+
+func TestPrimarySelector(t *testing.T) {
+	d, err := flashsale.ParseDesign([]byte(`{"boxes":[{"id":"pg","kind":"postgres","replication":{"kind":"async","replicas":1}},
+		{"id":"solo","kind":"postgres"}],"links":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := pgSelector(d, "pg"), "cnpg.io/cluster=pg,cnpg.io/instanceRole=primary"; got != want {
+		t.Fatalf("replicated: %q, want %q", got, want)
+	}
+	if got, want := pgSelector(d, "solo"), "app.kubernetes.io/name=solo"; got != want {
+		t.Fatalf("single: %q, want %q", got, want)
+	}
+}

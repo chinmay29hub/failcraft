@@ -2,7 +2,9 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"hash/fnv"
 	"log/slog"
 	"math"
 	"math/rand/v2"
@@ -25,9 +27,9 @@ type Worker struct {
 	db        *pgxpool.Pool
 	kv        *vstock.Client
 	pay       *paymentClient
-	broker    mq.Broker
+	broker    json.RawMessage
 	amqpURL   string
-	admin     *mq.Conn
+	admin     mq.Bus
 	metrics   *svc.Metrics
 	inflight  atomic.Int64
 	mu        sync.Mutex
@@ -39,14 +41,22 @@ type Worker struct {
 	crashStep func(*rand.Rand, mq.Delivery) int
 }
 
+func podReplica(pod string) uint32 {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(pod))
+	return h.Sum32()
+}
+
 func New(ctx context.Context, cfg Config, getenv func(string) string) (*Worker, error) {
 	p, err := parsePolicy(cfg)
 	if err != nil {
 		return nil, err
 	}
-	broker, err := mq.ParseBroker(cfg.Queue.Broker)
-	if err != nil {
+	if err := mq.Validate(cfg.Queue.Broker); err != nil {
 		return nil, err
+	}
+	if pod := getenv("FAILCRAFT_POD_NAME"); pod != "" { // Kubernetes pods are not numbered: the pod name seeds the stream
+		cfg.Replica = podReplica(pod)
 	}
 	dsn, amqpURL := getenv("FAILCRAFT_DSN"), getenv("FAILCRAFT_AMQP")
 	if dsn == "" || amqpURL == "" {
@@ -62,7 +72,7 @@ func New(ctx context.Context, cfg Config, getenv func(string) string) (*Worker, 
 		return nil, errors.New("open worker database pool")
 	}
 	w := &Worker{
-		ctx: ctx, cfg: cfg, policy: p, db: db, broker: broker, amqpURL: amqpURL, metrics: svc.NewMetrics(),
+		ctx: ctx, cfg: cfg, policy: p, db: db, broker: cfg.Queue.Broker, amqpURL: amqpURL, metrics: svc.NewMetrics(),
 	}
 	w.crashStep = func(rng *rand.Rand, _ mq.Delivery) int {
 		if p.CrashProb > 0 && rng.Float64() < p.CrashProb {
@@ -97,16 +107,16 @@ func New(ctx context.Context, cfg Config, getenv func(string) string) (*Worker, 
 	return w, nil
 }
 
-func (w *Worker) connect(parent context.Context) (*mq.Conn, error) {
+func (w *Worker) connect(parent context.Context) (mq.Bus, error) {
 	ctx, cancel := context.WithTimeout(parent, 1500*time.Millisecond)
 	defer cancel()
-	client, err := mq.DialContext(ctx, w.amqpURL)
+	client, err := mq.Open(ctx, w.amqpURL, w.broker)
 	if err != nil {
 		return nil, errors.New("connect worker to message broker")
 	}
 	stop := context.AfterFunc(ctx, func() { _ = client.CloseDeadline(time.Now().Add(200 * time.Millisecond)) })
 	defer stop()
-	if err := client.Declare(w.cfg.Queue.Name, w.broker); err != nil {
+	if err := client.Declare(w.cfg.Queue.Name); err != nil {
 		_ = client.Close()
 		return nil, err
 	}
@@ -229,7 +239,7 @@ func (w *Worker) consume(ctx context.Context, i uint32) {
 		client, err := w.connect(ctx)
 		if err == nil {
 			stop := context.AfterFunc(ctx, func() { _ = client.CloseDeadline(time.Now().Add(200 * time.Millisecond)) })
-			err = client.ConsumeTracked(ctx, w.cfg.Queue.Name, int(w.broker.Prefetch), &w.inflight, func(jobCtx context.Context, d mq.Delivery) mq.Ack {
+			err = client.ConsumeTracked(ctx, w.cfg.Queue.Name, &w.inflight, func(jobCtx context.Context, d mq.Delivery) mq.Ack {
 				return w.handle(jobCtx, d, rng)
 			})
 			stop()

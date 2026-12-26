@@ -15,10 +15,14 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { useConfirm } from "@/components/workspace/confirm";
 import { ImportButton } from "@/components/workspace/import-button";
+import { TabSkeleton } from "@/components/workspace/tab-skeleton";
 import type { WorkspaceDoc } from "@/lib/workspace/doc";
 import { download, encodeFile, exportName, type Imported, toRunFile } from "@/lib/workspace/files";
+import { runBlurb } from "@/lib/workspace/run-label";
 import {
+  dedupeRuns,
   deleteRun,
   getRun,
   listRuns,
@@ -61,8 +65,10 @@ function Checks({ summary }: { summary: RunSummary }) {
   );
 }
 
-const TH = "h-10 px-4 text-left text-xs font-medium text-gray-900";
-const TD = "h-14 px-4 align-middle";
+const TH = "h-10 whitespace-nowrap px-4 text-left text-xs font-medium text-gray-900";
+// Version is the least useful column; drop it below 1280px so Checks is not clipped.
+const HIDE = "max-xl:hidden";
+const TD = "h-14 px-4 align-middle whitespace-nowrap";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -75,10 +81,11 @@ export function RunsTab({
 }) {
   const [rows, setRows] = useState<Rows>({ status: "loading" });
   const [status, setStatus] = useState<string | null>(null);
+  const { ask, dialog } = useConfirm();
   const [exportError, setExportError] = useState<string | null>(null);
   const load = useCallback(() => {
     listRuns(SIM_ID).then(
-      (runs) => setRows({ status: "ok", runs }),
+      (runs) => setRows({ status: "ok", runs: dedupeRuns(runs) }),
       (e) => setRows({ status: "error", message: message(e) }),
     );
   }, []);
@@ -87,7 +94,7 @@ export function RunsTab({
   useEffect(() => onRunsChanged(load), [load]);
 
   const remove = async (id: string) => {
-    if (!window.confirm("Delete this run?")) return;
+    if (!(await ask("Delete this run? It cannot be undone."))) return;
     try {
       await deleteRun(id);
     } catch (e) {
@@ -132,7 +139,7 @@ export function RunsTab({
     </div>
   );
 
-  if (rows.status === "loading") return <p className="text-sm text-gray-900">Loading runs…</p>;
+  if (rows.status === "loading") return <TabSkeleton label="Loading runs" />;
   if (rows.status === "error") return <p className="text-sm text-gray-900">{rows.message}</p>;
   if (rows.runs.length === 0)
     return (
@@ -145,6 +152,7 @@ export function RunsTab({
     );
   return (
     <>
+      {dialog}
       {toolbar}
       <Card className="overflow-x-auto">
         <table className="w-full text-sm">
@@ -153,12 +161,12 @@ export function RunsTab({
             <tr>
               {["Run", "Mode", "Engine", "Seed", "Checks", "Events", "Result hash", "Version"].map(
                 (h) => (
-                  <th key={h} scope="col" className={TH}>
+                  <th key={h} scope="col" className={`${TH} ${h === "Version" ? HIDE : ""}`}>
                     {h}
                   </th>
                 ),
               )}
-              <th scope="col" className={TH}>
+              <th scope="col" className={`${TH} sticky right-0 bg-bg-100`}>
                 <span className="sr-only">Actions</span>
               </th>
             </tr>
@@ -169,9 +177,12 @@ export function RunsTab({
               const mode = modeOf(r);
               return (
                 <tr key={r.id}>
-                  <td className={TD}>
-                    <div className="font-medium">{r.name}</div>
-                    <div className="text-xs text-gray-900">{when}</div>
+                  <td className={`${TD} min-w-60 max-w-80 whitespace-normal py-2`}>
+                    <div className="wrap-anywhere font-medium">{r.name}</div>
+                    <div className="text-xs text-gray-900">
+                      {when}
+                      {runBlurb(r) && ` · ${runBlurb(r)}`}
+                    </div>
                   </td>
                   <td className={TD}>{MODE_LABEL[mode]}</td>
                   <td className={TD}>
@@ -187,8 +198,12 @@ export function RunsTab({
                   <td data-testid="run-hash" className={`${TD} font-mono tabular-nums`}>
                     {r.summary.result_hash}
                   </td>
-                  <td className={`${TD} font-mono tabular-nums`}>{r.summary.engine_version}</td>
-                  <td className={`${TD} text-right whitespace-nowrap`}>
+                  <td className={`${TD} ${HIDE} font-mono tabular-nums`}>
+                    {r.summary.engine_version}
+                  </td>
+                  <td
+                    className={`${TD} sticky right-0 bg-bg-100 text-right shadow-[-1px_0_0_var(--gray-300)]`}
+                  >
                     {mode === "real" ? (
                       <Dialog>
                         <DialogTrigger asChild>
@@ -225,8 +240,9 @@ export function RunsTab({
                       Export
                     </Button>{" "}
                     <Button
-                      variant="ghost"
+                      variant="outline"
                       size="sm"
+                      className="text-red hover:bg-red-bg"
                       aria-label={`Delete run ${r.name}, ${when}`}
                       onClick={() => remove(r.id)}
                     >

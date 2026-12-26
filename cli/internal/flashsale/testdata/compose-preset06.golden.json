@@ -14,7 +14,7 @@
         "/checkout"
       ],
       "environment": {
-        "FAILCRAFT_CONFIG": "{\"box_id\":\"checkout\",\"replica\":1,\"checkout\":{\"app_time\":{\"kind\":\"log_normal\",\"median_ns\":2000000,\"sigma\":0.5},\"db_timeout_ms\":5000,\"idempotency\":true,\"per_user_limit_check\":\"unique_constraint\",\"pool_size\":10,\"replicas\":2,\"retry\":{\"max_attempts\":3,\"backoff\":{\"kind\":\"exponential\",\"base_ms\":50,\"cap_ms\":500}},\"threads_per_replica\":8},\"store\":{\"box_id\":\"pg\",\"strategy\":{\"kind\":\"row_per_unit\",\"on_empty\":\"wait_locked\"},\"isolation\":\"read_committed\",\"kind\":\"postgres\"},\"payment\":{\"box_id\":\"pay\",\"url\":\"http://fc-toxiproxy:18080\",\"timeout_ms\":2000},\"orders\":{\"box_id\":\"pg\",\"outbox\":false,\"expiry\":true}}",
+        "FAILCRAFT_CONFIG": "{\"box_id\":\"checkout\",\"replica\":1,\"checkout\":{\"app_time\":{\"kind\":\"log_normal\",\"median_ns\":2000000,\"sigma\":0.5},\"db_timeout_ms\":5000,\"idempotency\":true,\"per_user_limit_check\":\"unique_constraint\",\"pool_size\":10,\"replicas\":2,\"retry\":{\"max_attempts\":3,\"backoff\":{\"kind\":\"exponential\",\"base_ms\":50,\"cap_ms\":500}},\"threads_per_replica\":8},\"store\":{\"box_id\":\"pg\",\"strategy\":{\"kind\":\"row_per_unit\",\"on_empty\":\"wait_locked\"},\"isolation\":\"read_committed\"},\"payment\":{\"box_id\":\"pay\",\"url\":\"http://fc-toxiproxy:18080\",\"timeout_ms\":2000},\"orders\":{\"box_id\":\"pg\",\"outbox\":false,\"expiry\":true}}",
         "FAILCRAFT_DSN": "postgres://failcraft_app:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@fc-toxiproxy:15432/failcraft?sslmode=disable\u0026application_name=failcraft-checkout"
       },
       "ports": [
@@ -62,7 +62,7 @@
         "/checkout"
       ],
       "environment": {
-        "FAILCRAFT_CONFIG": "{\"box_id\":\"checkout\",\"replica\":2,\"checkout\":{\"app_time\":{\"kind\":\"log_normal\",\"median_ns\":2000000,\"sigma\":0.5},\"db_timeout_ms\":5000,\"idempotency\":true,\"per_user_limit_check\":\"unique_constraint\",\"pool_size\":10,\"replicas\":2,\"retry\":{\"max_attempts\":3,\"backoff\":{\"kind\":\"exponential\",\"base_ms\":50,\"cap_ms\":500}},\"threads_per_replica\":8},\"store\":{\"box_id\":\"pg\",\"strategy\":{\"kind\":\"row_per_unit\",\"on_empty\":\"wait_locked\"},\"isolation\":\"read_committed\",\"kind\":\"postgres\"},\"payment\":{\"box_id\":\"pay\",\"url\":\"http://fc-toxiproxy:18080\",\"timeout_ms\":2000},\"orders\":{\"box_id\":\"pg\",\"outbox\":false,\"expiry\":true}}",
+        "FAILCRAFT_CONFIG": "{\"box_id\":\"checkout\",\"replica\":2,\"checkout\":{\"app_time\":{\"kind\":\"log_normal\",\"median_ns\":2000000,\"sigma\":0.5},\"db_timeout_ms\":5000,\"idempotency\":true,\"per_user_limit_check\":\"unique_constraint\",\"pool_size\":10,\"replicas\":2,\"retry\":{\"max_attempts\":3,\"backoff\":{\"kind\":\"exponential\",\"base_ms\":50,\"cap_ms\":500}},\"threads_per_replica\":8},\"store\":{\"box_id\":\"pg\",\"strategy\":{\"kind\":\"row_per_unit\",\"on_empty\":\"wait_locked\"},\"isolation\":\"read_committed\"},\"payment\":{\"box_id\":\"pay\",\"url\":\"http://fc-toxiproxy:18080\",\"timeout_ms\":2000},\"orders\":{\"box_id\":\"pg\",\"outbox\":false,\"expiry\":true}}",
         "FAILCRAFT_DSN": "postgres://failcraft_app:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@fc-toxiproxy:15432/failcraft?sslmode=disable\u0026application_name=failcraft-checkout"
       },
       "ports": [

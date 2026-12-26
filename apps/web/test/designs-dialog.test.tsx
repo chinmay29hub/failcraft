@@ -1,5 +1,5 @@
 import { SIM_ID } from "@failcraft/sim-flashsale-ui";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { DesignsDialog } from "@/components/workspace/designs-dialog";
@@ -107,13 +107,18 @@ test("Escape cancels a rename without closing the dialog", async () => {
 test("deleting a saved design removes it from the list", async () => {
   await save("s1", "saved one");
   await save("s2", "saved two");
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   const { user } = setup();
   await user.click(await screen.findByRole("button", { name: "Delete saved one" }));
-  expect(confirm).toHaveBeenCalledWith('Delete "saved one" from this browser?');
+  const confirm = await screen.findByRole("dialog", { name: "Delete?" });
+  expect(confirm).toHaveTextContent('Delete "saved one" from this browser?');
+  await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
   expect(await getDesign("s1")).toBeDefined();
-  confirm.mockReturnValue(true);
   await user.click(screen.getByRole("button", { name: "Delete saved one" }));
+  await user.click(
+    within(await screen.findByRole("dialog", { name: "Delete?" })).getByRole("button", {
+      name: "Delete",
+    }),
+  );
   await waitFor(() => expect(screen.queryByText("saved one")).not.toBeInTheDocument());
   expect(screen.getByText("saved two")).toBeVisible();
   expect(await getDesign("s1")).toBeUndefined();
@@ -122,9 +127,13 @@ test("deleting a saved design removes it from the list", async () => {
 test("deleting the open design keeps it open and forgets its id", async () => {
   await save("open", doc.name);
   history.replaceState(null, "", "/#design=open");
-  vi.spyOn(window, "confirm").mockReturnValue(true);
   const { store, user } = setup("open");
   await user.click(await screen.findByRole("button", { name: `Delete ${doc.name}` }));
+  await user.click(
+    within(await screen.findByRole("dialog", { name: "Delete?" })).getByRole("button", {
+      name: "Delete",
+    }),
+  );
   await waitFor(() =>
     expect(store.getState().notice).toEqual({
       tone: "info",

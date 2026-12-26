@@ -17,7 +17,13 @@ function inspect(html) {
     const { tagName, attrs, childNodes, sourceCodeLocation } = node;
     if (tagName === "head") {
       headEnd = sourceCodeLocation?.startTag?.endOffset;
-    } else if (tagName === "script" && !attrs.some((attr) => attr.name === "src")) {
+    } else if (
+      tagName === "script" &&
+      !attrs.some(
+        (attr) =>
+          attr.name === "src" || (attr.name === "type" && attr.value === "application/ld+json"),
+      )
+    ) {
       const source = childNodes.map((child) => child.value).join("");
       const hash = createHash("sha256").update(source).digest("base64");
       hashes.add(`'sha256-${hash}'`);

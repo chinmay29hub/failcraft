@@ -93,3 +93,30 @@ test("run locally is labelled as in development", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: "Run locally" })).toBeVisible();
   await expect(page.getByRole("main").getByText("In development").first()).toBeVisible();
 });
+
+test("search reports no results and supports the keyboard", async ({ page }) => {
+  await page.goto("/docs/");
+  await page.keyboard.press("ControlOrMeta+k");
+  const dialog = page.getByRole("dialog");
+  await dialog.locator("input").fill("zzzqqq");
+  await expect(dialog.getByText("No results found")).toBeVisible();
+  await dialog.locator("input").fill("concepts");
+  await expect(dialog.getByRole("option").first()).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/docs\//);
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+});
+
+test("code blocks have a copy button and tables scroll inside their wrapper on mobile", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.goto("/docs/run-locally/");
+  await expect(page.getByRole("button", { name: "Copy Text" }).first()).toBeAttached();
+  await page.goto("/docs/real-catalogue/");
+  const table = page.getByRole("main").locator("table").first();
+  await expect(table.locator("xpath=..")).toHaveCSS("overflow-x", "auto");
+});

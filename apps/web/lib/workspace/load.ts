@@ -162,8 +162,10 @@ export async function loadFromFragment(
   switch (state.kind) {
     case "share":
       return fromShare(state.payload, deps);
-    case "preset":
-      return fromPreset(state.id, state.scenario);
+    case "preset": {
+      const r = fromPreset(state.id, state.scenario);
+      return state.autorun && !r.notice ? { ...r, autoRun: true } : r;
+    }
     case "run": {
       const rec = await deps.getRun(state.id).catch(() => undefined);
       if (!rec) return fallback("That saved run no longer exists in this browser.");

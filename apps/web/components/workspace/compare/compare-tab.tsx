@@ -4,14 +4,17 @@ import type { CheckStatus } from "@failcraft/schema-ts";
 import { checkRows, MODE_LABEL, metricRows, SIM_ID } from "@failcraft/sim-flashsale-ui";
 import { CircleCheck, GitCompare, OctagonX, TriangleAlert } from "lucide-react";
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ImportButton } from "@/components/workspace/import-button";
+import { TabSkeleton } from "@/components/workspace/tab-skeleton";
 import { useWorkspaceTabs } from "@/components/workspace/workspace";
 import { type CompareRun, compareWarnings, toCompareRuns } from "@/lib/workspace/compare";
 import type { Imported } from "@/lib/workspace/files";
+import { defaultPair, runBlurb, runFacts } from "@/lib/workspace/run-label";
 import {
+  dedupeRuns,
   getRun,
   listRuns,
   modeOf,
@@ -192,18 +195,26 @@ function Comparison({ runs }: { runs: CompareRun[] }) {
 }
 
 /** Two to four saved runs side by side: picker, warnings, final values, checks and charts. */
-export function CompareTab() {
+export function CompareTab({
+  onShare,
+}: {
+  onShare?: (e: React.MouseEvent<HTMLElement>) => void;
+} = {}) {
   const { setTab } = useWorkspaceTabs();
   const [list, setList] = useState<List>({ status: "loading" });
   const [selected, setSelected] = useState<string[]>([]);
   const [runs, setRuns] = useState<CompareRun[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const latest = useRef(0);
   const load = useCallback(() => {
+    const n = ++latest.current;
     listRuns(SIM_ID).then(
       (all) => {
-        setList({ status: "ok", runs: all });
-        setSelected(all.slice(0, 2).map((r) => r.id));
+        if (n !== latest.current) return; // a newer load superseded this one; its ids may be deleted
+        const runs = dedupeRuns(all);
+        setList({ status: "ok", runs });
+        setSelected(defaultPair(runs));
       },
       (e) => setList({ status: "error", message: message(e) }),
     );
@@ -239,7 +250,7 @@ export function CompareTab() {
   const toggle = (id: string) =>
     setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
 
-  if (list.status === "loading") return <p className="text-sm text-gray-900">Loading runs…</p>;
+  if (list.status === "loading") return <TabSkeleton label="Loading runs" />;
   if (list.status === "error") return <p className="text-sm text-gray-900">{list.message}</p>;
   if (list.runs.length < 2)
     return (
@@ -258,9 +269,35 @@ export function CompareTab() {
       </div>
     );
 
+  const picked = list.runs
+    .filter((r) => selected.includes(r.id))
+    .sort((a, b) => a.createdAt - b.createdAt);
   return (
     <>
-      <fieldset>
+      {onShare && (
+        <div className="mb-4 flex justify-end">
+          <Button variant="outline" onClick={onShare}>
+            Share
+          </Button>
+        </div>
+      )}
+      {picked.length >= 2 && (
+        <p role="status" className="mb-6 flex flex-wrap gap-x-3 gap-y-1 text-base font-medium">
+          {picked.map((r, i) => {
+            const { oversold, strategy } = runFacts(r);
+            return (
+              <span key={r.id}>
+                {i > 0 && <span className="mr-3 text-gray-900">vs</span>}
+                {strategy ?? r.name}:{" "}
+                <span className={oversold ? "text-red" : undefined}>
+                  {oversold === null ? "no result" : `${oversold} oversold`}
+                </span>
+              </span>
+            );
+          })}
+        </p>
+      )}
+      <fieldset className="min-w-0">
         <legend className="mb-3 text-sm font-medium">Runs to compare</legend>
         <Card className="divide-y divide-gray-300">
           {list.runs.map((r) => {
@@ -268,17 +305,18 @@ export function CompareTab() {
             return (
               <label
                 key={r.id}
-                className="flex min-h-12 cursor-pointer items-center gap-3 px-4 py-2 text-sm has-disabled:cursor-default has-disabled:text-gray-900"
+                className="flex min-h-12 cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-sm has-disabled:cursor-default has-disabled:text-gray-900"
               >
                 <input
                   type="checkbox"
                   checked={checked}
                   disabled={!checked && selected.length >= MAX}
                   onChange={() => toggle(r.id)}
-                  className="size-4 accent-[var(--accent)]"
+                  className="size-4 shrink-0 accent-[var(--accent)]"
                 />
-                <span className="font-medium">{r.name}</span>
-                <span className="text-gray-900">
+                <span className="min-w-0 wrap-anywhere font-medium">{r.name}</span>
+                <span className="font-mono text-xs tabular-nums">{runBlurb(r)}</span>
+                <span className="min-w-0 basis-full text-gray-900 sm:basis-auto">
                   {relativeTime(r.createdAt)}, {MODE_LABEL[modeOf(r)]},{" "}
                   <span className="font-mono tabular-nums">seed {r.summary.seed}</span>
                 </span>

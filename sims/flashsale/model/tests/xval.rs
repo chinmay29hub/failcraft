@@ -144,6 +144,15 @@ fn metrics(summary: &RunSummary, buckets: &[BucketSnapshot]) -> BTreeMap<String,
             "retries_checkout".into(),
             total(r#"retries_total{box="checkout"}"#),
         ),
+        ("saga_retries".into(), total(r#"retries_total{box="saga"}"#)),
+        (
+            "saga_compensations".into(),
+            total(r#"compensations_total{box="saga"}"#),
+        ),
+        (
+            "errors_hot_row".into(),
+            total(r#"errors_total{box="checkout",code="hot_row_protection"}"#),
+        ),
         (
             "errors_40001".into(),
             total(r#"errors_total{box="checkout",code="40001"}"#),

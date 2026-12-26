@@ -55,7 +55,7 @@ export function ChecksPanel() {
       ? `Run finished: ${count("fail")} failing, ${count("warn")} warning, ${count("pass")} passing.`
       : "Run finished. Couldn't read results.";
   return (
-    <Card>
+    <Card className="min-w-0">
       <div className="flex h-[60px] items-center justify-between border-b px-6">
         <h2 className="text-base leading-6 font-semibold tracking-[-0.32px]">Correctness checks</h2>
         <Badge>{flow ? "Estimated" : "Exact counts"}</Badge>

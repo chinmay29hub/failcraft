@@ -148,9 +148,7 @@ func (s *Server) refund(ctx context.Context, payID string, order uint64) error {
 func (s *Server) orderStatus(ctx context.Context, order uint64) (string, error) {
 	c, cancel := context.WithTimeout(ctx, s.dbTimeout)
 	defer cancel()
-	var status string
-	err := s.pool.QueryRow(c, `SELECT status FROM orders WHERE id = $1`, order).Scan(&status)
-	return status, err
+	return s.side.orderStatus(c, order)
 }
 
 // refundExpired records the id only after the idempotent provider operation has completed.
@@ -159,8 +157,7 @@ func (s *Server) refundExpired(ctx context.Context, payID string, order uint64) 
 		return err
 	}
 	return s.landIn(ctx, func(c context.Context) error {
-		_, err := s.pool.Exec(c, `UPDATE orders SET refund_id = $2 WHERE id = $1 AND status = 'cancelled'`, order, payID)
-		return err
+		return s.side.setRefund(c, order, payID)
 	})
 }
 

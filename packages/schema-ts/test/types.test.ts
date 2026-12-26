@@ -89,7 +89,7 @@ test("p2b, p2d, p6b, and p8 types are exported", () => {
 
 test("flashsale edge and fault types", () => {
   expectTypeOf<Fault["kind"]["kind"]>().toEqualTypeOf<
-    "latency" | "down" | "pause" | "kill" | "restart" | "failover"
+    "latency" | "down" | "partition" | "pause" | "kill" | "restart" | "failover"
   >();
   expectTypeOf<RoomMode>().toEqualTypeOf<
     "fifo" | "random" | "fair_timestamp" | "shuffled_prequeue"

@@ -75,7 +75,7 @@ func ParseOwnPostgres(ctx context.Context, dsn string, lookup Lookup) (OwnPostgr
 			}
 		}
 	}
-	addr, err := checkHost(ctx, c.Host, lookup)
+	addr, err := checkHost(ctx, c.Host, lookup, "--postgres")
 	if err != nil {
 		return OwnPostgres{}, err
 	}
@@ -88,24 +88,24 @@ func ParseOwnPostgres(ctx context.Context, dsn string, lookup Lookup) (OwnPostgr
 
 // checkHost resolves host (an IP literal is used as is) and requires every address to be loopback or
 // private. It returns the first IPv4 address, else the first one.
-func checkHost(ctx context.Context, host string, lookup Lookup) (netip.Addr, error) {
+func checkHost(ctx context.Context, host string, lookup Lookup, flag string) (netip.Addr, error) {
 	var addrs []netip.Addr
 	if a, err := netip.ParseAddr(host); err == nil {
 		addrs = []netip.Addr{a}
 	} else {
 		addrs, err = lookup(ctx, host)
 		if err != nil {
-			return netip.Addr{}, fmt.Errorf("--postgres: cannot resolve host %s: %w", host, err)
+			return netip.Addr{}, fmt.Errorf("%s: cannot resolve host %s: %w", flag, host, err)
 		}
 		if len(addrs) == 0 {
-			return netip.Addr{}, fmt.Errorf("--postgres: host %s has no addresses", host)
+			return netip.Addr{}, fmt.Errorf("%s: host %s has no addresses", flag, host)
 		}
 	}
 	var pick netip.Addr
 	for _, a := range addrs {
 		a = a.Unmap()
 		if !a.IsLoopback() && !a.IsPrivate() {
-			return netip.Addr{}, refusef("host %s resolves to %s, which is not a loopback or private address (only local databases are allowed)", host, a)
+			return netip.Addr{}, refusedError{fmt.Sprintf("%s: host %s resolves to %s, which is not a loopback or private address (only local databases are allowed)", flag, host, a)}
 		}
 		if !pick.IsValid() || (!pick.Is4() && a.Is4()) {
 			pick = a
@@ -330,6 +330,9 @@ func PurgeOwn(ctx context.Context, o OwnPostgres) error {
 		return nil
 	case SchemaForeign:
 		return foreignRefusal(f.Database)
+	}
+	if err := DropSlot(ctx, conn); err != nil { // a leftover slot would retain WAL on the user's own server
+		return err
 	}
 	if _, err := conn.Exec(ctx, "DROP SCHEMA "+OwnSchema+" CASCADE"); err != nil {
 		return fmt.Errorf("DROP SCHEMA %s CASCADE in %s: %w", OwnSchema, o.Display(), err)

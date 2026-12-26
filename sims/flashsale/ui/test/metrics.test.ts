@@ -4,6 +4,7 @@ import {
   bucketAt,
   metricId,
   metricIdsFor,
+  metricNames,
   nodeLines,
   type Stat,
   selectStats,
@@ -96,7 +97,7 @@ test("selectStats sums counters up to the playhead", () => {
   expect(stat(selectStats(b, 1, ctx), "orders").value).toBe("450");
   expect(stat(selectStats(b, 2, ctx), "orders")).toMatchObject({
     value: "504",
-    foot: "for 500 units",
+    foot: "of 500 in stock",
     status: "ok",
   });
   expect(stat(selectStats(b, 2, ctx), "rejected").value).toBe("7");
@@ -249,4 +250,13 @@ test("nodeLines covers chaos active and inactive states", () => {
       bucket: bucket(0, { gauges: { 'chaos_active{box="chaos-1"}': 1 } }),
     }).at(-1),
   ).toEqual({ text: "ACTIVE", tone: "fail" });
+});
+
+test("selectStats carries the last p99 back to a bucket with no samples", () => {
+  const n = metricNames(params);
+  const b = (start_ns: number, histograms: BucketSnapshot["histograms"]) =>
+    ({ start_ns, end_ns: start_ns + 1, counters: {}, gauges: {}, histograms }) as BucketSnapshot;
+  const h = { p99_ns: 5e9, p95_ns: 0, p50_ns: 0, count: 1, sum_ns: 0 } as never;
+  const stats = selectStats([b(0, { [n.latency]: h }), b(1, {})], 1, { params, summary: null });
+  expect(stats.find((s) => s.id === "p99")).toMatchObject({ value: "5.0s", status: "warn" });
 });

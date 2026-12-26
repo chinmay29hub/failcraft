@@ -49,8 +49,8 @@ use crate::resources::Servers;
 use crate::stock::{Layout, StockTable, UnitStatus};
 use crate::validate::StoreCfg;
 pub(crate) use flavor::rules;
+pub(crate) use flavor::{VITESS_HOT_ROW_LIMIT, commit_wait, hot_row_gate, item_wcu, lwt, tso_time};
 pub(crate) use flavor::{deadlock_check_ns, lock_wait_timeout_ms, nodes, times};
-pub(crate) use flavor::{item_wcu, lwt, tso_time};
 use group_commit::Coalescer;
 use programs::{Step, confirm, expire, order_only, program_of, program_of_direct, system_read};
 
@@ -100,6 +100,10 @@ struct Store {
     tso: Option<Servers>,
     /// D8, distributed SQL only: the wait after every commit's core time.
     raft: Option<Dist>,
+    /// Spanner: commit wait added to every `raft` round trip.
+    commit_wait: Option<Dist>,
+    /// Vitess: a row already holding 25 transactions rejects the next one.
+    hot_row_gate: bool,
     /// `box/{id}/db`: statement and commit samples.
     stream: Xoshiro256PlusPlus,
     /// D6, bucketed stores only: `box/{id}/bucket`, the purchases' start buckets.
@@ -190,6 +194,8 @@ impl Db {
                 .collect(),
             tso: tso_time(cfg).map(|_| Servers::new(1, waiters)),
             raft,
+            commit_wait: commit_wait(cfg).cloned(),
+            hot_row_gate: flavor::hot_row_gate(cfg),
             stream,
             bucket,
             batches,
@@ -407,6 +413,7 @@ impl FlashSale {
             claimed: false,
             deduped: false,
             outbox: false,
+            shadow: false,
         });
         let first = self.program(t)[0];
         self.db.txns.get_mut(t).step = u8::from(first == Step::CountUserOrders && !counts);
@@ -479,7 +486,10 @@ impl FlashSale {
             self.commit(ctx, t);
             return;
         };
-        let d = raft.sample_ns(&mut st.stream);
+        let mut d = raft.sample_ns(&mut st.stream);
+        if let Some(w) = &st.commit_wait {
+            d += w.sample_ns(&mut st.stream);
+        }
         let seq = self.next_seq();
         self.db.txns.get_mut(t).seq = seq;
         ctx.schedule_in(d, Event::RaftDone { txn: t, seq });
@@ -875,7 +885,7 @@ impl FlashSale {
         let txn = self.db.txns.get(t);
         let rules = rules(&self.topo.stores[usize::from(txn.store)].cfg);
         let probe = matches!(txn.owner, Caller::Attempt(a) if self.attempts[a as usize].health_probe.is_some());
-        let mode = if probe {
+        let mode = if probe || rules.occ {
             None
         } else if step.locks_row() {
             Some(LockMode::Exclusive)
@@ -904,6 +914,18 @@ impl FlashSale {
             return;
         }
         let waiters = self.db.stock.locks[r].waiters();
+        let lock = &self.db.stock.locks[r];
+        // shortcut: the total is summed over every row per refused-or-queued request (Vitess only),
+        // so a counter is needed if row_per_unit on Vitess ever profiles slow
+        if self.db.stores[self.store_of(t)].hot_row_gate
+            && flavor::hot_row_rejects(lock.holders_count(), waiters, {
+                let locks = &self.db.stock.locks;
+                locks.iter().map(|l| l.waiters()).sum()
+            })
+        {
+            self.abort(ctx, t, AbortReason::HotRowProtection);
+            return;
+        }
         if self.start_check(ctx, t, waiters, checked) {
             return;
         }
@@ -1145,7 +1167,14 @@ impl FlashSale {
             (_, Some((rounds, rtt, _)), Some(_)) => rtt
                 .sample_ns(stream)
                 .saturating_mul(u64::from(rounds) + u64::from(contenders)),
-            _ if commit => commit_time.sample_ns(stream),
+            _ if commit => {
+                let ack = match cfg.replication() {
+                    // sync replication: the commit also waits one lag sample for the replicas' ack
+                    r if r.is_sync() => r.parts().map_or(0, |(_, lag)| lag.sample_ns(stream)),
+                    _ => 0,
+                };
+                commit_time.sample_ns(stream).saturating_add(ack)
+            }
             _ => stmt_time.sample_ns(stream),
         };
         let d = d.saturating_add(
@@ -1256,7 +1285,7 @@ impl FlashSale {
             }
             // a SERIALIZABLE plain read holds its shared lock: a current read, as FOR SHARE
             Step::Read | Step::ReadForUpdate => {
-                let (value, version) = (self.db.stock.rows[r].value, self.db.stock.rows[r].version);
+                let (value, version) = self.current(t, r);
                 let ev = self.emit_db(now, t, EvKind::Read { sku, value });
                 let truth = self.db.stock.truth[k].true_remaining;
                 let txn = self.db.txns.get_mut(t);
@@ -1272,7 +1301,7 @@ impl FlashSale {
             }
             Step::UpdateIfVersion(d) | Step::PutIfVersion(d) => {
                 let (v, ver) = self.read_of(t);
-                if self.db.stock.rows[r].version != ver {
+                if self.current(t, r).1 != ver {
                     // 0 rows: the checkout re-runs the transaction
                     self.abort(ctx, t, AbortReason::OptimisticConflict);
                     return;
@@ -1286,8 +1315,15 @@ impl FlashSale {
             | Step::ProbeDecrement
             | Step::PutDecrementIf
             | Step::PutProbe => {
-                // READ COMMITTED re-evaluates the WHERE on the latest committed row
-                let (v, ver) = (self.db.stock.rows[r].value, self.db.stock.rows[r].version);
+                // READ COMMITTED re-evaluates the WHERE on the latest committed row; during an
+                // Aerospike partition the side-1 clients read their own copy of it
+                let shadow = step == Step::PutDecrementIf
+                    && self.faults.ap.as_mut().and_then(|ap| ap.side()) == Some(true);
+                self.db.txns.get_mut(t).shadow = shadow;
+                let (v, ver) = match self.faults.ap.as_ref().and_then(|ap| ap.value(r)) {
+                    Some(v) if shadow => (v, self.db.stock.rows[r].version),
+                    _ => self.current(t, r),
+                };
                 let ev = self.emit_db(now, t, EvKind::Read { sku, value: v });
                 let truth = self.db.stock.truth[k].true_remaining;
                 let txn = self.db.txns.get_mut(t);
@@ -1312,7 +1348,7 @@ impl FlashSale {
                 txn.claimed = true;
             }
             Step::UpdateIncrement | Step::PutIncrement => {
-                let (v, ver) = (self.db.stock.rows[r].value, self.db.stock.rows[r].version);
+                let (v, ver) = self.current(t, r);
                 let ev = self.emit_db(now, t, EvKind::Write { sku, value: v + 1 });
                 self.db.txns.get_mut(t).write = Some((v + 1, ver, ev));
             }
@@ -1403,6 +1439,16 @@ impl FlashSale {
     }
 
     /// D9: the row a NoSQL stock write of `t`'s current step queues on.
+    /// Stock row `r` as `t`'s statement reads it: the latest committed value, or under
+    /// optimistic concurrency (Aurora DSQL) the txn's snapshot.
+    fn current(&self, t: u32, r: usize) -> (i64, u64) {
+        if rules(&self.topo.stores[self.store_of(t)].cfg).occ {
+            let v = self.db.txns.get(t).view;
+            return (v.value, v.version);
+        }
+        (self.db.stock.rows[r].value, self.db.stock.rows[r].version)
+    }
+
     fn item_row(&self, t: u32) -> Option<u32> {
         let txn = self.db.txns.get(t);
         (self.db.stores[usize::from(txn.store)].items.is_some() && self.step_of(t).puts_stock())
@@ -1656,6 +1702,17 @@ impl FlashSale {
     }
 
     fn commit(&mut self, ctx: &mut Ctx<Event>, t: u32) {
+        // optimistic concurrency: the stock row committed since the snapshot, so 40001
+        let txn = self.db.txns.get(t);
+        if rules(&self.topo.stores[usize::from(txn.store)].cfg).occ
+            && txn.write.is_some()
+            && txn
+                .snapshot
+                .is_some_and(|s| rr_conflict(&s, &self.db.stock.rows[self.row_of(t).0]))
+        {
+            self.abort(ctx, t, AbortReason::SerializationFailure);
+            return;
+        }
         let now = ctx.now().as_ns();
         self.db.commit_seq += 1;
         let seq = self.db.commit_seq;
@@ -2005,9 +2062,20 @@ impl FlashSale {
         let r = self.row_of(t).0;
         let txn = self.db.txns.get_mut(t);
         let read_ev = txn.read.map(|r| r.2);
+        let shadow = txn.shadow;
         let Some((value, read_version, write_ev)) = txn.write.take() else {
             return;
         };
+        if let Some(ap) = &mut self.faults.ap {
+            ap.write(r, value, shadow);
+            if shadow {
+                // the copy is gone once the split heals: a late side-1 write is a lost update
+                if ap.value(r).is_none() {
+                    self.db.stock.truth[0].lost_updates += 1;
+                }
+                return;
+            }
+        }
         let applied =
             self.db
                 .stock

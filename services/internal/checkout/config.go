@@ -22,10 +22,19 @@ type Config struct {
 	Replica   uint32       `json:"replica"`
 	Checkout  CheckoutBox  `json:"checkout"` // the P2a checkout box without id/kind
 	Store     StoreLink    `json:"store"`
-	Payment   *PaymentLink `json:"payment"` // null when the design has no payment_provider link
+	Payment   *PaymentLink `json:"payment"`        // null when the design has no payment_provider link
+	Saga      *SagaLink    `json:"saga,omitempty"` // pay through the order saga: needs Payment too (status checks, captures, refunds)
 	Orders    *OrderLink   `json:"orders,omitempty"`
 	Queue     *QueueLink   `json:"queue,omitempty"`
 	Admission []string     `json:"admission,omitempty"`
+	// StoreDialect picks the SQL store: "" or "pg" (pgx) | "mysql" (database/sql; MySQL, TiDB, Vitess behind ProxySQL) | "memcached" | "dynamodb" (KV stock, orders in Postgres).
+	StoreDialect string `json:"store_dialect,omitempty"`
+	// PinnedShare is the share of new MySQL connections that run SET @failcraft_pin = 1 after connecting: a user
+	// variable pins the session to one backend connection in ProxySQL, defeating its multiplexing.
+	PinnedShare float64 `json:"pinned_share,omitempty"`
+
+	// LB is the load balancer box in front of this replica ("" for the default nginx): the drain reports backend_inflight for it.
+	LB string `json:"lb,omitempty"`
 
 	PodName string `json:"-"` // FAILCRAFT_POD_NAME; seeds the RNG when replica is 0 (Kubernetes)
 	GateKey string `json:"-"` // FAILCRAFT_GATE_KEY; signs admission proofs
@@ -77,6 +86,14 @@ type StoreLink struct {
 	Isolation string          `json:"isolation"`
 }
 
+// SagaLink says where the Temporal server is and how the saga worker reaches this replica back.
+type SagaLink struct {
+	BoxID     string `json:"box_id"`
+	Address   string `json:"address"`
+	Namespace string `json:"namespace"`
+	Callback  string `json:"callback"` // this replica's base URL: the saga's Confirm and Cancel activities call it
+}
+
 // QueueLink identifies the queue used by direct checkout.
 type QueueLink struct {
 	BoxID  string          `json:"box_id"`
@@ -96,7 +113,7 @@ func (c Config) expiryEnabled() bool { return c.Orders != nil && c.Orders.Expiry
 func (c Config) outboxEnabled() bool { return c.Orders != nil && c.Orders.Outbox }
 
 func (c Config) orderIsolation() string {
-	if c.Store.Kind == "cache_kv" && c.Store.Isolation == "" {
+	if (c.Store.Kind == "cache_kv" || c.Store.Kind == "nosql") && c.Store.Isolation == "" {
 		return "read_committed"
 	}
 	return c.Store.Isolation
@@ -141,14 +158,44 @@ func (c Config) validate() error {
 	if _, err := ParseIsolation(c.orderIsolation()); err != nil {
 		return err
 	}
+	if c.PinnedShare < 0 || c.PinnedShare > 1 || (c.PinnedShare > 0 && c.StoreDialect != "mysql") {
+		return errors.New("pinned_share is a share in 0..1 and needs the mysql store dialect")
+	}
+	switch c.StoreDialect {
+	case "", "pg":
+	case "mysql":
+		if c.Store.Kind != "" || c.Queue != nil || c.outboxEnabled() {
+			return errors.New("the mysql store dialect supports SQL stock without a queue or an outbox")
+		}
+		if !slices.Contains([]string{"naive_rmw", "select_for_update", "conditional_update", "optimistic"}, strategy.Kind) {
+			return fmt.Errorf("strategy %s runs for real on MySQL only as naive_rmw, select_for_update, conditional_update or optimistic", strategy.Kind)
+		}
+	case "memcached":
+		if c.Store.Kind != "cache_kv" || strategy.Kind != "kv_decr" {
+			return errors.New("the memcached store dialect needs a cache_kv store with strategy kv_decr")
+		}
+	case "dynamodb":
+		if c.Store.Kind != "nosql" || (strategy.Kind != "conditional_update" && strategy.Kind != "bucketed") {
+			return errors.New("the dynamodb store dialect needs a nosql store with strategy conditional_update or bucketed")
+		}
+	default:
+		return fmt.Errorf("unknown store_dialect %q", c.StoreDialect)
+	}
+	if strategy.Kind == "kv_decr" && c.StoreDialect != "memcached" {
+		return errors.New("strategy kv_decr runs for real on Memcached only")
+	}
 	switch c.Store.Kind {
 	case "", "postgres":
 		if strategy.Kind == "lua_reservation" || c.Queue != nil || c.outboxEnabled() {
 			return errors.New("cache_kv stock is required for Lua reservation, direct queue and outbox checkout")
 		}
 	case "cache_kv":
-		if strategy.Kind != "lua_reservation" {
+		if strategy.Kind != "lua_reservation" && c.StoreDialect != "memcached" {
 			return errors.New("cache_kv checkout requires lua_reservation")
+		}
+	case "nosql":
+		if c.StoreDialect != "dynamodb" {
+			return errors.New("nosql stock runs for real on DynamoDB Local only")
 		}
 	default:
 		return fmt.Errorf("unknown stock store kind %q", c.Store.Kind)
@@ -157,7 +204,7 @@ func (c Config) validate() error {
 		if c.Queue.Name == "" || c.outboxEnabled() {
 			return errors.New("direct queue checkout requires a queue name and cannot also use the outbox")
 		}
-		if _, err := mq.ParseBroker(c.Queue.Broker); err != nil {
+		if err := mq.Validate(c.Queue.Broker); err != nil {
 			return err
 		}
 	}
@@ -180,6 +227,19 @@ func (c Config) validate() error {
 	}
 	if r := k.PaymentRetry; r != nil && !slices.Contains(backoffKinds, r.Backoff.Kind) {
 		return errors.New("unknown payment_retry backoff kind " + r.Backoff.Kind)
+	}
+	if sg := c.Saga; sg != nil {
+		cb, err := url.Parse(sg.Callback)
+		switch {
+		case c.Payment == nil:
+			return errors.New("a saga link needs the saga's payment link")
+		case c.Queue != nil || c.outboxEnabled():
+			return errors.New("saga checkout cannot also use a queue or an outbox")
+		case sg.BoxID == "" || sg.Address == "" || sg.Namespace == "":
+			return errors.New("saga box_id, address and namespace are required")
+		case err != nil || (cb.Scheme != "http" && cb.Scheme != "https") || cb.Host == "":
+			return fmt.Errorf("saga callback %q must be an http(s) URL", sg.Callback)
+		}
 	}
 	if p := c.Payment; p != nil {
 		u, err := url.Parse(p.URL)

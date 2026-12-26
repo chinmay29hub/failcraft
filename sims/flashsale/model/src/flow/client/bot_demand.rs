@@ -33,7 +33,41 @@ impl BotVisit {
         let width = self.to - self.from;
         let from = self.from + width * start;
         let to = (self.from + width * (start + share)).min(self.to);
-        (to > from).then_some(Self { from, to, ..self })
+        let piece = Self { from, to, ..self };
+        (to > from && piece.mass() >= super::MIN_VISIT_MASS).then_some(piece)
+    }
+
+    /// Same cohort and state; only the buyer range may differ.
+    fn key(&self) -> impl Ord + use<> {
+        (
+            self.origin,
+            self.account,
+            self.attempt,
+            self.gap,
+            self.timed_out,
+            self.reset_checkout,
+            self.tarpitted,
+            self.cohort_from.to_bits(),
+            self.cohort_to.to_bits(),
+            self.issued_share.map(f64::to_bits),
+        )
+    }
+
+    /// Joins touching ranges of one cohort, as `DrawVisit::coalesce`: proportional splits leave
+    /// one fragment per slice, and without joining they multiply per retry. Mass is unchanged.
+    pub(in crate::flow) fn coalesce_cohorts(visits: &mut Vec<Self>) {
+        if visits.len() <= super::COALESCE_MIN {
+            return;
+        }
+        visits.sort_by(|a, b| a.key().cmp(&b.key()).then(a.from.total_cmp(&b.from)));
+        visits.dedup_by(|next, last| {
+            let touches = last.key() == next.key()
+                && (next.from - last.to).abs() <= 1e-12 * last.to.abs().max(1.0);
+            if touches {
+                last.to = last.to.max(next.to);
+            }
+            touches
+        });
     }
 
     pub fn clip(self, start: f64, end: f64) -> Option<Self> {

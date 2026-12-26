@@ -10,7 +10,7 @@ use failcraft_engine_core::{
 };
 use failcraft_schema::{
     AbortReason, Arrival, Backoff, Broker, FlashSaleParams, GcPause, HistSummary, KvFlavor,
-    LbAlgorithm, OutboxMode, RejectReason, Replication, Scenario, Seed, StockCheck, StockStrategy,
+    LbAlgorithm, OnZero, OutboxMode, RejectReason, Scenario, Seed, StockCheck, StockStrategy,
 };
 use hdrhistogram::Histogram;
 
@@ -127,6 +127,11 @@ pub enum Event {
         kv: u16,
         replica: u16,
         seq: u32,
+    },
+    /// Sync replication: the replicas acked kv `kv`'s write `ack`; its reply goes out.
+    KvAck {
+        kv: u16,
+        ack: u32,
     },
     /// D21: scenario fault `ix` hits its boxes.
     FaultFire {
@@ -308,6 +313,7 @@ impl Traceable for Event {
             Event::KvDone { kv, cmd } => (17, u32::from(kv), cmd),
             Event::KvReplicate { kv, replica, .. } => (18, u32::from(kv), u32::from(replica)),
             Event::FaultFire { ix } => (19, u32::from(ix), 0),
+            Event::KvAck { kv, ack } => (52, u32::from(kv), ack),
             Event::PayDone { payment, n } => (20, payment, n),
             Event::PayRetry { payment, n } => (21, payment, n),
             Event::Webhook { payment, copy } => (22, payment, copy),
@@ -546,9 +552,19 @@ fn reserve(n: u64) -> usize {
     n.min(1 << 16) as usize
 }
 
+/// Why `route` found no replica.
+enum Route {
+    NoEndpoint,
+    Parked,
+}
+
 pub(crate) struct Lb {
     rr: usize,
     inflight: u32,
+    /// `ring_hash`: virtual-node ring over the LB's target indices.
+    ring: Vec<(u64, u32)>,
+    /// `max_conn_per_backend`: requests waiting for a backend, FIFO, as `(attempt, front, pinned)`.
+    queue: VecDeque<(u32, Target, bool)>,
     /// `box/{id}/lb`: p2c draws.
     pub(crate) stream: Xoshiro256PlusPlus,
 }
@@ -587,6 +603,10 @@ pub struct FlashSale {
     /// `(first_send_ns, buyer)`, sorted: the arrival order and the ranks.
     arrivals: Vec<(u64, u32)>,
     pub(crate) lbs: Vec<Lb>,
+    /// Requests parked across all LBs (`max_conn_per_backend`).
+    lb_queued: u32,
+    /// Smoothed replica latencies; empty unless an LB uses `ewma` or `peak_ewma`.
+    ewma: crate::lb::Ewma,
     pub(crate) checkouts: Vec<Checkout>,
     /// Every checkout replica, checkouts in topology order.
     pub(crate) replicas: Vec<Replica>,
@@ -678,6 +698,8 @@ impl FlashSale {
             orders: Vec::with_capacity(attempts),
             arrivals: Vec::with_capacity(count as usize),
             lbs: Vec::with_capacity(topo.lbs.len()),
+            lb_queued: 0,
+            ewma: crate::lb::Ewma::default(),
             checkouts: Vec::with_capacity(topo.checkouts.len()),
             replicas: Vec::new(),
             gates: Vec::with_capacity(topo.stores.len()),
@@ -1285,11 +1307,15 @@ impl FlashSale {
         target: Target,
         pinned_static: bool,
     ) {
-        let Some(g) = self.route(ctx, a, target, pinned_static) else {
-            self.attempts[a as usize].server_done = true;
-            self.finish_mesh_request(ctx, a, None, false);
-            self.http_result(ctx, a, Outcome::Error);
-            return;
+        let g = match self.route(ctx, a, target, pinned_static) {
+            Ok(g) => g,
+            Err(Route::Parked) => return,
+            Err(Route::NoEndpoint) => {
+                self.attempts[a as usize].server_done = true;
+                self.finish_mesh_request(ctx, a, None, false);
+                self.http_result(ctx, a, Outcome::Error);
+                return;
+            }
         };
         let c = self.replicas[g].checkout;
         if !self.checkout_accepting(c, g) {
@@ -1303,6 +1329,7 @@ impl FlashSale {
             }
             LinkVerdict::Lost => {
                 self.drop_checkout_request(a, g);
+                self.drain_lb_queues(ctx);
                 self.finish_mesh_request(ctx, a, None, false);
             }
             LinkVerdict::Reset => self.fail_checkout_reset(ctx, a, g, c),
@@ -1339,6 +1366,7 @@ impl FlashSale {
 
     fn fail_checkout_reset(&mut self, ctx: &mut Ctx<Event>, a: u32, g: usize, c: usize) {
         self.drop_checkout_request(a, g);
+        self.drain_lb_queues(ctx);
         ctx.metrics
             .inc(self.hd().checkouts[c].errors[metrics::RESET], 1);
         self.truth.emit(
@@ -1379,18 +1407,28 @@ impl FlashSale {
         a: u32,
         mut target: Target,
         mut pinned_static: bool,
-    ) -> Option<usize> {
+    ) -> Result<usize, Route> {
+        let (front, front_pinned) = (target, pinned_static);
         let mut path = [NO_HOP; 4];
         let mut hops = 0;
         let g = loop {
             match target {
                 Target::Lb(l) => {
+                    let Some(j) = self.pick(l, self.attempts[a as usize].buyer) else {
+                        // every backend is at its cap: undo the hops above and wait at this LB
+                        for &h in path.iter().take(hops) {
+                            self.lbs[usize::from(h)].inflight -= 1;
+                        }
+                        self.lbs[l].queue.push_back((a, front, front_pinned));
+                        self.lb_queued += 1;
+                        self.lb_queue_gauge(ctx, l);
+                        return Err(Route::Parked);
+                    };
                     pinned_static = false;
                     path[hops] = l as u16; // validation caps chains at 4 LBs
                     hops += 1;
                     self.lbs[l].inflight += 1;
                     ctx.metrics.inc(self.hd().lb_forwarded[l], 1);
-                    let j = self.pick(l);
                     target = self.topo.lbs[l].targets[j];
                 }
                 Target::Replica { checkout, replica } => {
@@ -1424,7 +1462,7 @@ impl FlashSale {
                         1,
                     );
                     self.note_checkout(a, checkout, false);
-                    return None;
+                    return Err(Route::NoEndpoint);
                 }
                 Target::Gateway(g) => {
                     self.open_hop(ctx, a, HopKind::Gateway(g));
@@ -1440,35 +1478,92 @@ impl FlashSale {
         at.replica = g as u32;
         at.lb_path = path;
         self.note_checkout(a, self.replicas[g].checkout, true);
-        Some(g)
+        Ok(g)
     }
 
-    /// Target index chosen by LB `l`.
-    fn pick(&mut self, l: usize) -> usize {
+    /// Target index chosen by LB `l` for `buyer`; `None` when `max_conn_per_backend` leaves
+    /// no backend free. Without a cap every target is free, so the draws are unchanged.
+    fn pick(&mut self, l: usize, buyer: u32) -> Option<usize> {
         let lb = &self.topo.lbs[l];
         let n = lb.targets.len();
+        let cap = lb.max_conn;
+        let free = |s: &Self, j: usize| cap.is_none_or(|c| s.inflight(lb.targets[j]) < c);
+        let least = |s: &Self| {
+            // min_by_key keeps the first minimum: ties go to the lowest index
+            (0..n)
+                .filter(|&j| free(s, j))
+                .min_by_key(|&j| s.inflight(lb.targets[j]))
+        };
         match lb.algorithm {
             LbAlgorithm::RoundRobin => {
-                let j = self.lbs[l].rr;
+                let start = self.lbs[l].rr;
+                let j = (0..n).map(|k| (start + k) % n).find(|&j| free(self, j))?;
                 self.lbs[l].rr = (j + 1) % n;
-                j
+                Some(j)
             }
-            // min_by_key keeps the first minimum: ties go to the lowest index
-            LbAlgorithm::LeastConn => (0..n)
-                .min_by_key(|&j| self.inflight(lb.targets[j]))
-                .unwrap_or(0),
-            LbAlgorithm::P2c if n == 1 => 0,
-            LbAlgorithm::P2c => {
+            LbAlgorithm::LeastConn => least(self),
+            LbAlgorithm::P2c | LbAlgorithm::Ewma | LbAlgorithm::PeakEwma if n == 1 => {
+                free(self, 0).then_some(0)
+            }
+            LbAlgorithm::P2c | LbAlgorithm::Ewma | LbAlgorithm::PeakEwma => {
                 let rng = &mut self.lbs[l].stream;
                 let x = (rng.next_u64() % n as u64) as usize;
                 let y = (rng.next_u64() % n as u64) as usize;
                 let (lo, hi) = (x.min(y), x.max(y));
-                if self.inflight(lb.targets[hi]) < self.inflight(lb.targets[lo]) {
+                let load = |s: &Self, j: usize| {
+                    let t = lb.targets[j];
+                    if lb.algorithm == LbAlgorithm::P2c {
+                        f64::from(s.inflight(t))
+                    } else {
+                        let e = match t {
+                            Target::Replica { checkout, replica } => s
+                                .ewma
+                                .score(s.checkouts[checkout].first_replica + replica as usize),
+                            _ => 0.0,
+                        };
+                        e * f64::from(s.inflight(t) + 1)
+                    }
+                };
+                let pick = if load(self, hi) < load(self, lo) {
                     hi
                 } else {
                     lo
+                };
+                if free(self, pick) {
+                    Some(pick)
+                } else {
+                    least(self)
                 }
             }
+            LbAlgorithm::RingHash => crate::lb::ring_walk(&self.lbs[l].ring, buyer)
+                .map(|j| j as usize)
+                .find(|&j| free(self, j)),
+        }
+    }
+
+    /// Release waiting requests, oldest first, while their LB has a free backend.
+    pub(crate) fn drain_lb_queues(&mut self, ctx: &mut Ctx<Event>) {
+        if self.lb_queued == 0 {
+            return;
+        }
+        for l in 0..self.lbs.len() {
+            while let Some(&(a, t, p)) = self.lbs[l].queue.front() {
+                let lb = &self.topo.lbs[l];
+                let cap = lb.max_conn.unwrap_or(u32::MAX);
+                if !lb.targets.iter().any(|&t| self.inflight(t) < cap) {
+                    break;
+                }
+                self.lbs[l].queue.pop_front();
+                self.lb_queued -= 1;
+                self.lb_queue_gauge(ctx, l);
+                self.send_to(ctx, a, t, p);
+            }
+        }
+    }
+
+    fn lb_queue_gauge(&self, ctx: &mut Ctx<Event>, l: usize) {
+        if let Some(g) = self.hd().lb_queue[l] {
+            ctx.metrics.set_gauge(g, self.lbs[l].queue.len() as f64);
         }
     }
 
@@ -1621,11 +1716,20 @@ impl FlashSale {
         const SKU: u16 = 0; // P2a: every buyer buys SKU 0
         let kv = self.topo.stock_store;
         let op = match self.topo.stores[kv].cfg.strategy() {
-            StockStrategy::KvDecr {} => KvOp::Decr { sku: SKU },
+            StockStrategy::KvDecr { .. } => KvOp::Decr { sku: SKU },
             // the capability matrix admits lua_reservation and kv_decr only
             _ => KvOp::Reserve { sku: SKU },
         };
         self.kv_send(ctx, kv, a, op);
+    }
+
+    /// Whether stock reply value `v` won a unit. `on_zero: sold_out`: Memcached's 0 reply refuses
+    /// the buyer of the last unit.
+    pub(crate) fn kv_won(&self, v: i64) -> bool {
+        match self.topo.stores[self.topo.stock_store].cfg.strategy() {
+            StockStrategy::KvDecr { on_zero } => v > 0 || (v == 0 && *on_zero != OnZero::SoldOut),
+            _ => v == 1,
+        }
     }
 
     /// D13: the kv answered the reservation. A won unit is the attempt's claim (D3, made as the
@@ -1639,11 +1743,15 @@ impl FlashSale {
             unreachable!("stock commands are never busy")
         };
         let (c, kv) = (self.locate(a).0, self.topo.stock_store);
-        let decr = matches!(
-            self.topo.stores[kv].cfg.strategy(),
-            StockStrategy::KvDecr {}
+        let strategy = self.topo.stores[kv].cfg.strategy();
+        let decr = matches!(strategy, StockStrategy::KvDecr { .. });
+        let sold_out_on_zero = matches!(
+            strategy,
+            StockStrategy::KvDecr {
+                on_zero: OnZero::SoldOut
+            }
         );
-        let won = if decr { v >= 0 } else { v == 1 };
+        let won = self.kv_won(v);
         let (now, buyer) = (ctx.now().as_ns(), self.attempts[a as usize].buyer);
         let (kv_box, value) = (self.topo.stores[kv].box_ix as u16, self.stock_value(SKU));
         let sku = SKU as u16;
@@ -1657,7 +1765,7 @@ impl FlashSale {
         ctx.metrics
             .inc(if won { h.reserved } else { h.sold_out }, 1);
         if won {
-            self.db.stock.truth[SKU].true_remaining -= 1;
+            // truth already dropped when the command ran (see `kv_done`)
             self.sku_gauges(ctx, SKU);
             if let Some(q) = self.topo.checkouts[c].queue {
                 self.publish(
@@ -1677,7 +1785,8 @@ impl FlashSale {
             }
             return;
         }
-        if decr {
+        // a clamped Memcached `decr` changed nothing for a refused buyer: nothing to give back
+        if decr && !sold_out_on_zero {
             self.kv_send(ctx, kv, NONE, KvOp::Incr { sku });
         }
         let truth = self.db.stock.truth[SKU].true_remaining;
@@ -1811,6 +1920,7 @@ impl FlashSale {
             // D9: retried with the checkout policy
             AbortReason::Throttled => metrics::THROTTLED,
             AbortReason::CasTimeout => metrics::CAS_TIMEOUT,
+            AbortReason::HotRowProtection => metrics::HOT_ROW,
             // D12: retried exactly like 40001
             AbortReason::Fencing => metrics::FENCING,
             AbortReason::ConnectionReset => metrics::RESET,
@@ -1832,7 +1942,12 @@ impl FlashSale {
             }
         };
         let h = &self.hd().checkouts[c];
-        let (error, retries) = (h.errors[code], h.retries);
+        let error = if code == metrics::HOT_ROW {
+            h.hot_row.expect("hot_row registered with a Vitess store")
+        } else {
+            h.errors[code]
+        };
+        let retries = h.retries;
         ctx.metrics.inc(error, 1);
         let retry = &self.topo.checkouts[c].cfg.retry;
         let at = &mut self.attempts[a as usize];
@@ -1893,7 +2008,7 @@ impl FlashSale {
     /// D15: checkout `c`'s `payment_retry.backoff` before its `n`-th payment retry, from the
     /// same retry stream.
     pub(crate) fn pay_backoff_ns(&mut self, c: usize, a: u32, n: u32) -> u64 {
-        let b = &self.topo.checkouts[c].cfg.payment_retry.backoff;
+        let b = &self.topo.checkouts[c].payment_retry.backoff;
         let prev = self.attempts[a as usize].last_backoff_ns;
         let d = backoff_ns(b, n, prev, &mut self.checkouts[c].retry);
         self.attempts[a as usize].last_backoff_ns = d;
@@ -1968,6 +2083,11 @@ impl FlashSale {
             },
             Effect::Done { caller, end } => match caller {
                 Caller::Attempt(attempt) => {
+                    if matches!(end, End::Aborted(AbortReason::ConnectionLost)) {
+                        // a store fault ended the txn under a pending AppDone: make it stale, or
+                        // `handle` mistakes it for the pre-check's (txn == NONE) and reconnects
+                        self.attempts[attempt as usize].r#gen += 1;
+                    }
                     // D5 step 3: the connection goes back to the pool, FIFO.
                     self.release_attempt_conn(ctx, attempt);
                     if self.attempts[attempt as usize].health_probe.is_some() {
@@ -2073,6 +2193,11 @@ impl FlashSale {
     /// Re-acquires a connection for the compensating transaction `phase`, which takes the
     /// order: nothing else settles it from now on (D15).
     pub(crate) fn compensate(&mut self, ctx: &mut Ctx<Event>, a: u32, phase: TxnKind) {
+        if phase == TxnKind::Restore
+            && let Some(g) = self.topo.checkouts[self.locate(a).0].saga
+        {
+            ctx.metrics.inc(self.hd().sagas[g][1], 1);
+        }
         let at = &mut self.attempts[a as usize];
         at.phase = phase;
         at.db_tries = 0;
@@ -2166,6 +2291,12 @@ impl FlashSale {
         }
         self.replicas[g].inflight -= 1;
         self.attempts[a as usize].server_done = true;
+        if self.ewma.enabled() && path[0] != NO_HOP {
+            let peak = self.topo.lbs[usize::from(path[0])].algorithm == LbAlgorithm::PeakEwma;
+            let now = ctx.now().as_ns();
+            let sample = now - self.attempts[a as usize].sent_ns;
+            self.ewma.observe(g, sample, now, peak);
+        }
         for l in path.into_iter().take_while(|&l| l != NO_HOP) {
             self.lbs[usize::from(l)].inflight -= 1;
         }
@@ -2180,6 +2311,7 @@ impl FlashSale {
             self.thread_granted(ctx, next);
         }
         self.finish_mesh_request(ctx, a, Some(o), true);
+        self.drain_lb_queues(ctx);
         self.http_result(ctx, a, o);
         while waiter != NONE {
             let next = self.attempts[waiter as usize].next_waiter;
@@ -2303,6 +2435,12 @@ impl Model for FlashSale {
             self.lbs.push(Lb {
                 rr: 0,
                 inflight: 0,
+                ring: if lb.algorithm == LbAlgorithm::RingHash {
+                    crate::lb::build_ring(lb.targets.len())
+                } else {
+                    Vec::new()
+                },
+                queue: VecDeque::with_capacity(if lb.max_conn.is_some() { 256 } else { 0 }),
                 stream: ctx.stream(&key(lb.box_ix, "lb")),
             });
         }
@@ -2339,6 +2477,14 @@ impl Model for FlashSale {
                 });
             }
         }
+        if self
+            .topo
+            .lbs
+            .iter()
+            .any(|l| matches!(l.algorithm, LbAlgorithm::Ewma | LbAlgorithm::PeakEwma))
+        {
+            self.ewma = crate::lb::Ewma::new(self.replicas.len());
+        }
         let per_store = reserve(count / self.topo.stores.len().max(1) as u64);
         for store in &self.topo.stores {
             // D9: a NoSQL store has no connection limit
@@ -2359,10 +2505,10 @@ impl Model for FlashSale {
                 StoreCfg::CacheKv(c) => Some(c),
                 _ => None,
             };
-            let replicas = match store.cfg.replication() {
-                Replication::Async { replicas, .. } if kv_cfg.is_none() => Some(Replicas::new(
+            let replicas = match store.cfg.replication().parts() {
+                Some((replicas, _)) if kv_cfg.is_none() => Some(Replicas::new(
                     &self.db.stock,
-                    (0..*replicas)
+                    (0..replicas)
                         .map(|r| ctx.stream(&key(store.box_ix, &format!("replica/{r}"))))
                         .collect(),
                 )),
@@ -2371,10 +2517,10 @@ impl Model for FlashSale {
             self.read_replicas.push(replicas);
             let kv = kv_cfg.map(|c| {
                 let stock = self.scenario.skus.iter().map(|s| s.stock as i64).collect();
-                let reps = match &c.replication {
-                    Replication::Async { replicas, .. } => replica_streams(*replicas),
-                    Replication::None {} => Vec::new(),
-                };
+                let reps = c
+                    .replication
+                    .parts()
+                    .map_or_else(Vec::new, |(n, _)| replica_streams(n));
                 let memcached = c.flavor == KvFlavor::Memcached;
                 let stream = ctx.stream(&key(store.box_ix, "kv"));
                 Kv::new(stock, memcached, stream, reps, per_store)
@@ -2522,7 +2668,7 @@ impl Model for FlashSale {
         let sku_ids: Vec<_> = self.scenario.skus.iter().map(|s| s.id.clone()).collect();
         self.h = Some(Handles::register(&mut ctx.metrics, &self.topo, &sku_ids));
         self.edge.init(ctx, &self.topo);
-        self.faults.init(ctx, &self.topo.faults);
+        self.faults.init(ctx, &self.topo.faults, &self.topo.box_ids);
         for sku in 0..sku_ids.len() {
             self.sku_gauges(ctx, sku);
         }
@@ -2585,6 +2731,7 @@ impl Model for FlashSale {
                 self.kv_replicate_apply(usize::from(kv), usize::from(replica), seq)
             }
             Event::FaultFire { ix } => self.fire_fault(ctx, usize::from(ix)),
+            Event::KvAck { kv, ack } => self.kv_ack(usize::from(kv), ack),
             Event::PayDone { payment, n } => self.pay_done(ctx, payment, n),
             Event::PayRetry { payment, n } => self.pay_retry(ctx, payment, n),
             Event::Webhook { payment, copy } => self.webhook(ctx, payment, copy),

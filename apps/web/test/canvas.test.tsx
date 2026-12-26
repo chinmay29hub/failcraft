@@ -103,7 +103,9 @@ test("small screens get a read-only canvas", async () => {
   expect(screen.queryByRole("button", { name: /Add smart box/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Auto layout" })).not.toBeInTheDocument();
   expect(
-    screen.getByText("Editing needs a wider screen. You can still run and inspect."),
+    screen.getByText(
+      "Editing the layout needs a wider screen. You can still switch strategy, run and inspect.",
+    ),
   ).toBeVisible();
   await waitFor(() =>
     expect(document.querySelectorAll(".react-flow__node").length).toBeGreaterThan(0),
@@ -147,29 +149,38 @@ test("reduced motion mounts no token layer", async () => {
   expect(screen.queryByText(/requests$/)).toBeNull();
 });
 
+// The token layer mounts after a 2.5s settle delay.
+const SETTLE = { timeout: 4000 };
+
 test("the legend shows the dot weight once the layer is ready", async () => {
   render(ui(storeWithTokens(4)));
-  expect(await screen.findByText("1 dot = 4 requests")).toBeInTheDocument();
+  expect(await screen.findByText("1 dot = 4 requests", {}, SETTLE)).toBeInTheDocument();
   expect(screen.getByTestId("token-layer")).toBeInTheDocument();
 });
 
 test("one request per dot shows a plain legend", async () => {
   render(ui(storeWithTokens(1)));
-  expect(await screen.findByText("requests")).toBeInTheDocument();
+  expect(await screen.findByText("requests", {}, SETTLE)).toBeInTheDocument();
 });
 
 test("no legend while the first frames have not arrived", async () => {
   const store = createWorkspaceStore(presetDoc());
   store.getState().runStarted(store.getState().doc.request, "r1");
   render(ui(store));
-  expect(await screen.findByTestId("token-layer")).toHaveAttribute("data-state", "ready");
+  expect(await screen.findByTestId("token-layer", {}, SETTLE)).toHaveAttribute(
+    "data-state",
+    "ready",
+  );
   expect(screen.queryByText(/requests$/)).toBeNull();
 });
 
 test("no legend when the token layer is unavailable", async () => {
   layer.state = "unavailable";
   render(ui(storeWithTokens(4)));
-  expect(await screen.findByTestId("token-layer")).toHaveAttribute("data-state", "unavailable");
+  expect(await screen.findByTestId("token-layer", {}, SETTLE)).toHaveAttribute(
+    "data-state",
+    "unavailable",
+  );
   expect(screen.queryByText(/requests$/)).toBeNull();
 });
 

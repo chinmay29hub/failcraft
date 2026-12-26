@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 import { boxes, sitemapPaths, stories } from "./content";
-import { naive, runAndWait } from "./helpers";
+import { canvasReady, naive, runAndWait } from "./helpers";
 
 test.skip(({ browserName }) => browserName !== "chromium", "axe runs once");
 
@@ -62,7 +62,7 @@ test("Compare has no WCAG A/AA violations", async ({ page }) => {
 test("Experiments has no WCAG A/AA violations after a sweep", async ({ page }) => {
   await page.goto(naive);
   await page.getByRole("tab", { name: "Experiments" }).click();
-  await page.getByRole("button", { name: "Add parameter" }).click();
+  // The tab opens with Parameter 1 already added.
   await page.getByLabel("Parameter 1").selectOption("box:checkout:replicas");
   await page.getByRole("button", { name: "Run sweep" }).click();
   const finished = page.getByRole("status").filter({ hasText: "Sweep finished" });
@@ -96,7 +96,8 @@ test("the designs dialog has no WCAG A/AA violations", async ({ page }) => {
   await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("button").click();
   await page.getByRole("menuitem", { name: "Manage designs…" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
-  await expectWorkspaceAccessible(page);
+  // The page behind the modal is aria-hidden and dimmed by the overlay: audit the dialog itself.
+  await expectAccessible(page, ".react-flow__attribution, [aria-hidden='true']");
 });
 
 test("the first Tab reaches the skip link", async ({ page }) => {
@@ -134,5 +135,76 @@ test.describe("reflow at 320px", () => {
         320,
       );
     });
+  }
+});
+
+test("heading levels never skip on the main pages", async ({ page }) => {
+  for (const path of [
+    "/",
+    "/scenarios/",
+    `/stories/${stories()[0].slug}/`,
+    "/docs/",
+    "/sim/flashsale/",
+  ]) {
+    await page.goto(path, { waitUntil: "networkidle" });
+    const { violations } = await new AxeBuilder({ page })
+      .withRules(["heading-order", "page-has-heading-one", "landmark-one-main", "region"])
+      .exclude(".react-flow__attribution")
+      .analyze();
+    expect(
+      violations.map((v) => `${path} ${v.id}: ${v.nodes.map((n) => n.target).join(" ")}`),
+    ).toEqual([]);
+  }
+});
+
+for (const tab of ["Runs", "Calibration"])
+  test(`${tab} tab has no WCAG A/AA violations`, async ({ page }) => {
+    await page.goto(naive);
+    await runAndWait(page);
+    await page.getByRole("tab", { name: tab }).click();
+    await expectAccessible(page, ".react-flow__attribution");
+  });
+
+test("the share dialog is accessible, traps focus and returns it on close", async ({ page }) => {
+  await page.goto(naive);
+  await canvasReady(page);
+  const share = page.getByRole("button", { name: "Share", exact: true });
+  await share.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expectAccessible(page, ".react-flow__attribution, [aria-hidden='true']");
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press("Tab");
+    expect(await dialog.evaluate((d) => d.contains(document.activeElement))).toBe(true);
+  }
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(share).toBeFocused();
+});
+
+test("run status is announced politely", async ({ page }) => {
+  await page.goto(naive);
+  await runAndWait(page);
+  await expect(page.locator('[role="status"], [aria-live="polite"]').first()).toBeAttached();
+});
+
+test.describe("reflow at 320px, audited", () => {
+  test.use({ viewport: { width: 320, height: 640 } });
+  for (const path of ["/", "/scenarios/", "/docs/", "/sim/flashsale/"])
+    test(`axe finds no violations on ${path} at 320px`, async ({ page }) => {
+      await page.goto(path, { waitUntil: "networkidle" });
+      await expectAccessible(page, ".react-flow__attribution");
+    });
+});
+
+test("keyboard focus is visible on links and buttons", async ({ page }) => {
+  await page.goto("/");
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press("Tab");
+    const ring = await page.evaluate(() => {
+      const s = getComputedStyle(document.activeElement as Element);
+      return s.outlineStyle !== "none" || s.boxShadow !== "none";
+    });
+    expect(ring).toBe(true);
   }
 });

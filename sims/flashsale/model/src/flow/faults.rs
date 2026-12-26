@@ -57,7 +57,7 @@ impl Timeline {
                     | Role::StockStore
                     | Role::OrderStore
                     | Role::QueueConsumer
-            ) || matches!(f.kind, FaultKind::Failover {})
+            ) || matches!(f.kind, FaultKind::Failover {} | FaultKind::Partition { .. })
             {
                 continue;
             }
@@ -68,7 +68,7 @@ impl Timeline {
                 | FaultKind::Pause { duration_ms } => Some(duration_ms),
                 FaultKind::Kill { duration_ms } => duration_ms,
                 FaultKind::Restart { duration_ms } => Some(duration_ms.unwrap_or(0)),
-                FaultKind::Failover {} => unreachable!(),
+                FaultKind::Failover {} | FaultKind::Partition { .. } => unreachable!(),
             };
             if let Some(duration) = duration {
                 events.push((f.at_ns + u64::from(duration) * MS, id, false));
@@ -176,7 +176,7 @@ impl Timeline {
                         state.down = start && duration_ms.is_some_and(|d| d > 0);
                         state.disruption += usize::from(start);
                     }
-                    FaultKind::Failover {} => {}
+                    FaultKind::Failover {} | FaultKind::Partition { .. } => {}
                 }
             }
             if start && sql_fault(f) && interrupts_transactions(f) {

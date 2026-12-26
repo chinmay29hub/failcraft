@@ -27,7 +27,8 @@ sources:
 - TiDB: hot Raft leader, write conflicts, dependency on the PD timestamp service.
 - Vitess: hot-row protection (5 concurrent, 20 queued per row, 1,000 total) and transaction-pool exhaustion.
 - CockroachDB: SERIALIZABLE with mandatory client retries.
-- Model only: Aurora (replica lag under 100 ms, failover 30 to 60 s), Aurora DSQL (optimistic, no row locks, so retry amplification on hot rows), AlloyDB, Spanner (commit-wait).
+- Flavors in the model: `yugabyte`, `tidb`, `vitess` (MySQL rules; a row that already has 25 transactions, or a tablet with 1,000 waiting in total, rejects the next with `hot_row_protection`; the flow engine truncates the row's lock queue at 25), `cockroachdb` (serializable only), `aurora` (Postgres rules, plus one reader with a uniform 0 to 100 ms lag and a `failover` fault that takes the writer down for a uniform 30 to 60 s; the flow engine uses the 45 s mean), `aurora_dsql` (repeatable read only; optimistic: statements take no row locks and read the transaction's snapshot, and a write aborts at commit with `40001` when its stock row committed since the snapshot, which the checkout retries), `spanner` (serializable; `commit_wait` extends every commit while locks are held).
+- Model only: Aurora (replica lag under 100 ms, failover 30 to 60 s), Aurora DSQL (optimistic, no row locks, so retry amplification on hot rows), AlloyDB, Spanner (commit-wait). The exact engine models Aurora DSQL's optimistic commit conflicts (abort at commit, no lock waits); the flow engine has no DSQL conflict approximation yet, so Aurora DSQL contention is only visible on the exact engine.
 
 ## Settings
 

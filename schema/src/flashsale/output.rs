@@ -181,6 +181,7 @@ pub enum AbortReason {
     Deadlock,
     Throttled,
     CasTimeout,
+    HotRowProtection,
     Fencing,
     ConnectionReset,
     Unavailable,

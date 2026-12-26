@@ -61,6 +61,8 @@ func run(port string) error {
 		ValkeyAddr:     os.Getenv("FAILCRAFT_VALKEY"),
 		ValkeyPassword: os.Getenv("FAILCRAFT_VALKEY_PASSWORD"),
 		AMQPURL:        os.Getenv("FAILCRAFT_AMQP"),
+		MemcachedAddr:  os.Getenv("FAILCRAFT_MEMCACHED"),
+		DynamoEndpoint: os.Getenv("FAILCRAFT_DYNAMODB"),
 	})
 	if err != nil {
 		return err

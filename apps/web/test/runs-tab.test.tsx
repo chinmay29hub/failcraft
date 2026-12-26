@@ -22,7 +22,7 @@ const passing = {
     checks: [{ id: "oversold", status: "pass", value: 0, witnesses: [] }],
   },
 };
-const noChecks = { ...summary, sim_summary: undefined };
+const noChecks = { ...summary, output_hash: "n".repeat(16), sim_summary: undefined };
 const hour = 3_600_000;
 
 async function seed() {
@@ -59,15 +59,19 @@ test("runs tab shows text check status and the full hash, and Open calls back", 
 test("Delete asks for confirmation", async () => {
   await seed();
   const user = userEvent.setup();
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   render(withStore(<RunsTab onOpen={vi.fn()} onOpenDesign={vi.fn()} />));
   const [, first] = await screen.findAllByRole("row");
   await user.click(within(first).getByRole("button", { name: /^Delete/ }));
-  expect(confirm).toHaveBeenCalledWith("Delete this run?");
+  const dialog = await screen.findByRole("dialog", { name: "Delete?" });
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
   expect(await storage.listRuns(SIM_ID)).toHaveLength(3);
 
-  confirm.mockReturnValue(true);
   await user.click(within(first).getByRole("button", { name: /^Delete/ }));
+  await user.click(
+    within(await screen.findByRole("dialog", { name: "Delete?" })).getByRole("button", {
+      name: "Delete",
+    }),
+  );
   await waitFor(() => expect(screen.getAllByRole("row")).toHaveLength(3));
   expect((await storage.listRuns(SIM_ID)).map((r) => r.id)).toEqual(["passing", "bare"]);
 });
@@ -259,4 +263,32 @@ test("a run saved while the tab is open appears without reopening it", async () 
   await screen.findByText(/No runs yet/);
   await storage.saveRun(runRecord({ id: "late" }));
   expect(await screen.findByTestId("run-hash")).toBeInTheDocument();
+});
+
+test("50 runs with a very long name render as 50 rows with reachable actions", async () => {
+  const long = "x".repeat(200);
+  for (let i = 0; i < 50; i++)
+    await storage.saveRun(
+      runRecord({
+        id: `r${i}`,
+        name: i === 0 ? long : `run-${i}`,
+        createdAt: i,
+        summary: { ...summary, output_hash: String(i).padStart(16, "0") },
+      }),
+    );
+  render(withStore(<RunsTab onOpen={vi.fn()} onOpenDesign={vi.fn()} />));
+  await waitFor(() => expect(screen.getAllByRole("row")).toHaveLength(51));
+  expect(screen.getByRole("button", { name: new RegExp(`^Delete run ${long}`) })).toBeVisible();
+});
+
+test("a file that is not a run or design shows an error and adds nothing", async () => {
+  const user = userEvent.setup();
+  const { container } = render(withStore(<RunsTab onOpen={vi.fn()} onOpenDesign={vi.fn()} />));
+  await screen.findByText(/No runs yet/);
+  await user.upload(
+    container.querySelector("input[type=file]") as HTMLInputElement,
+    new File(["not json"], "bad.json", { type: "application/json" }),
+  );
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(await storage.listRuns(SIM_ID)).toHaveLength(0);
 });

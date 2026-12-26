@@ -50,11 +50,57 @@ export const CAPABILITY_ROWS: CapabilityRow[] = [
     ],
     isolations: ["read_committed", "repeatable_read"],
   },
+  {
+    kind: "distributed_sql",
+    flavor: "vitess",
+    strategies: ["naive_rmw", "select_for_update", "optimistic", "conditional_update"],
+    isolations: ["read_committed", "repeatable_read"],
+  },
+  {
+    kind: "distributed_sql",
+    flavor: "cockroachdb",
+    strategies: ["naive_rmw", "select_for_update", "optimistic", "conditional_update"],
+    isolations: ["serializable"],
+  },
+  {
+    kind: "distributed_sql",
+    flavor: "aurora",
+    strategies: [...SQL_STRATEGIES, "advisory_lock"],
+    isolations: ALL_ISOLATIONS,
+  },
+  {
+    kind: "distributed_sql",
+    flavor: "aurora_dsql",
+    strategies: ["optimistic", "conditional_update", "select_for_update"],
+    isolations: ["repeatable_read"],
+  },
+  {
+    kind: "distributed_sql",
+    flavor: "spanner",
+    strategies: ["naive_rmw", "select_for_update", "optimistic", "conditional_update"],
+    isolations: ["serializable"],
+  },
+  { kind: "nosql", flavor: "aerospike_ap", strategies: ["conditional_update"], isolations: [] },
   { kind: "nosql", flavor: "dynamodb", strategies: NOSQL_STRATEGIES, isolations: [] },
   { kind: "nosql", flavor: "cassandra_lwt", strategies: NOSQL_STRATEGIES, isolations: [] },
   { kind: "cache_kv", flavor: "valkey", strategies: SCRIPTED_KV_STRATEGIES, isolations: [] },
   { kind: "cache_kv", flavor: "redis", strategies: SCRIPTED_KV_STRATEGIES, isolations: [] },
   { kind: "cache_kv", flavor: "memcached", strategies: ["kv_decr"], isolations: [] },
+];
+
+/** Mirrors `LB_CAPABILITIES`: algorithms per load-balancer software, and `maxconn` support. */
+export const LB_CAPABILITIES: Record<string, { algorithms: string[]; maxConn: boolean }> = {
+  nginx: { algorithms: ["round_robin", "least_conn", "p2c", "ring_hash"], maxConn: false },
+  haproxy: { algorithms: ["round_robin", "least_conn", "p2c", "ring_hash"], maxConn: true },
+  envoy: { algorithms: ["round_robin", "p2c", "ring_hash"], maxConn: false },
+  traefik: { algorithms: ["round_robin", "p2c"], maxConn: false },
+  apisix: { algorithms: ["round_robin", "least_conn", "ring_hash", "ewma"], maxConn: false },
+};
+
+/** `peak_ewma` has no real software (model only), so every tech accepts it. */
+export const supportedAlgorithms = (tech: string): string[] => [
+  ...(LB_CAPABILITIES[tech]?.algorithms ?? []),
+  "peak_ewma",
 ];
 
 export const STORE_CAPABILITIES: Partial<

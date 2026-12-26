@@ -6,8 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -22,12 +20,12 @@ const (
 // payment timeout_ms. When not the owner, respond with (status, rep).
 func (s *Server) claim(ctx context.Context, key string) (owner bool, status int, rep reply) {
 	c, cancel := context.WithTimeout(ctx, s.dbTimeout)
-	tag, err := s.pool.Exec(c, sqlClaim, key)
+	owned, err := s.side.claim(c, key)
 	cancel()
 	if err != nil {
 		return false, http.StatusServiceUnavailable, reply{Outcome: "error", Code: codeOf(err)}
 	}
-	if tag.RowsAffected() == 1 {
+	if owned {
 		return true, 0, reply{}
 	}
 	wait := s.dbTimeout
@@ -36,13 +34,11 @@ func (s *Server) claim(ctx context.Context, key string) (owner bool, status int,
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		var st string
-		var body []byte
 		c, cancel := context.WithTimeout(ctx, s.dbTimeout)
-		err := s.pool.QueryRow(c, sqlPeek, key).Scan(&st, &status, &body)
+		st, status, body, err := s.side.peek(c, key)
 		cancel()
 		switch {
-		case errors.Is(err, pgx.ErrNoRows): // the owner failed and deleted it
+		case errors.Is(err, errNoRow): // the owner failed and deleted it
 			return false, http.StatusServiceUnavailable, reply{Outcome: "error", Code: "idempotency_owner_failed"}
 		case err != nil:
 			return false, http.StatusServiceUnavailable, reply{Outcome: "error", Code: codeOf(err)}
@@ -62,10 +58,11 @@ func (s *Server) claim(ctx context.Context, key string) (owner bool, status int,
 // finish preserves business outcomes and unconfirmed claims to replay. A definite failure forgets
 // the key so the next attempt can re-execute (P2a D8).
 func (s *Server) finish(key string, status int, rep reply) {
-	sql, args := sqlForget, []any{key}
-	if rep.Outcome != "error" || unconfirmedClaim(rep.Code) {
-		body, _ := json.Marshal(rep) // a flat struct of strings and ints cannot fail
-		sql, args = sqlDone, []any{key, status, body}
-	}
-	_ = s.land(func(c context.Context) error { _, err := s.pool.Exec(c, sql, args...); return err })
+	_ = s.land(func(c context.Context) error {
+		if rep.Outcome != "error" || unconfirmedClaim(rep.Code) {
+			body, _ := json.Marshal(rep) // a flat struct of strings and ints cannot fail
+			return s.side.done(c, key, status, body)
+		}
+		return s.side.forget(c, key)
+	})
 }

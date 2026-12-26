@@ -31,7 +31,7 @@ export function EventsPanel() {
   const anyEvents = parsed && CHECK_ORDER.some((id) => witnessGroups(parsed, id).length > 0);
 
   return (
-    <Card>
+    <Card className="min-w-0">
       <div className="flex h-[60px] items-center justify-between gap-3 border-b px-6">
         <h2 className="text-base leading-6 font-semibold tracking-[-0.32px]">
           {focus ? CHECK_WHY[focus.check] : "Causal events"}
@@ -40,7 +40,7 @@ export function EventsPanel() {
       </div>
       {group && focus ? (
         <>
-          <div className="flex items-center justify-between gap-3 border-b px-6 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-2">
             <span className="text-[13px] text-gray-900 tabular-nums">
               Violation {g + 1} of {groups.length}
             </span>
@@ -58,7 +58,8 @@ export function EventsPanel() {
               </Button>
             </div>
           </div>
-          <div className="overflow-x-auto">
+          {/* biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need to scroll the table on narrow screens. */}
+          <section className="overflow-x-auto" aria-label="Events behind the check" tabIndex={0}>
             <table className="block w-full min-w-[640px] font-mono text-[13px]">
               <caption className="sr-only">Events behind: {CHECK_WHY[focus.check]}</caption>
               <thead className="sr-only">
@@ -86,7 +87,7 @@ export function EventsPanel() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </section>
         </>
       ) : (
         <p className="px-6 py-8 text-gray-900">

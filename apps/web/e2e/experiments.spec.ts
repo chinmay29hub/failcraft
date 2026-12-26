@@ -1,13 +1,13 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
-import { naive, runAndWait } from "./helpers";
+import { naive, oversold, runAndWait } from "./helpers";
 
 const finished = (page: Page) => page.getByRole("status").filter({ hasText: "Sweep finished" }); // P10-16
 
 /** Sweeps checkout replicas over its default range, 1 to 4. */
 async function sweepReplicas(page: Page) {
   await page.getByRole("tab", { name: "Experiments" }).click();
-  await page.getByRole("button", { name: "Add parameter" }).click();
+  // The tab opens with Parameter 1 already added.
   await page.getByLabel("Parameter 1").selectOption("box:checkout:replicas");
   await expect(page.getByText("4 points")).toBeVisible();
   await page.getByRole("button", { name: "Run sweep" }).click();
@@ -51,7 +51,9 @@ test("the sweep exports CSV with a header and one row per point", async ({ page 
   expect(lines[0].startsWith("checkout · Replicas,status,error,orders,")).toBe(true);
 });
 
-test("Open in workspace loads the point and Run reproduces it", async ({ page }) => {
+test("Open in workspace loads the point and runs it, reproducing the sweep hash", async ({
+  page,
+}) => {
   await page.goto(naive);
   await sweepReplicas(page);
   const pointHash = await page.getByTestId("point-hash-3").textContent();
@@ -61,8 +63,11 @@ test("Open in workspace loads the point and Run reproduces it", async ({ page })
     "true",
   );
   await expect(page.getByRole("heading", { level: 1 })).toContainText("checkout · Replicas = 4");
-  await runAndWait(page);
+  // No manual Run: opening a point auto-runs it.
+  await expect(oversold(page)).toContainText(/FAIL|PASS/, { timeout: 30_000 });
   await page.getByRole("tab", { name: "Runs" }).click();
-  await expect(page.getByTestId("run-hash")).toHaveCount(1);
-  await expect(page.getByTestId("run-hash").first()).toHaveText(pointHash as string);
+  // The page's first run (on open) is listed too; the point's run must match the sweep hash.
+  await expect(page.getByTestId("run-hash").filter({ hasText: pointHash as string })).toHaveCount(
+    1,
+  );
 });

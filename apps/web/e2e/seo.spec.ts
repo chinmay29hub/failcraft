@@ -63,9 +63,14 @@ test("the embed player is not indexed", async ({ page, request }) => {
 });
 
 test("the dev lab pages are not indexed", async ({ page }) => {
-  for (const path of ["/lab/toy/", "/lab/run/"]) {
+  for (const [path, title] of [
+    ["/lab/toy/", "Toy lab · Failcraft"],
+    ["/lab/run/", "Run a request · Failcraft"],
+    ["/lab/real/", "Real mode · Failcraft"],
+  ]) {
     await page.goto(path);
     await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
+    await expect(page).toHaveTitle(title);
   }
 });
 
@@ -116,10 +121,12 @@ test.describe("sitemap metadata", () => {
       const length = Array.from(meta.description).length;
       if (meta.status !== 200) problems.push(`${path} HTTP ${meta.status}`);
       if (meta.titles.length !== 1 || !meta.titles[0]) problems.push(`${path} needs one title`);
+      if (Array.from(meta.titles[0] ?? "").length > 60) problems.push(`${path} title over 60`);
       if (meta.canonical !== `${SITE_URL}${path}`)
         problems.push(`${path} canonical ${meta.canonical}`);
       if (/noindex/i.test(meta.robots ?? "")) problems.push(`${path} is noindex`);
-      if (length < 50 || length > 160) problems.push(`${path} description length ${length}`);
+      if (length < 120 || length > 160) problems.push(`${path} description length ${length}`);
+      if (meta.description.endsWith("…")) problems.push(`${path} description is cut off`);
       if (!meta.ogTitle || !meta.ogImage)
         problems.push(`${path} missing Open Graph title or image`);
     }
@@ -158,4 +165,37 @@ test.describe("sitemap metadata", () => {
       expect((await staticMetadata(request, path)).robots).toMatch(/noindex/i);
     }
   });
+});
+
+test("structured data is valid JSON-LD on each page class", async ({ page }) => {
+  const types = async (path: string) => {
+    await page.goto(path);
+    const blocks = await page.locator('script[type="application/ld+json"]').allTextContents();
+    return blocks
+      .map((b) => JSON.parse(b))
+      .flatMap((d) => (Array.isArray(d) ? d : [d]))
+      .flatMap((d) => (d["@graph"] ?? [d]).map((n: { "@type": string }) => n["@type"]));
+  };
+  expect(await types("/")).toEqual(["Organization", "WebSite", "SoftwareApplication"]);
+  expect(await types(`/stories/${s.slug}/`)).toEqual(["Article", "BreadcrumbList"]);
+  expect(await types(`/docs/boxes/${b.kind}/`)).toEqual(["TechArticle", "BreadcrumbList"]);
+  expect(await types("/docs/concepts/")).toEqual(["TechArticle", "BreadcrumbList"]);
+  expect(await types("/scenarios/")).toEqual(["BreadcrumbList"]);
+});
+
+test("manifest, icons, llms.txt and sitemap lastmod are served", async ({ request }) => {
+  const manifest = await (await request.get("/manifest.webmanifest")).json();
+  expect(manifest.icons.map((i: { sizes: string }) => i.sizes)).toContain("512x512");
+  for (const png of ["/icon-192.png", "/icon-512.png", "/apple-touch-icon.png"]) {
+    const res = await request.get(png);
+    expect(res.headers()["content-type"]).toContain("image/png");
+  }
+  const llms = await (await request.get("/llms.txt")).text();
+  expect(llms).toContain(`${SITE_URL}/stories/${s.slug}/`);
+  expect(llms).toContain(`${SITE_URL}/docs/concepts/`);
+  const full = await (await request.get("/llms-full.txt")).text();
+  expect(full).toContain(`URL: ${SITE_URL}/stories/${s.slug}/`);
+  expect(full).not.toContain("sources:");
+  const sitemap = await (await request.get("/sitemap.xml")).text();
+  expect(sitemap.match(/<lastmod>/g)?.length).toBe(sitemap.match(/<loc>/g)?.length);
 });

@@ -1339,7 +1339,7 @@ pub(super) fn supports_reconciler_sql(topo: &Topology) -> bool {
                     .checkouts
                     .iter()
                     .filter(|c| c.payment.is_some())
-                    .all(|c| c.cfg.payment_retry.max_attempts <= 1)
+                    .all(|c| c.payment_retry.max_attempts <= 1)
                 && topo
                     .workers
                     .iter()

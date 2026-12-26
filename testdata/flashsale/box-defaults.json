@@ -190,6 +190,16 @@
     "repair_payments": true,
     "settle_after_ms": 10000
   },
+  "order_saga": {
+    "retry": {
+      "max_attempts": 3,
+      "backoff": {
+        "kind": "exponential",
+        "base_ms": 100,
+        "cap_ms": 1000
+      }
+    }
+  },
   "reservation_expiry": {
     "interval_ms": 1000,
     "batch": 100

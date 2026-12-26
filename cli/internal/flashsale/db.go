@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/chinmay29hub/failcraft/cli/internal/engine"
+	"github.com/chinmay29hub/failcraft/cli/internal/stack"
 )
 
 //go:embed migrations/*.sql
@@ -39,17 +40,84 @@ func Migrate(ctx context.Context, superDSN, appPassword string) error {
 	if !hexRE.MatchString(appPassword) {
 		return errors.New("migrate: the app password must be lowercase hex")
 	}
+	return migrateWith(ctx, superDSN, fmt.Sprintf(`DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'failcraft_app') THEN
+    CREATE ROLE failcraft_app LOGIN PASSWORD '%s';
+  END IF;
+END $$`, appPassword), nil)
+}
+
+// MigrateDistributedPG is Migrate for a PG-wire distributed database (YugabyteDB, CockroachDB): adminDSN names
+// database failcraft, which it creates first (through the server's default database) when it is missing.
+// CockroachDB's --insecure mode refuses passwords, so its app role is created without one; the server ignores the
+// password the checkout sends.
+func MigrateDistributedPG(ctx context.Context, tech, adminDSN, appPassword string) error {
+	if !hexRE.MatchString(appPassword) {
+		return errors.New("migrate: the app password must be lowercase hex")
+	}
+	u, err := url.Parse(adminDSN)
+	if err != nil {
+		return errors.New("migrate: bad admin DSN")
+	}
+	def := *u
+	def.Path = map[string]string{"yugabyte": "/yugabyte", "cockroachdb": "/defaultdb"}[tech]
+	conn, err := connect(ctx, def.String())
+	if err != nil {
+		return err
+	}
+	var exists bool
+	if err = conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'failcraft')").Scan(&exists); err == nil && !exists {
+		_, err = conn.Exec(ctx, "CREATE DATABASE failcraft")
+	}
+	_ = conn.Close(context.WithoutCancel(ctx))
+	if err != nil {
+		return fmt.Errorf("create database failcraft: %w", err)
+	}
+	if tech == "cockroachdb" {
+		return migrateWith(ctx, adminDSN, "CREATE ROLE IF NOT EXISTS failcraft_app LOGIN", cockroachDDL)
+	}
+	return migrateWith(ctx, adminDSN, fmt.Sprintf(`DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'failcraft_app') THEN
+  CREATE ROLE failcraft_app LOGIN PASSWORD '%s'; END IF; END $$`, appPassword), nil) // PostgreSQL has no CREATE ROLE IF NOT EXISTS
+}
+
+// StoreAdminDSN is the DSN the CLI uses on a SQL store's published host:port: the bootstrap superuser of the Postgres
+// container, or the default administrator of a distributed database (YugabyteDB: yugabyte/yugabyte; CockroachDB
+// --insecure: root, no password). Both reach database failcraft.
+func StoreAdminDSN(b Box, hostport string, s stack.Secrets) string {
+	u := url.URL{Scheme: "postgres", User: url.UserPassword("failcraft", s.PGSuper), Host: hostport, Path: "/failcraft", RawQuery: "sslmode=disable"}
+	switch techOf(b) {
+	case "yugabyte":
+		u.User = url.UserPassword("yugabyte", "yugabyte")
+	case "cockroachdb":
+		u.User = url.User("root")
+	}
+	return u.String()
+}
+
+// StoreRootDSN is MySQLRootDSN for any MySQL-wire store: TiDB and Vitess start with an empty root password.
+func StoreRootDSN(b Box, hostport string, s stack.Secrets) string {
+	if b.Kind == "distributed_sql" {
+		return MySQLRootDSN(hostport, "")
+	}
+	return MySQLRootDSN(hostport, s.MySQLRoot)
+}
+
+// grantBlockRE is the migrations' guarded GRANT block: CockroachDB cannot GRANT inside a DO block.
+var grantBlockRE = regexp.MustCompile(`(?s)DO \$\$ BEGIN IF EXISTS \(SELECT FROM pg_roles WHERE rolname = 'failcraft_app'\) THEN\n(.*?)END IF; END \$\$;`)
+
+// cockroachDDL unwraps the grant blocks (the role exists by now) and makes bigserial a real sequence: by default it is
+// unique_rowid(), whose 60-bit ids overflow the engine's u32 order ids (verified on v25.2).
+func cockroachDDL(sql string) string {
+	return "SET serial_normalization = sql_sequence;\n" + grantBlockRE.ReplaceAllString(sql, "$1")
+}
+
+func migrateWith(ctx context.Context, superDSN, createRole string, rewrite func(string) string) error {
 	conn, err := connect(ctx, superDSN)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	create := fmt.Sprintf(`DO $$ BEGIN
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'failcraft_app') THEN
-    CREATE ROLE failcraft_app LOGIN PASSWORD '%s';
-  END IF;
-END $$`, appPassword)
-	if _, err := conn.Exec(ctx, create); err != nil {
+	if _, err := conn.Exec(ctx, createRole); err != nil {
 		return fmt.Errorf("create the app role: %w", err)
 	}
 	files, err := migrations.ReadDir("migrations")
@@ -62,8 +130,12 @@ END $$`, appPassword)
 			if err != nil {
 				return fmt.Errorf("read migration %s: %w", file.Name(), err)
 			}
+			script := string(sql)
+			if rewrite != nil {
+				script = rewrite(script)
+			}
 			// No arguments selects the simple protocol for multi-statement scripts.
-			if _, err := tx.Exec(ctx, string(sql)); err != nil {
+			if _, err := tx.Exec(ctx, script); err != nil {
 				return fmt.Errorf("run migration %s: %w", file.Name(), err)
 			}
 		}
@@ -143,14 +215,19 @@ func resetForLayout(ctx context.Context, conn *pgx.Conn, scenario json.RawMessag
 	if err := json.Unmarshal(scenario, &sc); err != nil {
 		return fmt.Errorf("reset: scenario: %w", err)
 	}
+	restart := " RESTART IDENTITY"
+	var version string
+	if err := conn.QueryRow(ctx, "SELECT version()").Scan(&version); err == nil && strings.Contains(version, "CockroachDB") {
+		restart = "" // no sequences behind its ids: nothing to restart, and the clause is a syntax error
+	}
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }() // a no-op once committed
-	truncate := "TRUNCATE orders, idempotency_keys RESTART IDENTITY"
+	truncate := "TRUNCATE orders, idempotency_keys" + restart
 	if async {
-		truncate = "TRUNCATE orders, idempotency_keys, units, stock_buckets, outbox RESTART IDENTITY"
+		truncate = "TRUNCATE orders, idempotency_keys, units, stock_buckets, outbox" + restart
 	}
 	if _, err := tx.Exec(ctx, truncate); err != nil {
 		return fmt.Errorf("reset: %w", err)
@@ -207,10 +284,13 @@ FROM skus s LEFT JOIN orders o ON o.sku = s.id GROUP BY s.id`)
 		return nil, fmt.Errorf("gauges: %w", err)
 	}
 	var conns int64
-	if err := conn.QueryRow(ctx, "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'failcraft-checkout' AND datname = current_database()").Scan(&conns); err != nil {
+	err = conn.QueryRow(ctx, "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'failcraft-checkout' AND datname = current_database()").Scan(&conns)
+	if _, isPg := errors.AsType[*pgconn.PgError](err); err != nil && !isPg { // CockroachDB may lack pg_stat_activity: no connection gauge then
 		return nil, fmt.Errorf("gauges: %w", err)
 	}
-	out[MetricID("db_connections", "box", storeBox)] = float64(conns)
+	if err == nil {
+		out[MetricID("db_connections", "box", storeBox)] = float64(conns)
+	}
 	return out, nil
 }
 

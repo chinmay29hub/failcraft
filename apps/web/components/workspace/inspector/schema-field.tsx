@@ -159,7 +159,8 @@ export function SchemaField(props: SchemaFieldProps) {
     );
   }
 
-  return <p className="text-[13px] text-gray-900">{label}: Unsupported field</p>;
+  // A field the editor has no widget for stays out of the UI rather than showing a dev message.
+  return null;
 }
 
 /** A choice among `options` (an enum or a union's kinds), shown with the hint's widget. */

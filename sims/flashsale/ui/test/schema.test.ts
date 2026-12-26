@@ -50,6 +50,7 @@ test("boxKinds lists the kinds in schema order and boxBranch holds their fields"
     "outbox_relay",
     "reconciler",
     "reservation_expiry",
+    "order_saga",
     "cluster",
     "deployment",
     "autoscaler",

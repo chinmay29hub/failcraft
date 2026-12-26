@@ -10,9 +10,14 @@ import (
 	"sync"
 	"time"
 
+	"encoding/json"
+
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/transport/spdy"
 )
@@ -88,6 +93,16 @@ func (c *Cluster) pending(ctx context.Context, names []string) ([]string, error)
 			out = append(out, fmt.Sprintf("%s/%s %d/%d", kind, name, ready, n))
 		}
 	}
+	addDyn := func(k dynKind, r unstructured.Unstructured) {
+		want, ok, _ := unstructured.NestedInt64(r.Object, "spec", k.want)
+		if !ok {
+			want = 1
+		}
+		ready, _, _ := unstructured.NestedInt64(r.Object, "status", k.ready)
+		if ready != want {
+			out = append(out, fmt.Sprintf("%s/%s %d/%d", k.label, r.GetName(), ready, want))
+		}
+	}
 	if len(names) == 0 {
 		ds, err := apps.Deployments(c.Namespace).List(ctx, metav1.ListOptions{})
 		if err != nil {
@@ -102,6 +117,15 @@ func (c *Cluster) pending(ctx context.Context, names []string) ([]string, error)
 		}
 		for _, s := range ss.Items {
 			add("statefulset", s.Name, s.Generation, s.Status.ObservedGeneration, s.Spec.Replicas, s.Status.ReadyReplicas)
+		}
+		for _, k := range dynKinds {
+			rs, err := c.dynList(ctx, k.gvr)
+			if err != nil {
+				return nil, err
+			}
+			for _, r := range rs {
+				addDyn(k, r)
+			}
 		}
 		return out, nil
 	}
@@ -118,10 +142,24 @@ func (c *Cluster) pending(ctx context.Context, names []string) ([]string, error)
 		switch {
 		case err == nil:
 			add("statefulset", s.Name, s.Generation, s.Status.ObservedGeneration, s.Spec.Replicas, s.Status.ReadyReplicas)
-		case apierrors.IsNotFound(err):
-			out = append(out, name+" (not found)")
-		default:
+		case !apierrors.IsNotFound(err):
 			return nil, err
+		default:
+			found := false
+			for _, k := range dynKinds {
+				r, err := c.dynGet(ctx, k.gvr, name)
+				if err == nil {
+					addDyn(k, *r)
+					found = true
+					break
+				}
+				if !apierrors.IsNotFound(err) {
+					return nil, err
+				}
+			}
+			if !found {
+				out = append(out, name+" (not found)")
+			}
 		}
 	}
 	return out, nil
@@ -158,4 +196,78 @@ func (c *Cluster) PortForward(ctx context.Context, pod string, port int) (hostpo
 		return "", nil, fmt.Errorf("port-forward to %s:%d: no local port (%w)", pod, port, err)
 	}
 	return fmt.Sprintf("127.0.0.1:%d", ports[0].Local), stop, nil
+}
+
+var (
+	rolloutGVR = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "rollouts"}
+	cnpgGVR    = schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "clusters"}
+	redeployAt = "failcraft.dev/redeploy"
+)
+
+// dynKind is a custom workload WaitReady covers: its ready count against its wanted count.
+type dynKind struct {
+	label, want, ready string
+	gvr                schema.GroupVersionResource
+}
+
+var dynKinds = []dynKind{
+	{"rollout", "replicas", "readyReplicas", rolloutGVR},
+	{"cluster", "instances", "readyInstances", cnpgGVR},
+}
+
+// dynList lists the namespace's objects of a custom resource; none when its CRD is not served or there is no
+// dynamic client.
+func (c *Cluster) dynList(ctx context.Context, gvr schema.GroupVersionResource) ([]unstructured.Unstructured, error) {
+	if c.Dynamic == nil {
+		return nil, nil
+	}
+	l, err := c.Dynamic.Resource(gvr).Namespace(c.Namespace).List(ctx, metav1.ListOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return l.Items, nil
+}
+
+func (c *Cluster) dynGet(ctx context.Context, gvr schema.GroupVersionResource, name string) (*unstructured.Unstructured, error) {
+	if c.Dynamic == nil {
+		return nil, apierrors.NewNotFound(gvr.GroupResource(), name)
+	}
+	return c.Dynamic.Resource(gvr).Namespace(c.Namespace).Get(ctx, name, metav1.GetOptions{})
+}
+
+// Redeploy rolls the workload's pods by merge-patching a new annotation into its pod template: the Deployment,
+// or else the Argo Rollout, of that name.
+func (c *Cluster) Redeploy(ctx context.Context, workload string) error {
+	patch, err := json.Marshal(map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{
+		"annotations": map[string]string{redeployAt: time.Now().UTC().Format(time.RFC3339Nano)}}}}})
+	if err != nil {
+		return err
+	}
+	_, err = c.Client.AppsV1().Deployments(c.Namespace).Patch(ctx, workload, types.MergePatchType, patch, metav1.PatchOptions{})
+	if !apierrors.IsNotFound(err) {
+		return err
+	}
+	if c.Dynamic != nil {
+		_, err = c.Dynamic.Resource(rolloutGVR).Namespace(c.Namespace).Patch(ctx, workload, types.MergePatchType, patch, metav1.PatchOptions{})
+		if !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return fmt.Errorf("redeploy: no deployment or rollout named %q", workload)
+}
+
+// LabelNamespace merge-patches labels onto the release namespace, creating it first when Helm has not yet.
+func (c *Cluster) LabelNamespace(ctx context.Context, labels map[string]string) error {
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"labels": labels}})
+	if err != nil {
+		return err
+	}
+	_, err = c.Client.CoreV1().Namespaces().Patch(ctx, c.Namespace, types.MergePatchType, patch, metav1.PatchOptions{})
+	if apierrors.IsNotFound(err) {
+		_, err = c.Client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: c.Namespace, Labels: labels}}, metav1.CreateOptions{})
+	}
+	return err
 }

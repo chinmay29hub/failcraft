@@ -27,7 +27,9 @@ import (
 	"github.com/chinmay29hub/failcraft/cli/internal/stack"
 )
 
-const postgresPort = 5432
+const (
+	postgresPort = 5432
+)
 
 // confirm asks prompt unless yes is set. Without a terminal it refuses rather than guess.
 func (a *app) confirm(prompt string, yes bool) error {
@@ -103,7 +105,7 @@ func (a *app) validateDesign(ctx context.Context, sim string, design json.RawMes
 }
 
 func newUpCmd(a *app) *cobra.Command {
-	var design, target, ownDSN, profile string
+	var design, target, ownDSN, ownMySQLDSN, profile string
 	var yes, noUI, observability, emulateAMD64 bool
 	var optIn []string
 	var uf uiFlags
@@ -113,11 +115,17 @@ func newUpCmd(a *app) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sim := args[0]
+			if err := uf.validate(); err != nil {
+				return err
+			}
 			switch target {
 			case "docker":
 			case "k8s":
 				if ownDSN != "" {
 					return exitError{code: 2, err: errors.New("--postgres works only with --target docker")}
+				}
+				if ownMySQLDSN != "" {
+					return exitError{code: 2, err: errors.New("--mysql works only with --target docker")}
 				}
 				if observability { // fc-lgtm runs as root; the k8s target's pods run as non-root, and that is unverified
 					return exitError{code: 2, err: errors.New("--observability is not available with --target k8s yet: the Grafana LGTM image needs root, and the k8s target runs every pod as non-root")}
@@ -138,6 +146,29 @@ func newUpCmd(a *app) *cobra.Command {
 			}
 			if err := a.validateDesign(cmd.Context(), sim, raw); err != nil {
 				return err
+			}
+			if ownDSN != "" && ownMySQLDSN != "" {
+				return exitError{code: 2, err: errors.New("--postgres and --mysql cannot be combined")}
+			}
+			var ownMy *flashsale.OwnMySQL
+			if ownMySQLDSN != "" {
+				if len(d.IDsOfKind("mysql")) == 0 {
+					return exitError{code: 2, err: errors.New("--mysql needs a design whose stock store is a mysql box")}
+				}
+				o, err := flashsale.ParseOwnMySQL(cmd.Context(), ownMySQLDSN, a.lookup)
+				if err != nil {
+					return ownExit(err)
+				}
+				mf, err := a.inspectOwnMySQL(cmd.Context(), o)
+				if err != nil {
+					return ownExit(err)
+				}
+				if err := mf.Refusal(); err != nil {
+					return ownExit(err)
+				}
+				_, _ = fmt.Fprintf(a.out, "own mysql  %s (MySQL %s)\n  creates     database %s; nothing else is touched\n  saved       the connection string, in stack.json (mode 0600)\n",
+					o.Display(), mf.ServerVersion, flashsale.MySQLDatabase)
+				ownMy = &o
 			}
 			var own *flashsale.OwnPostgres
 			var facts flashsale.OwnFacts
@@ -172,14 +203,14 @@ func newUpCmd(a *app) *cobra.Command {
 				}
 			case err != nil:
 				return err
-			case prev.Target == "k8s" || prev.OwnPostgres != ownDSN: // D6: one target at a time
+			case prev.Target == "k8s" || prev.OwnPostgres != ownDSN || prev.OwnMySQL != ownMySQLDSN: // D6: one target at a time
 				return fmt.Errorf("a stack is already up (%s): run failcraft down --purge first", a.targetName(cmd.Context(), prev))
 			}
 			imgs, err := images.Load()
 			if err != nil {
 				return err
 			}
-			svcs, err := flashsale.Services(d, flashsale.RenderOptions{Images: imgs, Secrets: secrets, Observability: observability, Own: own})
+			svcs, err := flashsale.Services(d, flashsale.RenderOptions{Images: imgs, Secrets: secrets, Observability: observability, Own: own, OwnMySQL: ownMy})
 			if err != nil {
 				return err
 			}
@@ -203,37 +234,75 @@ func newUpCmd(a *app) *cobra.Command {
 				return err
 			}
 			if err := stack.SaveState(home, stack.State{Sim: sim, DesignID: id, Project: project, Design: raw,
-				Secrets: secrets, Observability: observability, OwnPostgres: ownDSN, CreatedAt: time.Now().UTC()}); err != nil {
+				Secrets: secrets, Observability: observability, OwnPostgres: ownDSN, OwnMySQL: ownMySQLDSN, CreatedAt: time.Now().UTC()}); err != nil {
 				return err
 			}
-			file := stack.ComposePath(home, sim)
+			// Ctrl-C while the containers come up must not leave half a stack running.
+			upCtx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			cmd.SetContext(upCtx)
 			dc := a.docker.In(stack.Dir(home, sim))
-			if own != nil {
-				if err := a.upOwn(cmd.Context(), *own, dc, project, file); err != nil {
+			file := stack.ComposePath(home, sim)
+			start := func() error {
+				if own != nil {
+					if err := a.upOwn(cmd.Context(), *own, dc, project, file); err != nil {
+						return err
+					}
+					return nil
+				}
+				if ownMy != nil {
+					if err := a.migrateOwnMySQL(cmd.Context(), *ownMy); err != nil {
+						return ownExit(err)
+					}
+					if err := dc.ComposeUp(cmd.Context(), project, file, a.errOut); err != nil {
+						return fmt.Errorf("%w\nif a checkout container is unhealthy, it could not reach %s; MySQL must accept connections from the Docker bridge",
+							err, net.JoinHostPort(ownMy.ContainerHost(), strconv.Itoa(int(ownMy.Port))))
+					}
+					return nil
+				}
+				// The store first: the checkout replicas only turn healthy once failcraft_app exists, and migrating creates it.
+				store, ok := d.Box(flashsale.StoreBoxID(d))
+				if !ok {
+					return errors.New("the design has no SQL stock store")
+				}
+				port := flashsale.StorePort(store)
+				if err := dc.ComposeUp(cmd.Context(), project, file, a.errOut, store.ID); err != nil {
 					return err
 				}
-				return a.finishUp(cmd, dc, sim, id, project, observability, noUI, uf)
-			}
-			// Postgres first: the checkout replicas only turn healthy once failcraft_app exists, and Migrate creates it.
-			pg := d.IDsOfKind("postgres")[0] // Unsupported() guarantees exactly one
-			if err := dc.ComposeUp(cmd.Context(), project, file, a.errOut, pg); err != nil {
-				return err
-			}
-			cs, err := dc.ComposePs(cmd.Context(), project)
-			if err != nil {
-				return err
-			}
-			hostport, ok := stack.Endpoints(cs)[pg][postgresPort]
-			if !ok {
-				return fmt.Errorf("postgres %q has no published port: is it running? (docker compose -p %s ps)", pg, project)
-			}
-			if err := a.migrate(cmd.Context(), flashsale.SuperDSN(hostport, secrets.PGSuper), secrets.PGApp); err != nil {
-				if flashsale.IsAuthError(err) {
-					return fmt.Errorf("%w\nthe data volume predates this state: run `failcraft down --purge`", err)
+				cs, err := dc.ComposePs(cmd.Context(), project)
+				if err != nil {
+					return err
 				}
-				return err
+				hostport, ok := stack.Endpoints(cs)[store.ID][port]
+				if !ok {
+					return fmt.Errorf("%s %q has no published port: is it running? (docker compose -p %s ps)", store.Kind, store.ID, project)
+				}
+				tech := flashsale.TechOf(store)
+				switch {
+				case flashsale.IsMySQLWire(store):
+					err = a.migrateMySQL(cmd.Context(), tech, flashsale.StoreRootDSN(store, hostport, secrets), secrets.MySQLApp)
+					if flashsale.IsMySQLAuthError(err) {
+						err = fmt.Errorf("%w\nthe data volume predates this state: run `failcraft down --purge`", err)
+					}
+				case store.Kind == "distributed_sql":
+					err = a.migrateDist(cmd.Context(), tech, flashsale.StoreAdminDSN(store, hostport, secrets), secrets.PGApp)
+				default:
+					if err = a.migrate(cmd.Context(), flashsale.SuperDSN(hostport, secrets.PGSuper), secrets.PGApp); flashsale.IsAuthError(err) {
+						err = fmt.Errorf("%w\nthe data volume predates this state: run `failcraft down --purge`", err)
+					}
+				}
+				if err != nil {
+					return err
+				}
+				if err := dc.ComposeUp(cmd.Context(), project, file, a.errOut); err != nil {
+					return err
+				}
+				return nil
 			}
-			if err := dc.ComposeUp(cmd.Context(), project, file, a.errOut); err != nil {
+			if err := start(); err != nil {
+				if upCtx.Err() != nil {
+					a.abortUp(dc, project)
+				}
 				return err
 			}
 			return a.finishUp(cmd, dc, sim, id, project, observability, noUI, uf)
@@ -246,10 +315,23 @@ func newUpCmd(a *app) *cobra.Command {
 	cmd.Flags().BoolVar(&observability, "observability", false, "also start the Grafana LGTM stack")
 	cmd.Flags().StringVar(&target, "target", "docker", "where to run: docker, or k8s (failcraft's own local kind cluster)")
 	cmd.Flags().StringVar(&profile, "profile", "lean", "k8s cluster size: lean (1 node) or full (3 nodes)")
+	cmd.Flags().StringVar(&ownMySQLDSN, "mysql", "", "use your own local MySQL 8 (loopback or private address, go-sql-driver DSN) instead of a container; Failcraft works only in database failcraft_flashsale")
 	cmd.Flags().StringVar(&ownDSN, "postgres", "", "use your own local Postgres (loopback or private address) instead of a container; Failcraft works only in schema failcraft_flashsale")
 	cmd.Flags().StringSliceVar(&optIn, "opt-in", nil, "opt in to non-OSI or resource-heavy images (comma-separated)")
 	cmd.Flags().BoolVar(&emulateAMD64, "emulate-amd64", false, "run amd64-only images under x86 emulation on arm64 (slow)")
 	return cmd
+}
+
+// abortUp is the Ctrl-C path of `up`: it stops what the interrupted Compose call started (data volumes stay) and
+// names the one command that finishes the job if even that fails.
+func (a *app) abortUp(dc docker.Client, project string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := dc.ComposeDown(ctx, project, false); err != nil {
+		_, _ = fmt.Fprintf(a.errOut, "interrupted; could not stop the partial stack (%v): run `failcraft down` (add --purge to delete its data)\n", err)
+		return
+	}
+	_, _ = fmt.Fprintln(a.errOut, "interrupted: the partial stack was stopped; its data was kept (`failcraft down --purge` deletes it)")
 }
 
 // runPreflight gathers Docker facts, evaluates preflight rules, prints the report, and applies emulation if requested.
@@ -315,6 +397,12 @@ func ownHostPort(o flashsale.OwnPostgres) string {
 func (a *app) targetName(ctx context.Context, st stack.State) string {
 	if st.Target == "k8s" {
 		return "kind cluster " + st.Project
+	}
+	if o, err := flashsale.ParseOwnMySQL(ctx, st.OwnMySQL, a.lookup); st.OwnMySQL != "" {
+		if err == nil {
+			return o.Display()
+		}
+		return "your own mysql"
 	}
 	dsn := st.OwnPostgres
 	if dsn == "" {

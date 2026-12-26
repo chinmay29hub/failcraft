@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net/url"
+	"slices"
 	"strconv"
 
 	"github.com/chinmay29hub/failcraft/cli/internal/stack"
@@ -29,10 +29,15 @@ func ValkeyReplicas(b Box) int {
 }
 
 func (r *renderer) valkey(b Box) ([]stack.Service, error) {
+	return r.respServer(b, "valkey", "valkey-server", "valkey-cli")
+}
+
+// respServer renders a RESP key-value server and its replicas: Valkey, or Redis (same flags, its own image and binaries).
+func (r *renderer) respServer(b Box, image, server, cli string) ([]stack.Service, error) {
 	if r.o.Secrets.Valkey == "" {
-		return nil, fmt.Errorf("box %s: Valkey credentials are required", b.ID)
+		return nil, fmt.Errorf("box %s: %s credentials are required", b.ID, image)
 	}
-	const command = `exec docker-entrypoint.sh valkey-server --requirepass "$VALKEY_PASSWORD" --maxmemory-policy noeviction --save "" --appendonly no`
+	command := `exec docker-entrypoint.sh ` + server + ` --requirepass "$VALKEY_PASSWORD" --maxmemory-policy noeviction --save "" --appendonly no`
 	var out []stack.Service
 	replicas := ValkeyReplicas(b)
 	for i := 0; i <= replicas; i++ {
@@ -44,14 +49,14 @@ func (r *renderer) valkey(b Box) ([]stack.Service, error) {
 			args += " --replicaof " + toxiproxyName + " " + strconv.Itoa(port) + ` --masterauth "$VALKEY_PASSWORD"`
 			deps = map[string]string{b.ID: healthy, toxiproxyName: started}
 		}
-		s, err := r.base(b, name, "cache_kv", "valkey")
+		s, err := r.base(b, name, "cache_kv", image)
 		if err != nil {
 			return nil, err
 		}
 		s.Command = []string{"sh", "-ec", args}
 		s.Env = map[string]string{"VALKEY_PASSWORD": r.o.Secrets.Valkey, "REDISCLI_AUTH": r.o.Secrets.Valkey}
 		s.Ports = []int{6379}
-		s.Health = &stack.Health{Test: []string{"CMD", "valkey-cli", "ping"}, IntervalS: 1, TimeoutS: 3, Retries: 60}
+		s.Health = &stack.Health{Test: []string{"CMD", cli, "ping"}, IntervalS: 1, TimeoutS: 3, Retries: 60}
 		s.MemEstimateMiB, s.DependsOn = 64, deps
 		out = append(out, s)
 	}
@@ -104,6 +109,20 @@ func (r *renderer) pooler(b Box) ([]stack.Service, error) {
 	return []stack.Service{s}, nil
 }
 
+// isMySQLFamily reports a store (or the pooler in front of one) that speaks the MySQL wire: checkout then uses its
+// mysql dialect.
+func isMySQLFamily(b Box) bool {
+	switch b.Kind {
+	case "mysql":
+		return true
+	case "distributed_sql":
+		return techOf(b) == "tidb" || techOf(b) == "vitess"
+	case "connection_pooler":
+		return techOf(b) == "proxysql"
+	}
+	return false
+}
+
 type checkoutStoreLink struct {
 	BoxID     string          `json:"box_id"`
 	Strategy  json.RawMessage `json:"strategy"`
@@ -152,7 +171,7 @@ func newServiceLinks() serviceLinks {
 
 func (r *renderer) sqlLink(links serviceLinks, role string, target Box, app string) {
 	links.env["FAILCRAFT_DSN"] = r.storeDSN(role, target.ID, app)
-	if r.o.Own == nil {
+	if r.o.Own == nil && r.o.OwnMySQL == nil {
 		links.deps[target.ID] = healthy
 	}
 }
@@ -163,6 +182,28 @@ func (r *renderer) valkeyLink(links serviceLinks, b Box) {
 	links.deps[b.ID] = healthy
 }
 
+// kvDialect is the checkout's store_dialect for a KV stock: "" for Valkey and Redis.
+func kvDialect(b Box) string {
+	switch techOf(b) {
+	case "memcached", "dynamodb":
+		return techOf(b)
+	}
+	return ""
+}
+
+func (r *renderer) kvLink(links serviceLinks, b Box) {
+	switch kvDialect(b) {
+	case "memcached":
+		links.env["FAILCRAFT_MEMCACHED"] = r.proxyAddr(storeRole, b.ID)
+		links.deps[b.ID] = healthy
+	case "dynamodb":
+		links.env["FAILCRAFT_DYNAMODB"] = "http://" + r.proxyAddr(storeRole, b.ID)
+		links.deps[b.ID] = healthy
+	default:
+		r.valkeyLink(links, b)
+	}
+}
+
 func (r *renderer) queueLink(links serviceLinks, target Box, role string) (*queueConfig, error) {
 	var raw struct {
 		Broker json.RawMessage `json:"broker"`
@@ -170,18 +211,32 @@ func (r *renderer) queueLink(links serviceLinks, target Box, role string) (*queu
 	if err := json.Unmarshal(target.Raw, &raw); err != nil || target.Kind != "queue_stream" || len(raw.Broker) == 0 {
 		return nil, fmt.Errorf("box %s: %s needs a queue_stream with a broker", target.ID, role)
 	}
-	u := url.URL{Scheme: "amqp", Host: r.proxyAddr(role, target.ID), User: url.UserPassword("failcraft", r.o.Secrets.RabbitMQ)}
-	links.env["FAILCRAFT_AMQP"] = u.String()
-	links.deps[target.ID] = healthy
+	u, err := r.brokerURL(brokerKind(raw.Broker), r.proxyAddr(role, target.ID))
+	if err != nil {
+		return nil, fmt.Errorf("box %s: %w", target.ID, err)
+	}
+	links.env["FAILCRAFT_AMQP"] = u
+	links.deps[target.ID] = queueUp(brokerKind(raw.Broker))
 	return &queueConfig{BoxID: target.ID, Name: target.ID, Broker: raw.Broker}, nil
 }
 
+// queueUp is the Compose condition for depending on a broker: NATS's image has no shell, so no health check to wait for.
+func queueUp(kind string) string {
+	if kind == "nats" {
+		return started
+	}
+	return healthy
+}
+
+// sqlStoreKinds are the boxes a checkout can keep its stock in over SQL.
+var sqlStoreKinds = []string{"postgres", "mysql", "distributed_sql"}
+
 func (r *renderer) upstreamPostgres(target Box) (Box, error) {
-	if target.Kind == "postgres" {
+	if slices.Contains(sqlStoreKinds, target.Kind) {
 		return target, nil
 	}
 	if target.Kind == "connection_pooler" {
-		if pg, ok := r.link(target.ID, upstreamRole); ok && pg.Kind == "postgres" {
+		if pg, ok := r.link(target.ID, upstreamRole); ok && slices.Contains(sqlStoreKinds, pg.Kind) {
 			return pg, nil
 		}
 	}
@@ -230,9 +285,12 @@ func (r *renderer) consumesOrders(kind, role, pg string) bool {
 
 type checkoutLinks struct {
 	serviceLinks
-	stock  checkoutStoreLink
-	orders *checkoutOrderLink
-	queue  *queueConfig
+	stock   checkoutStoreLink
+	dialect string // "" (Postgres) | "mysql": FAILCRAFT_CONFIG.store_dialect
+	// pinnedShare is the proxysql pooler's pin_prob: the share of connections that pin themselves.
+	pinnedShare float64
+	orders      *checkoutOrderLink
+	queue       *queueConfig
 }
 
 func (r *renderer) checkoutStock(b Box) (links checkoutLinks, err error) {
@@ -241,7 +299,7 @@ func (r *renderer) checkoutStock(b Box) (links checkoutLinks, err error) {
 	if !ok {
 		return links, fmt.Errorf("box %s: checkout needs a stock_store link", b.ID)
 	}
-	if stock.Kind != "cache_kv" {
+	if stock.Kind != "cache_kv" && stock.Kind != "nosql" {
 		pg, err := r.upstreamPostgres(stock)
 		if err != nil {
 			return links, err
@@ -251,8 +309,17 @@ func (r *renderer) checkoutStock(b Box) (links checkoutLinks, err error) {
 			return links, err
 		}
 		links.stock = checkoutStoreLink{BoxID: stock.ID, Strategy: st.Strategy, Isolation: st.Isolation}
-		if r.d.requiresManagedCompose() {
-			links.stock.Kind = "postgres"
+		if isMySQLFamily(stock) {
+			links.dialect = "mysql"
+			if techOf(stock) == "proxysql" {
+				var pool struct {
+					PinProb float64 `json:"pin_prob"`
+				}
+				_ = json.Unmarshal(stock.Raw, &pool) // validated by the engine
+				links.pinnedShare = pool.PinProb
+			}
+		}
+		if r.d.requiresManagedCompose() && links.dialect == "" { // the mysql dialect rejects a store kind
 		}
 		if r.consumesOrders("reservation_expiry", orderRole, pg.ID) {
 			links.orders = &checkoutOrderLink{BoxID: pg.ID, Expiry: true}
@@ -261,7 +328,8 @@ func (r *renderer) checkoutStock(b Box) (links checkoutLinks, err error) {
 		return links, nil
 	}
 
-	r.valkeyLink(links.serviceLinks, stock)
+	links.dialect = kvDialect(stock)
+	r.kvLink(links.serviceLinks, stock)
 	st, err := settings(stock)
 	if err != nil {
 		return links, err
@@ -288,7 +356,7 @@ func (r *renderer) checkoutStock(b Box) (links checkoutLinks, err error) {
 		return links, err
 	}
 	r.sqlLink(links.serviceLinks, orderRole, orders, CheckoutApp)
-	links.stock = checkoutStoreLink{BoxID: stock.ID, Kind: "cache_kv", Strategy: st.Strategy, Isolation: orderSettings.Isolation}
+	links.stock = checkoutStoreLink{BoxID: stock.ID, Kind: stock.Kind, Strategy: st.Strategy, Isolation: orderSettings.Isolation}
 	links.orders = &checkoutOrderLink{BoxID: pg.ID,
 		Outbox: r.consumesOrders("outbox_relay", outboxRole, pg.ID), Expiry: r.consumesOrders("reservation_expiry", orderRole, pg.ID)}
 	if direct {
@@ -431,6 +499,20 @@ func (r *renderer) worker(b Box) ([]stack.Service, error) {
 	}{BoxID: b.ID, Worker: policy, Queue: queue, Stock: stock, Payment: pay}
 	cfg.Orders.orderConfig = orders
 	cfg.Orders.Expiry = r.consumesOrders("reservation_expiry", orderRole, orders.BoxID)
+	if r.k8s() { // one Deployment; KEDA, if any, scales it on this queue
+		s, err := r.job(b, b.ID, "worker", cfg, links)
+		if err != nil {
+			return nil, err
+		}
+		s.Replicas, s.PodName = raw.Replicas, true
+		if s.Kube, err = r.kubeWorkload(b.ID); err != nil {
+			return nil, err
+		}
+		if s.Kube != nil && s.Kube.Autoscale != nil && s.Kube.Autoscale.KEDA != nil {
+			s.Kube.Autoscale.KEDA.Queue = target.ID
+		}
+		return []stack.Service{s}, nil
+	}
 	var out []stack.Service
 	for i := range raw.Replicas {
 		cfg.Replica = i

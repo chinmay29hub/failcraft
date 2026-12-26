@@ -16,6 +16,9 @@ pub(crate) struct Rules {
     /// D9 (NoSQL): every statement is its own operation. No row locks and no `Commit` step;
     /// a write's effect (and claim) applies when its statement completes.
     pub autocommit: bool,
+    /// Aurora DSQL: optimistic concurrency. No row locks; statements run on the snapshot and a
+    /// write conflicts at commit if its row committed since (40001).
+    pub occ: bool,
 }
 
 pub(crate) fn rules(cfg: &StoreCfg) -> Rules {
@@ -25,6 +28,7 @@ pub(crate) fn rules(cfg: &StoreCfg) -> Rules {
         gap_locks,
         shared_plain_reads: shared,
         autocommit: false,
+        occ: false,
     };
     if let StoreCfg::Nosql(_) = cfg {
         // D9: every read and conditional check sees the latest applied item
@@ -38,9 +42,19 @@ pub(crate) fn rules(cfg: &StoreCfg) -> Rules {
     let mysql = match cfg {
         StoreCfg::Postgres(_) => false,
         StoreCfg::Mysql(_) => true,
-        StoreCfg::DistributedSql(c) => matches!(c.flavor, DsqlFlavor::Tidb { .. }),
+        StoreCfg::DistributedSql(c) => {
+            matches!(c.flavor, DsqlFlavor::Tidb { .. } | DsqlFlavor::Vitess {})
+        }
         _ => unreachable!("check_modelled admits SQL stores only"),
     };
+    if let StoreCfg::DistributedSql(c) = cfg
+        && matches!(c.flavor, DsqlFlavor::AuroraDsql {})
+    {
+        return Rules {
+            occ: true,
+            ..rule(true, false, false, false)
+        };
+    }
     match (mysql, cfg.isolation()) {
         (false, Isolation::ReadCommitted) => rule(false, false, false, false),
         (false, _) => rule(true, true, false, false),
@@ -108,7 +122,7 @@ pub(crate) fn item_wcu(cfg: &StoreCfg) -> Option<u32> {
     match cfg {
         StoreCfg::Nosql(c) => match c.flavor {
             NosqlFlavor::Dynamodb { item_wcu } => Some(item_wcu),
-            NosqlFlavor::CassandraLwt { .. } => None,
+            NosqlFlavor::CassandraLwt { .. } | NosqlFlavor::AerospikeAp {} => None,
         },
         _ => None,
     }
@@ -123,8 +137,55 @@ pub(crate) fn lwt(cfg: &StoreCfg) -> Option<(u32, &Dist, u32)> {
                 rtt,
                 cas_timeout_ms,
             } => Some((*rounds, rtt, *cas_timeout_ms)),
-            NosqlFlavor::Dynamodb { .. } => None,
+            NosqlFlavor::Dynamodb { .. } | NosqlFlavor::AerospikeAp {} => None,
         },
         _ => None,
+    }
+}
+
+/// Vitess's tablet hot-row protection: transactions allowed per row (holder plus waiters).
+/// Source: Vitess `--hot-row-protection-*` defaults (5 concurrent + 20 queued).
+pub(crate) const VITESS_HOT_ROW_LIMIT: usize = 25;
+
+/// Vitess's tablet-wide cap on transactions waiting in hot-row queues, over every row.
+pub(crate) const VITESS_HOT_ROW_TOTAL: usize = 1000;
+
+/// A lock request that cannot be granted is refused when its row already has 25 transactions
+/// (holders plus waiters) or 1,000 wait in total.
+pub(crate) fn hot_row_rejects(holders: usize, waiters: usize, total_waiters: usize) -> bool {
+    holders + waiters >= VITESS_HOT_ROW_LIMIT || total_waiters >= VITESS_HOT_ROW_TOTAL
+}
+
+pub(crate) fn hot_row_gate(cfg: &StoreCfg) -> bool {
+    matches!(
+        cfg,
+        StoreCfg::DistributedSql(DistributedSqlConfig {
+            flavor: DsqlFlavor::Vitess {},
+            ..
+        })
+    )
+}
+
+/// Spanner's extra lock hold after the commit round trip.
+pub(crate) fn commit_wait(cfg: &StoreCfg) -> Option<&Dist> {
+    match cfg {
+        StoreCfg::DistributedSql(DistributedSqlConfig {
+            flavor: DsqlFlavor::Spanner { commit_wait },
+            ..
+        }) => Some(commit_wait),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hot_row_gate_caps_per_row_and_in_total() {
+        assert!(!hot_row_rejects(1, 23, 23)); // 24 on the row: room for one more
+        assert!(hot_row_rejects(5, 20, 20)); // the row is full: 5 running + 20 queued
+        assert!(!hot_row_rejects(1, 5, 999));
+        assert!(hot_row_rejects(1, 5, 1000)); // 1,000 wait in total
     }
 }

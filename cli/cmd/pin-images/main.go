@@ -79,7 +79,26 @@ func resolve(ctx context.Context, tag string) (string, map[string]int64, error) 
 		return "", nil, err
 	}
 	opts := []remote.Option{remote.WithContext(ctx)}
-	idx, err := remote.Index(ref, opts...)
+	desc, err := remote.Get(ref, opts...)
+	if err != nil {
+		return "", nil, err
+	}
+	if !desc.MediaType.IsIndex() { // a single-platform image (vitess): one size, for the platform its config names
+		img, err := desc.Image()
+		if err != nil {
+			return "", nil, err
+		}
+		cfg, err := img.ConfigFile()
+		if err != nil {
+			return "", nil, err
+		}
+		n, err := imageBytes(img)
+		if err != nil {
+			return "", nil, err
+		}
+		return tag + "@" + desc.Digest.String(), map[string]int64{cfg.OS + "/" + cfg.Architecture: n}, nil
+	}
+	idx, err := desc.ImageIndex()
 	if err != nil {
 		return "", nil, err
 	}
@@ -87,8 +106,15 @@ func resolve(ctx context.Context, tag string) (string, map[string]int64, error) 
 	if err != nil {
 		return "", nil, err
 	}
+	im, err := idx.IndexManifest()
+	if err != nil {
+		return "", nil, err
+	}
 	sizes := map[string]int64{}
 	for _, p := range platforms {
+		if !hasPlatform(im, p) { // e.g. vitess: amd64 only, so it gets no arm64 size
+			continue
+		}
 		img, err := remote.Image(ref, append(opts, remote.WithPlatform(p))...)
 		if err != nil {
 			return "", nil, fmt.Errorf("%s/%s: %w", p.OS, p.Architecture, err)
@@ -100,6 +126,15 @@ func resolve(ctx context.Context, tag string) (string, map[string]int64, error) 
 		sizes[p.OS+"/"+p.Architecture] = n
 	}
 	return tag + "@" + digest.String(), sizes, nil
+}
+
+func hasPlatform(im *v1.IndexManifest, p v1.Platform) bool {
+	for _, d := range im.Manifests {
+		if d.Platform != nil && d.Platform.OS == p.OS && d.Platform.Architecture == p.Architecture {
+			return true
+		}
+	}
+	return false
 }
 
 // imageBytes is the sum of layer sizes plus the config blob size.

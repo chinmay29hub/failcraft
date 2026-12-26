@@ -1,5 +1,10 @@
 import type { BoxSpec, Design, Role } from "@failcraft/schema-ts";
-import { supportedIsolationsFor, supportedStrategiesFor } from "./capabilities";
+import {
+  LB_CAPABILITIES,
+  supportedAlgorithms,
+  supportedIsolationsFor,
+  supportedStrategiesFor,
+} from "./capabilities";
 import type { BoxKind } from "./catalogue";
 import { ROLE_TABLE } from "./roles";
 
@@ -33,8 +38,18 @@ function fronts(flavor: string, targetKind: BoxKind): boolean {
   return targetKind === "postgres" || targetKind === "mysql";
 }
 
-function hasAsyncReplication(b: BoxSpec): boolean {
-  return "replication" in b && b.replication !== undefined && b.replication.kind === "async";
+/** `no_retry()` in the schema: one attempt, no backoff. */
+const isNoRetry = (r?: { max_attempts: number; backoff: { kind: string } }) =>
+  !r || (r.max_attempts === 1 && r.backoff.kind === "none");
+
+function hasReplication(b: BoxSpec): boolean {
+  // Aurora always has one reader (uniform 0 to 100 ms lag)
+  if (b.kind === "distributed_sql" && b.flavor.kind === "aurora") return true;
+  return (
+    "replication" in b &&
+    b.replication !== undefined &&
+    (b.replication.kind === "async" || b.replication.kind === "sync")
+  );
 }
 
 /**
@@ -184,6 +199,10 @@ export function validateDesign(d: Design): Issue[] {
       if (to(b.id, "payment_provider").length > 1) {
         boxIssue(b.id, "at most one payment_provider link");
       }
+      if (to(b.id, "saga").length > 1) boxIssue(b.id, "at most one saga link");
+      if (has(b.id, "saga") && has(b.id, "payment_provider")) {
+        boxIssue(b.id, "a saga link and a payment_provider link both pay; pick one");
+      }
     }
   }
 
@@ -299,7 +318,7 @@ export function validateDesign(d: Design): Issue[] {
     if (redisLock && !lock) boxIssue(b.id, "strategy redis_lock needs a lock_backend link");
     if (lock && !redisLock && stock)
       boxIssue(b.id, `lock_backend link needs strategy redis_lock on ${stock}`);
-    if (b.stock_check === "replica" && stockBox && !hasAsyncReplication(stockBox)) {
+    if (b.stock_check === "replica" && stockBox && !hasReplication(stockBox)) {
       boxIssue(b.id, `stock_check replica needs replication on ${stockBox.id}`);
     }
   }
@@ -312,6 +331,19 @@ export function validateDesign(d: Design): Issue[] {
     }
     if (b.repair_payments && !(has(b.id, "order_store") && has(b.id, "payment_provider"))) {
       boxIssue(b.id, "repair_payments needs order_store and payment_provider links");
+    }
+  }
+  for (const b of d.boxes) {
+    if (b.kind !== "order_saga") continue;
+    if (to(b.id, "payment_provider").length !== 1) {
+      boxIssue(b.id, "needs exactly one payment_provider link");
+    }
+    const owners = d.boxes.filter((c) => to(c.id, "saga").includes(b.id));
+    if (owners.length === 0) boxIssue(b.id, "needs a checkout saga link");
+    for (const c of owners) {
+      if (c.kind === "checkout" && !isNoRetry(c.payment_retry)) {
+        boxIssue(c.id, `payment_retry must stay at its default; ${b.id} sets the retry policy`);
+      }
     }
   }
   const expiries = d.boxes.filter((b) => b.kind === "reservation_expiry");
@@ -398,6 +430,17 @@ export function validateDesign(d: Design): Issue[] {
     }
     if ("isolation" in b && !supportedIsolationsFor(b).includes(b.isolation)) {
       boxIssue(b.id, `isolation ${b.isolation} not supported by ${capName(b)}`);
+    }
+  }
+  for (const b of d.boxes) {
+    if (b.kind !== "load_balancer") continue;
+    const tech = b.tech ?? "nginx";
+    if (!supportedAlgorithms(tech).includes(b.algorithm)) {
+      boxIssue(b.id, `algorithm ${b.algorithm} not supported by load_balancer tech ${tech}`);
+    } else if (b.max_conn_per_backend === 0) {
+      boxIssue(b.id, "max_conn_per_backend must be > 0");
+    } else if (b.max_conn_per_backend !== undefined && !LB_CAPABILITIES[tech]?.maxConn) {
+      boxIssue(b.id, `max_conn_per_backend not supported by load_balancer tech ${tech}`);
     }
   }
   return issues;

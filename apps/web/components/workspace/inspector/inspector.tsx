@@ -16,6 +16,7 @@ import {
   resolve,
   rolesFor,
   SCENARIO_HINTS,
+  supportedAlgorithms,
   supportedIsolationsFor,
   supportedStrategiesFor,
 } from "@failcraft/sim-flashsale-ui";
@@ -159,7 +160,9 @@ function BoxPanel({
           ? supportedStrategiesFor(box)
           : k === "isolation"
             ? supportedIsolationsFor(box)
-            : null;
+            : k === "algorithm" && box.kind === "load_balancer"
+              ? supportedAlgorithms(box.tech ?? "nginx")
+              : null;
       return only ? options.filter((o) => only.includes(o)) : options;
     },
   });

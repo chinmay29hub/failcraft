@@ -1,13 +1,14 @@
 import { ENGINE_LABEL, GIANT } from "@failcraft/sim-flashsale-ui";
 import Link from "next/link";
 import { Suspense } from "react";
+import { JsonLd } from "@/components/json-ld";
 import { OpenInWorkspace } from "@/components/open-in-workspace";
 import { StoryLibrary, StoryLibraryView } from "@/components/story-library";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { PRESETS, workspaceHref } from "@/lib/content/presets";
 import { storiesByPreset, tagCounts, toStoryCard } from "@/lib/content/stories";
-import { pageMetadata } from "@/lib/seo";
+import { breadcrumbLd, pageMetadata } from "@/lib/seo";
 import { allStories } from "@/lib/source";
 
 export const metadata = pageMetadata({
@@ -23,6 +24,12 @@ export default function Page() {
   const byPreset = storiesByPreset(cards);
   return (
     <div className="mx-auto w-full max-w-[1440px] px-4 py-8 sm:px-8">
+      <JsonLd
+        data={breadcrumbLd([
+          { name: "Failcraft", path: "/" },
+          { name: "Scenario library", path: "/scenarios/" },
+        ])}
+      />
       <h1 className="text-[32px] font-semibold leading-10 tracking-[-0.64px]">Scenario library</h1>
       <p className="mt-2 max-w-[720px] text-base leading-6 text-gray-900">
         Real incidents, retold from public sources, and the design presets that reproduce them.

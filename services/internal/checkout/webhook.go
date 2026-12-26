@@ -7,8 +7,6 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/chinmay29hub/failcraft/services/internal/svc"
 )
 
@@ -60,9 +58,9 @@ func (s *Server) onEvent(ctx context.Context, ev webhookEvent) error {
 		if err != nil || confirmed {
 			return err
 		}
-		var status string
-		if err := s.pool.QueryRow(c, `SELECT status FROM orders WHERE id = $1`, order).Scan(&status); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
+		status, err := s.side.orderStatus(c, order)
+		if err != nil {
+			if errors.Is(err, errNoRow) {
 				return nil
 			}
 			return err

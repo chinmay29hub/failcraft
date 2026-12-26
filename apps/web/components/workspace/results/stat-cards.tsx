@@ -12,6 +12,12 @@ const TONE = {
   warn: { value: "text-amber", icon: TriangleAlert, text: "warning" },
 } as const;
 
+const WHY = {
+  p99: "p99: 99 of 100 requests finished faster than this. It is over target, so the slowest 1% of buyers wait too long.",
+  pool_wait:
+    "p95: 95 of 100 requests waited less than this for a database connection. It is over target, so the pool is likely too small.",
+} as const;
+
 function Card({ stat }: { stat: Stat }) {
   const tone = stat.status === "fail" || stat.status === "warn" ? TONE[stat.status] : undefined;
   const Icon = tone?.icon;
@@ -72,6 +78,18 @@ export function StatCards({ ids, className }: { ids?: StatId[]; className?: stri
       {stats.map((s) => (
         <Card key={s.id} stat={s} />
       ))}
+      {/* Below the grid with reserved height, so a warning appearing mid-run never pushes the page. */}
+      <div className={cn("col-span-full space-y-1", !ids && "min-h-[4.75rem] md:min-h-10")}>
+        {stats.map(
+          (s) =>
+            s.status === "warn" &&
+            s.id in WHY && (
+              <p key={s.id} data-testid={`stat-${s.id}-why`} className="text-[13px] text-gray-900">
+                {WHY[s.id as keyof typeof WHY]}
+              </p>
+            ),
+        )}
+      </div>
     </section>
   );
 }

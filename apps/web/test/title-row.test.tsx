@@ -1,11 +1,10 @@
 import type { EngineClient } from "@failcraft/engine-client";
 import type { RunSummary } from "@failcraft/schema-ts";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { expect, test, vi } from "vitest";
 import { TitleRow } from "@/components/workspace/title-row";
-import { Workspace } from "@/components/workspace/workspace";
 import { toRunRequest } from "@/lib/workspace/doc";
 import { createRunController, type RunController } from "@/lib/workspace/run-controller";
 import { createWorkspaceStore } from "@/lib/workspace/store";
@@ -36,6 +35,20 @@ const fakeCtl = (): RunController => ({
   checkEngine: vi.fn(async () => ({ ok: true as const, version: "0.1.0" })),
 });
 
+test("the strategy picker loads that preset and runs it", async () => {
+  const user = userEvent.setup();
+  const ctl = fakeCtl();
+  const store = row(ready(ctl));
+  await user.selectOptions(
+    screen.getByLabelText("Strategy"),
+    "conditional-update (recommended fix)",
+  );
+  expect(store.getState().doc.preset).toBe("04-conditional-update");
+  expect(ctl.run).toHaveBeenCalledOnce();
+  expect(location.hash).toBe("#preset=04-conditional-update");
+  history.replaceState(null, "", location.pathname);
+});
+
 const row = (ui: ReactNode, store = createWorkspaceStore(presetDoc())) => {
   render(withStore(ui, store));
   return store;
@@ -60,11 +73,11 @@ test("an engine without flashsale disables Run with the reason", async () => {
   expect(run).toHaveAccessibleDescription(/has no FlashSale simulation/);
 });
 
-test("Run is disabled with a start-up message until the engine answers", async () => {
+test("Run is disabled, without a layout-shifting message, until the engine answers", async () => {
   const ctl = { ...fakeCtl(), checkEngine: () => new Promise<never>(() => {}) };
   row(ready(ctl));
   expect(screen.getByRole("button", { name: "Run" })).toBeDisabled();
-  expect(screen.getByText("Starting engine…")).toBeVisible();
+  expect(screen.queryByText("Starting engine…")).toBeNull();
 });
 
 test("a design with issues disables Run with the first issue", async () => {
@@ -100,7 +113,8 @@ test("Run becomes Pause while playing and Cancel run shows while computing", asy
     store.getState().runStarted(toRunRequest(store.getState().doc), "r1");
     store.getState().play();
   });
-  expect(screen.getByText("Running · exact engine")).toBeVisible();
+  expect(screen.getByText("Running ·")).toBeInTheDocument();
+  expect(screen.getByText("Exact engine")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Pause" }));
   expect(store.getState().playback.playing).toBe(false);
   await user.click(screen.getByRole("button", { name: "Cancel run" }));
@@ -143,133 +157,4 @@ test.each([
   await vi.waitFor(() => expect(run).toBeEnabled());
   await userEvent.click(run);
   expect(ctl.run).toHaveBeenCalledOnce();
-});
-
-test("an edit after a run shows the stale banner and offers Run", async () => {
-  const store = createWorkspaceStore(presetDoc());
-  row(ready(), store);
-  act(() => {
-    const s = store.getState();
-    s.runStarted(toRunRequest(s.doc), "r1");
-    s.runDone(summary, { jumpToEnd: false }, "r1");
-  });
-  expect(screen.queryByRole("status")).toBeNull();
-  act(() => store.getState().setRequestField(["seed"], "00000000000000ff"));
-  expect(screen.getByRole("status")).toHaveTextContent(
-    "Results are from an earlier version of this design. Run again to update them.",
-  );
-  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Run" })).toBeEnabled());
-});
-
-test("an engine error shows an alert, and Show box selects the named box", async () => {
-  const user = userEvent.setup();
-  const store = createWorkspaceStore(presetDoc());
-  row(ready(), store);
-  act(() => {
-    const s = store.getState();
-    s.runStarted(toRunRequest(s.doc), "r1");
-    s.runFailed("checkout: needs exactly one stock_store link", "r1");
-  });
-  expect(screen.getByText("Error · exact engine")).toBeVisible();
-  const alert = screen.getByRole("alert");
-  expect(alert).toHaveTextContent("checkout: needs exactly one stock_store link");
-  await user.click(within(alert).getByRole("button", { name: "Show box" }));
-  expect(store.getState().selection).toEqual({ kind: "box", id: "checkout" });
-});
-
-test("an error that names no box has no Show box button", () => {
-  const store = createWorkspaceStore(presetDoc());
-  row(ready(), store);
-  act(() => {
-    const s = store.getState();
-    s.runStarted(toRunRequest(s.doc), "r1");
-    s.runFailed("engine crashed: boom", "r1");
-  });
-  expect(screen.getByRole("alert")).toHaveTextContent("engine crashed: boom");
-  expect(screen.queryByRole("button", { name: "Show box" })).toBeNull();
-});
-
-test("seed popover rejects a bad seed and writes nothing", async () => {
-  const user = userEvent.setup();
-  const store = row(ready());
-  const before = store.getState().doc.request.seed;
-  await user.click(screen.getByRole("button", { name: /^seed / }));
-  const input = screen.getByLabelText("Seed");
-  await user.clear(input);
-  await user.type(input, "XYZ");
-  await user.click(screen.getByRole("button", { name: "Apply" }));
-  expect(screen.getByText("Seed must be 16 lowercase hex characters.")).toBeVisible();
-  expect(store.getState().doc.request.seed).toBe(before);
-  expect(store.getState().dirty).toBe(false);
-});
-
-test("seed popover applies a valid seed, and Randomize fills a valid one", async () => {
-  const user = userEvent.setup();
-  const store = row(ready());
-  await user.click(screen.getByRole("button", { name: /^seed / }));
-  const input = screen.getByLabelText("Seed");
-  await user.clear(input);
-  await user.type(input, "00000000000000ff");
-  await user.click(screen.getByRole("button", { name: "Apply" }));
-  expect(store.getState().doc.request.seed).toBe("00000000000000ff");
-  expect(screen.getByRole("button", { name: "seed 00000000000000ff" })).toBeVisible();
-
-  await user.click(screen.getByRole("button", { name: /^seed / }));
-  await user.click(screen.getByRole("button", { name: "Randomize" }));
-  expect((screen.getByLabelText("Seed") as HTMLInputElement).value).toMatch(/^[0-9a-f]{16}$/);
-  expect(store.getState().doc.request.seed).toBe("00000000000000ff");
-});
-
-test("Ctrl+Enter starts a run", async () => {
-  const user = userEvent.setup();
-  const ctl = fakeCtl();
-  render(<Workspace controller={ctl} />);
-  await user.keyboard("{Control>}{Enter}{/Control}");
-  expect(ctl.run).toHaveBeenCalledOnce();
-  await user.keyboard("{Meta>}{Enter}{/Meta}");
-  expect(ctl.run).toHaveBeenCalledTimes(2);
-  await user.keyboard("{Enter}");
-  expect(ctl.run).toHaveBeenCalledTimes(2);
-});
-
-test("engine switch sets the engine", async () => {
-  const user = userEvent.setup();
-  const store = row(ready());
-  expect(screen.getByRole("radio", { name: "Exact" })).toBeChecked();
-  await user.click(screen.getByRole("radio", { name: "Flow (estimated)" }));
-  expect(store.getState().doc.request.engine).toBe("flow");
-  expect(screen.getByText("Flow engine · estimated")).toBeVisible();
-  expect(screen.getByRole("radio", { name: "Flow (estimated)" })).toBeChecked();
-});
-
-test("the switch is disabled while running", () => {
-  const store = createWorkspaceStore(presetDoc());
-  row(ready(), store);
-  act(() => store.getState().runStarted(toRunRequest(store.getState().doc), "r1"));
-  expect(screen.getByRole("radio", { name: "Exact" })).toBeDisabled();
-  expect(screen.getByRole("radio", { name: "Flow (estimated)" })).toBeDisabled();
-  expect(screen.getByText("Running · exact engine")).toBeVisible();
-});
-
-test("a running flow run says so", () => {
-  const store = createWorkspaceStore(presetDoc());
-  row(ready(), store);
-  act(() => {
-    store.getState().setEngine("flow");
-    store.getState().runStarted(toRunRequest(store.getState().doc), "r1");
-  });
-  expect(screen.getByText("Running · flow engine")).toBeVisible();
-});
-
-test("giant scenario on the exact engine shows the flow hint", () => {
-  const store = createWorkspaceStore(presetDoc());
-  row(ready(), store);
-  const msg =
-    "scenario: buyers.count must be ≤ 5000000 for the exact engine; use the flow engine for larger runs";
-  act(() => {
-    const s = store.getState();
-    s.runStarted(toRunRequest(s.doc), "r1");
-    s.runFailed(msg, "r1");
-  });
-  expect(screen.getByRole("alert")).toHaveTextContent(msg);
 });

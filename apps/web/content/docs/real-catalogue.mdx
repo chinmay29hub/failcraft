@@ -1,0 +1,62 @@
+---
+title: Real-mode catalogue
+description: Which technologies run on real software, where, and which stay model-only.
+---
+
+Every box in a design names a technology. In real mode some run as real containers and some stay in the model. Status words:
+
+- **Docker** runs as a container with `--target docker` (the default).
+- **Kubernetes** also runs on the local kind cluster with `--target k8s`.
+- **Opt-in** needs an explicit flag because of its licence or platform: `failcraft up --opt-in <name>`. Vitess is amd64 only, so on Apple silicon add `--emulate-amd64`.
+- **Model-only** has no real implementation. `failcraft` names the box and says it runs in simulation only.
+- **Later** is planned and not built.
+
+## Runs for real
+
+| Box | Technology | Docker | Kubernetes | Opt-in |
+| --- | --- | --- | --- | --- |
+| load_balancer | nginx (default) | yes | yes | |
+| load_balancer | HAProxy, Envoy, Traefik, APISIX | yes | Docker only for now | |
+| cache_kv | Valkey (default), Redis, Memcached | yes | yes | |
+| queue_stream | RabbitMQ (default), Kafka, NATS, Redis Streams | yes | yes | |
+| queue_stream | Redpanda | yes | Docker only for now | licence (BSL) |
+| queue_stream | SQS (ElasticMQ) | yes | Docker only for now | |
+| postgres | Postgres, Patroni | yes | Postgres only (CloudNativePG for replicas) | |
+| mysql | MySQL | yes | Docker only for now | |
+| distributed_sql | YugabyteDB (default), TiDB | yes | Docker only for now | |
+| distributed_sql | CockroachDB | yes | Docker only for now | licence |
+| distributed_sql | Vitess | yes, amd64 only | Docker only for now | platform and RAM |
+| nosql | DynamoDB Local | yes | Docker only for now | licence |
+| connection_pooler | PgBouncer (default) | yes | yes | |
+| connection_pooler | ProxySQL | yes | Docker only for now | |
+| cdn | Varnish (default), nginx cache | yes | Docker only for now | |
+| rate_limiter | nginx and Envoy, HAProxy, APISIX | yes | Docker only for now | |
+| bot_filter | ModSecurity | yes | Docker only for now | |
+| outbox_relay | Debezium (CDC mode) | yes | Docker only for now | |
+| order_saga | Temporal | yes | Docker only | |
+
+A design that uses a technology the chosen target cannot run is refused before anything starts, with the box and the reason.
+
+## Measured memory
+
+Peak container memory (`docker stats`) of each distributed SQL stack, one node, one checkout run of the default scenario, Docker Desktop with 8 GiB on an Apple silicon Mac. The design's `nodes` setting does not add containers on Docker.
+
+| Stack | Containers | Peak memory | Pre-flight estimate |
+| --- | --- | --- | --- |
+| TiDB v8.5 | PD, TiKV, TiDB | PD 90 MiB, TiKV 2.0 GiB, TiDB 370 MiB (about 2.5 GiB) | 256 + 2048 + 384 MiB |
+| Vitess vttestserver (amd64, emulated on arm64) | one | 515-570 MiB | 1024 MiB |
+| CockroachDB v25.2 | one | 470-480 MiB | 1024 MiB |
+| YugabyteDB 2026.1 | one | 450-575 MiB | 1024 MiB |
+
+The rest of a design (load balancer, two checkouts, payment, Toxiproxy) adds about 350 MiB. TiKV sizes itself from the host's RAM and stays near 2 GiB whatever its memtable, thread-pool and block-cache caps, so TiDB is the one stack that needs a machine with about 4 GiB free for Docker. All four fit in 6 GiB; none of them runs next to another distributed SQL stack on a 16 GiB machine or smaller (pre-flight refuses that).
+
+## Model-only
+
+Aurora, Aurora DSQL, Spanner, Cassandra LWT, Aerospike, Pulsar, RocketMQ, Dragonfly, Garnet, MariaDB, PgDog, RDS Proxy, peak EWMA load balancing, Anubis, Coraza, DNS, VPA, Cluster Autoscaler, Karpenter, NGINX Gateway Fabric, application-level Redis rate limiting.
+
+## Later
+
+- Linkerd and Apache Traffic Server as real alternatives.
+- A Traefik Gateway API entry on Kubernetes. The route manifests exist; the chart is not pinned and the design has no field to select it.
+
+See [Run locally](/docs/run-locally) for how to start a real run.

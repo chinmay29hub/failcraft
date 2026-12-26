@@ -5,7 +5,8 @@ use failcraft_engine_core::{Ctx, SimTime, Xoshiro256PlusPlus};
 use failcraft_schema::{AbortReason, FaultKind, Role};
 
 use crate::model::{Event, FlashSale, MS};
-use crate::validate::FaultTopo;
+use crate::nosql::ApCopies;
+use crate::validate::{AURORA_FAILOVER_MS, FaultTopo, PG_FAILOVER_MS, StoreCfg};
 
 #[derive(Clone, Copy, Default)]
 struct BoxFault {
@@ -18,6 +19,8 @@ struct BoxFault {
 pub(crate) struct Faults {
     boxes: Vec<BoxFault>,
     streams: Vec<Option<Xoshiro256PlusPlus>>,
+    /// Aerospike partition state; `Some` only when the scenario has a `partition` fault.
+    pub ap: Option<ApCopies>,
 }
 
 impl Faults {
@@ -25,11 +28,22 @@ impl Faults {
         Faults {
             boxes: vec![BoxFault::default(); box_count],
             streams: vec![None; fault_count],
+            ap: None,
         }
     }
 
-    pub fn init(&mut self, ctx: &mut Ctx<Event>, faults: &[FaultTopo]) {
+    pub fn init(
+        &mut self,
+        ctx: &mut Ctx<Event>,
+        faults: &[FaultTopo],
+        box_ids: &[failcraft_schema::Ident],
+    ) {
         for (i, ft) in faults.iter().enumerate() {
+            if let (FaultKind::Partition { .. }, Some(&b)) = (&ft.kind, ft.targets.first()) {
+                self.ap = Some(ApCopies::new(
+                    ctx.stream(&format!("box/{}/partition", box_ids[b].as_str())),
+                ));
+            }
             if let FaultKind::Latency { jitter_ms, .. } = ft.kind
                 && jitter_ms.unwrap_or(0) > 0
             {
@@ -85,6 +99,7 @@ pub(crate) fn schedule(ctx: &mut Ctx<Event>, faults: &[FaultTopo]) {
             }
             FaultKind::Latency { duration_ms, .. }
             | FaultKind::Down { duration_ms }
+            | FaultKind::Partition { duration_ms }
             | FaultKind::Pause { duration_ms } => {
                 ctx.schedule_at(SimTime(f.at_ns), Event::FaultStart { fault });
                 ctx.schedule_at(
@@ -118,9 +133,28 @@ impl FlashSale {
         if let FaultKind::Failover {} = self.topo.faults[ix].kind {
             for j in 0..self.topo.faults[ix].stores.len() {
                 let kv = self.topo.faults[ix].stores[j];
-                self.kv_failover(ctx, kv);
+                match self.topo.stores[kv].cfg {
+                    StoreCfg::CacheKv(_) => self.kv_failover(ctx, kv),
+                    StoreCfg::Postgres(_) => {
+                        self.sql_failover(ctx, ix, kv, PG_FAILOVER_MS);
+                        self.pg_promote(ctx, kv);
+                    }
+                    _ => self.sql_failover(ctx, ix, kv, AURORA_FAILOVER_MS),
+                }
             }
         }
+    }
+
+    /// The primary is unavailable for a draw from `window` (Aurora: a reader then takes over,
+    /// no acked write lost as its storage is shared; Postgres: `pg_promote` decides the loss).
+    fn sql_failover(&mut self, ctx: &mut Ctx<Event>, ix: usize, store: usize, window: (u64, u64)) {
+        let (lo, hi) = window;
+        let ms = lo + ctx.stream(&format!("fault/{ix}/failover")).next_u64() % (hi - lo + 1);
+        let b = self.topo.stores[store].box_ix;
+        self.faults.boxes[b].down = true;
+        self.faults.boxes[b].last_kill_ns = Some(ctx.now().as_ns());
+        self.kill_store(ctx, store, AbortReason::ConnectionLost);
+        ctx.schedule_in(ms * MS, Event::FaultEnd { fault: ix as u16 });
     }
 
     pub(crate) fn fault_start(&mut self, ctx: &mut Ctx<Event>, ix: usize) {
@@ -199,6 +233,14 @@ impl FlashSale {
                     }
                 }
             }
+            FaultKind::Partition { .. } => {
+                let rows = self.db.stock.rows.iter().map(|r| r.value).collect();
+                self.faults
+                    .ap
+                    .as_mut()
+                    .expect("init opens the partition state")
+                    .start(rows);
+            }
             FaultKind::Failover {} => {}
         }
     }
@@ -232,7 +274,29 @@ impl FlashSale {
                     self.faults.boxes[b].down = false;
                 }
             }
-            FaultKind::Failover {} => {}
+            FaultKind::Partition { .. } => self.heal_partition(),
+            FaultKind::Failover {} => {
+                // only an SQL failover schedules an end: the primary is back
+                for &b in &f.targets {
+                    self.faults.boxes[b].down = false;
+                }
+            }
         }
+    }
+
+    /// The split heals (see `ApCopies::heal`): the winning side's rows become the real ones.
+    fn heal_partition(&mut self) {
+        let ap = self
+            .faults
+            .ap
+            .as_mut()
+            .expect("init opens the partition state");
+        let Some((winner, lost)) = ap.heal() else {
+            return;
+        };
+        if let Some(rows) = winner {
+            self.db.stock.set_rows(&rows);
+        }
+        self.db.stock.truth[0].lost_updates += u64::from(lost);
     }
 }

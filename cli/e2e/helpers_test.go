@@ -296,6 +296,23 @@ func maxGauge(rf engine.RunFile, id string) (float64, bool) {
 	return peak, found
 }
 
+// meanActiveGauge is the mean of a gauge over the buckets where it is above zero: a sustained level, which one
+// sampled spike cannot move.
+func meanActiveGauge(rf engine.RunFile, id string) float64 {
+	var sum float64
+	var n int
+	for _, b := range rf.Buckets {
+		if v := b.Gauges[id]; v > 0 {
+			sum += v
+			n++
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return sum / float64(n)
+}
+
 func lastGauge(rf engine.RunFile, id string) (float64, bool) {
 	for i := len(rf.Buckets) - 1; i >= 0; i-- {
 		if value, ok := rf.Buckets[i].Gauges[id]; ok {

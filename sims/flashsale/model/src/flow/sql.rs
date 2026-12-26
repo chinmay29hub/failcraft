@@ -1,6 +1,6 @@
 //! Store-specific rules and P2b helpers for Flow SQL/NoSQL/pooler/replica stations.
 
-use failcraft_engine_core::Metrics;
+use failcraft_engine_core::{CounterId, Metrics};
 use failcraft_engine_flow::dist::{PROBES, probe_u, quantile_s};
 use failcraft_engine_flow::series::{Carry, DelayLine};
 use failcraft_engine_flow::station::{Service, Station, Wait};
@@ -9,7 +9,7 @@ use failcraft_schema::{Isolation, PoolMode, StockStrategy};
 use super::client;
 use super::race::{self, Race};
 use crate::metrics::PoolerHandles;
-use crate::sql::{LOCK_MAX_DEPTH, rules};
+use crate::sql::{LOCK_MAX_DEPTH, VITESS_HOT_ROW_LIMIT, rules};
 use crate::validate::{PoolerTopo, StoreCfg};
 
 pub(super) fn race_for(cfg: &StoreCfg) -> Race {
@@ -23,7 +23,8 @@ pub(super) fn race_for(cfg: &StoreCfg) -> Race {
     } else if rules.shared_plain_reads {
         // The single row station holds serializable MySQL reads through commit.
         Race::None
-    } else if rules.rr_conflict_aborts {
+    } else if rules.rr_conflict_aborts || rules.occ {
+        // Aurora DSQL's commit-time conflicts abort with 40001 like an RR lock grant on a changed row
         race::race(cfg.strategy(), cfg.isolation())
     } else {
         // InnoDB locking statements and NoSQL read the latest row cleanly.
@@ -33,7 +34,17 @@ pub(super) fn race_for(cfg: &StoreCfg) -> Race {
 
 /// F15 removes the share above InnoDB's search depth after service and timeout.
 pub(super) fn trim_deadlocks(lock: &mut Station, wait: &mut Wait) -> f64 {
-    let limit = LOCK_MAX_DEPTH as f64;
+    trim_over(lock, wait, LOCK_MAX_DEPTH as f64)
+}
+
+/// Vitess hot-row protection: a row holds at most 25 transactions (5 running + 20 queued); the
+/// share above that is refused at once with `hot_row_protection`. Truncating the single row
+/// station at K = 25 stands for the M/M/5/25 blocking of the exact model.
+pub(super) fn trim_hot_row(lock: &mut Station, wait: &mut Wait) -> f64 {
+    trim_over(lock, wait, VITESS_HOT_ROW_LIMIT as f64)
+}
+
+fn trim_over(lock: &mut Station, wait: &mut Wait, limit: f64) -> f64 {
     let deadlocks = (lock.backlog - limit).max(0.0);
     if deadlocks > 0.0 {
         wait.fluid_s *= limit / lock.backlog;
@@ -164,6 +175,9 @@ pub(super) struct Replica {
     last_row: f64,
     line: DelayLine<1>,
     delays: Vec<(usize, f64)>,
+    /// Ticks of the store's `failover` faults, `true` once fired.
+    failovers: Vec<(usize, bool)>,
+    lost: Carry,
 }
 
 impl Replica {
@@ -172,6 +186,7 @@ impl Replica {
         initial: u64,
         dt_s: f64,
         horizon_ticks: usize,
+        failover_ticks: Vec<usize>,
     ) -> Self {
         let qs: [f64; PROBES] = std::array::from_fn(|j| quantile_s(lag, probe_u(0, j)));
         let delays = client::delays(qs, dt_s);
@@ -182,6 +197,23 @@ impl Replica {
             last_row: initial as f64,
             line: DelayLine::new(reach.min(horizon_ticks)),
             delays,
+            failovers: failover_ticks.into_iter().map(|t| (t, false)).collect(),
+            lost: Carry::default(),
+        }
+    }
+
+    /// A Postgres failover promotes this replica: the stock change it had not applied (`row`
+    /// against its copy, net of restores) is lost, counted in `failover_lost_writes_total`.
+    /// ponytail: the flow row keeps its value (the failover is an outage here) and the checks
+    /// do not see the lost updates; the exact engine reverts the row.
+    pub(super) fn failover(&mut self, k: usize, row: f64, m: &mut Metrics, id: Option<CounterId>) {
+        for (tick, fired) in &mut self.failovers {
+            if !*fired && k >= *tick {
+                *fired = true;
+                if let Some(id) = id {
+                    super::server::add_counter(m, id, &mut self.lost, (self.stock - row).abs());
+                }
+            }
         }
     }
 
@@ -203,6 +235,83 @@ impl Replica {
     pub(super) fn state_bits(&self, push: &mut impl FnMut(f64)) {
         push(self.stock);
         push(self.last_row);
+    }
+}
+
+/// Aerospike AP `partition` fault: two sides take a fair half of the demand each against their
+/// own copy of the stock row; on heal the side with more writes wins and the other side's writes
+/// are lost updates (as `ApCopies` in the exact engine).
+pub(super) struct Split {
+    pub fault: usize,
+    from: usize,
+    to: usize,
+    /// Side 1's copy of the row while split.
+    shadow: Option<f64>,
+    real_writes: f64,
+    shadow_writes: f64,
+    /// Lost updates of every heal so far.
+    pub lost: f64,
+}
+
+impl Split {
+    pub(super) fn new(fault: usize, at_ns: u64, duration_ms: u32, dt_s: f64) -> Self {
+        let tick = |s: f64| (s / dt_s).floor() as usize;
+        let from = tick(at_ns as f64 / 1e9);
+        Self {
+            fault,
+            from,
+            to: tick(at_ns as f64 / 1e9 + f64::from(duration_ms) / 1e3).max(from + 1),
+            shadow: None,
+            real_writes: 0.0,
+            shadow_writes: 0.0,
+            lost: 0.0,
+        }
+    }
+
+    pub(super) fn active(&self) -> bool {
+        self.shadow.is_some()
+    }
+
+    /// Opens or heals the split at tick `k`; `Some(started)` when its state changed.
+    pub(super) fn step(&mut self, k: usize, row: &mut f64) -> Option<bool> {
+        match self.shadow {
+            None if k >= self.from && k < self.to => {
+                self.shadow = Some(*row);
+                (self.real_writes, self.shadow_writes) = (0.0, 0.0);
+                Some(true)
+            }
+            Some(shadow) if k >= self.to => {
+                self.lost += self.real_writes.min(self.shadow_writes);
+                if self.shadow_writes > self.real_writes {
+                    *row = shadow;
+                }
+                self.shadow = None;
+                Some(false)
+            }
+            _ => None,
+        }
+    }
+
+    /// `decided` decrements split over the two copies, each selling while its copy has stock;
+    /// `restored` splits too. Returns the decrements that succeed.
+    pub(super) fn sell(&mut self, decided: f64, row: &mut f64, restored: f64, kept: f64) -> f64 {
+        let shadow = self.shadow.as_mut().expect("sell while split");
+        let (a, b) = (
+            (decided / 2.0).min(row.max(0.0)),
+            (decided / 2.0).min(shadow.max(0.0)),
+        );
+        *row += restored / 2.0 - a * kept;
+        *shadow += restored / 2.0 - b * kept;
+        self.real_writes += a;
+        self.shadow_writes += b;
+        a + b
+    }
+
+    pub(super) fn state_bits(&self, push: &mut impl FnMut(f64)) {
+        push(self.shadow.unwrap_or(f64::NAN));
+        push(self.real_writes);
+        push(self.shadow_writes);
+        push(self.lost);
     }
 }
 

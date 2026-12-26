@@ -96,6 +96,7 @@ mod tests {
             hit_for_miss,
             origin_time: Dist::Constant { ns: 50 * MS },
             origin_concurrency: 4,
+            tech: Default::default(),
         }
     }
 

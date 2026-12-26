@@ -3,10 +3,11 @@ import defaultMdxComponents from "fumadocs-ui/mdx";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { DocsContainer } from "@/components/docs-container";
+import { JsonLd } from "@/components/json-ld";
 import { Badge } from "@/components/ui/badge";
 import { CATEGORY_LABELS } from "@/lib/content/boxes";
 import { isRepoPath } from "@/lib/content/schema";
-import { pageMetadata } from "@/lib/seo";
+import { articleLd, breadcrumbLd, pageMetadata } from "@/lib/seo";
 import { repoFileUrl } from "@/lib/site";
 import { allBoxes, getBox } from "@/lib/source";
 
@@ -32,6 +33,22 @@ export default async function Page({ params }: { params: Promise<{ kind: string 
   const MDX = box.body;
   return (
     <DocsPage toc={box.toc} slots={{ container: DocsContainer }}>
+      <JsonLd
+        data={[
+          articleLd("TechArticle", {
+            headline: `${box.title} box`,
+            description: box.summary,
+            path: `/docs/boxes/${box.kind}/`,
+            about: [box.title, CATEGORY_LABELS[box.category]],
+          }),
+          breadcrumbLd([
+            { name: "Failcraft", path: "/" },
+            { name: "Docs", path: "/docs/" },
+            { name: "Box reference", path: "/docs/boxes/" },
+            { name: box.title, path: `/docs/boxes/${box.kind}/` },
+          ]),
+        ]}
+      />
       <DocsTitle>{box.title}</DocsTitle>
       <DocsDescription>{box.summary}</DocsDescription>
       <div className="flex flex-wrap items-center gap-2 text-[13px] text-gray-900">

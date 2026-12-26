@@ -2,6 +2,8 @@ package checkout
 
 import (
 	"context"
+	crand "crypto/rand"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -17,6 +19,7 @@ import (
 	"github.com/failsafe-go/failsafe-go/retrypolicy"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.temporal.io/sdk/client"
 
 	"github.com/chinmay29hub/failcraft/services/internal/mq"
 	"github.com/chinmay29hub/failcraft/services/internal/svc"
@@ -56,15 +59,18 @@ type Server struct {
 	cfg           Config
 	life          context.Context // ends at shutdown; stops compensation retries
 	dbTimeout     time.Duration
-	pool          *pgxpool.Pool
+	pool          *pgxpool.Pool // nil with the mysql dialect
+	side          sideDB        // idempotency keys, order status, refund ids, health: in the store's dialect
 	store         Stock
 	stockStrategy Strategy
 	metrics       *svc.Metrics
 	retry         failsafe.Executor[Result]
 	pay           *http.Client  // nil without a payment link
+	saga          client.Client // nil unless the checkout pays through the order saga
+	sagaRun       atomic.Value  // string: a nonce per reset, so a key reused by the next run starts a new workflow
 	threads       chan struct{} // one token per busy thread; blocked senders queue FIFO
-	valkey        *vstock.Client
-	broker        *mq.Conn
+	valkey        StockKV       // whichever KV stock the design names; the field keeps its first name
+	broker        mq.Bus
 	admission     *admission
 
 	qmu     sync.Mutex
@@ -88,6 +94,8 @@ func NewServer(ctx context.Context, cfg Config, dsn string) (*Server, error) {
 type StockEndpoints struct {
 	ValkeyAddr     string
 	ValkeyPassword string
+	MemcachedAddr  string // FAILCRAFT_MEMCACHED
+	DynamoEndpoint string // FAILCRAFT_DYNAMODB, a private http URL
 	AMQPURL        string
 }
 
@@ -105,22 +113,33 @@ func NewServerWithEndpoints(ctx context.Context, cfg Config, dsn string, endpoin
 		return nil, err
 	}
 	strategy, _ := ParseStrategy(cfg.Store.Strategy) // validated
-	pcfg, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
-		return nil, fmt.Errorf("dsn: %w", err)
-	}
-	pcfg.MaxConns = int32(cfg.Checkout.PoolSize) //nolint:gosec // validate bounds pool_size to int32
-	pcfg.MinConns = 0
-	pcfg.ConnConfig.Tracer = otelpgx.NewTracer() // a no-op provider until svc.SetupOTel installs one
-	pool, err := pgxpool.NewWithConfig(ctx, pcfg)
-	if err != nil {
-		return nil, fmt.Errorf("pool: %w", err)
+	var pool *pgxpool.Pool
+	var db *sql.DB
+	var side sideDB
+	if cfg.StoreDialect == "mysql" {
+		if db, err = openMySQL(dsn, int(cfg.Checkout.PoolSize), cfg.PinnedShare); err != nil { //nolint:gosec // validate bounds pool_size to int32
+			return nil, err
+		}
+		side = mySide{db}
+	} else {
+		pcfg, err := pgxpool.ParseConfig(dsn)
+		if err != nil {
+			return nil, fmt.Errorf("dsn: %w", err)
+		}
+		pcfg.MaxConns = int32(cfg.Checkout.PoolSize) //nolint:gosec // validate bounds pool_size to int32
+		pcfg.MinConns = 0
+		pcfg.ConnConfig.Tracer = otelpgx.NewTracer() // a no-op provider until svc.SetupOTel installs one
+		if pool, err = pgxpool.NewWithConfig(ctx, pcfg); err != nil {
+			return nil, fmt.Errorf("pool: %w", err)
+		}
+		side = pgSide{pool}
 	}
 	s := &Server{
 		cfg:           cfg,
 		life:          ctx,
 		dbTimeout:     time.Duration(cfg.Checkout.DBTimeoutMS) * time.Millisecond,
 		pool:          pool,
+		side:          side,
 		stockStrategy: strategy,
 		metrics:       svc.NewMetrics(),
 		threads:       make(chan struct{}, cfg.Checkout.ThreadsPerReplica),
@@ -135,7 +154,7 @@ func NewServerWithEndpoints(ctx context.Context, cfg Config, dsn string, endpoin
 	if s.broker != nil {
 		publish = s.broker.Publish
 	}
-	s.store, err = NewStock(cfg, pool, StockDeps{
+	deps := StockDeps{
 		AppTime: func(c context.Context) error {
 			if sleep(c, s.appTime()) {
 				return nil
@@ -152,7 +171,12 @@ func NewServerWithEndpoints(ctx context.Context, cfg Config, dsn string, endpoin
 		Publish:         publish,
 		Retry:           s.retryReserve,
 		Land:            s.land,
-	})
+	}
+	if db != nil {
+		s.store, err = NewMySQLStock(cfg, db, deps)
+	} else {
+		s.store, err = NewStock(cfg, pool, deps)
+	}
 	if err != nil {
 		s.Close()
 		return nil, err
@@ -160,7 +184,7 @@ func NewServerWithEndpoints(ctx context.Context, cfg Config, dsn string, endpoin
 	s.bg.cur = newRunWork(ctx)
 	s.retry = failsafe.With(retrypolicy.NewBuilder[Result]().
 		HandleIf(func(r Result, _ error) bool {
-			return r.Code == "40001" || r.Code == "timeout" || r.Code == "too_many_clients"
+			return r.Code == "40001" || r.Code == "deadlock" || r.Code == "timeout" || r.Code == "too_many_clients"
 		}).
 		WithMaxAttempts(max(1, int(cfg.Checkout.Retry.MaxAttempts))).
 		ReturnLastFailure().
@@ -172,19 +196,44 @@ func NewServerWithEndpoints(ctx context.Context, cfg Config, dsn string, endpoin
 		t.MaxIdleConnsPerHost = int(cfg.Checkout.ThreadsPerReplica)
 		s.pay = &http.Client{Transport: otelhttp.NewTransport(t), Timeout: time.Duration(p.TimeoutMS) * time.Millisecond}
 	}
+	if sg := cfg.Saga; sg != nil {
+		s.sagaRun.Store(crand.Text())
+		if s.saga, err = client.Dial(client.Options{HostPort: sg.Address, Namespace: sg.Namespace}); err != nil {
+			s.Close()
+			return nil, fmt.Errorf("checkout saga: %w", err)
+		}
+	}
 	s.queue(0)
 	return s, nil
 }
 
 func (s *Server) connectStock(endpoints StockEndpoints) error {
-	if s.cfg.Store.Kind != "cache_kv" {
+	if s.cfg.Store.Kind != "cache_kv" && s.cfg.Store.Kind != "nosql" {
 		return nil
 	}
-	if endpoints.ValkeyAddr == "" {
-		return errors.New("FAILCRAFT_VALKEY is required for cache_kv checkout")
-	}
 	var err error
-	s.valkey, err = vstock.New(endpoints.ValkeyAddr, endpoints.ValkeyPassword)
+	switch s.cfg.StoreDialect {
+	case "memcached":
+		if endpoints.MemcachedAddr == "" {
+			return errors.New("FAILCRAFT_MEMCACHED is required for memcached checkout")
+		}
+		onZero := "success"
+		if st, perr := ParseStrategy(s.cfg.Store.Strategy); perr == nil && st.OnZero != "" {
+			onZero = st.OnZero
+		}
+		s.valkey = NewMemcachedStock(endpoints.MemcachedAddr, onZero)
+	case "dynamodb":
+		var buckets uint32
+		if st, perr := ParseStrategy(s.cfg.Store.Strategy); perr == nil && st.Kind == "bucketed" {
+			buckets = st.Buckets
+		}
+		s.valkey, err = NewDynamoStock(endpoints.DynamoEndpoint, buckets)
+	default:
+		if endpoints.ValkeyAddr == "" {
+			return errors.New("FAILCRAFT_VALKEY is required for cache_kv checkout")
+		}
+		s.valkey, err = vstock.New(endpoints.ValkeyAddr, endpoints.ValkeyPassword)
+	}
 	if err != nil {
 		return fmt.Errorf("checkout stock: %w", err)
 	}
@@ -195,22 +244,24 @@ func (s *Server) connectStock(endpoints StockEndpoints) error {
 	if endpoints.AMQPURL == "" {
 		return errors.New("FAILCRAFT_AMQP is required for direct checkout")
 	}
-	s.broker, err = mq.Dial(endpoints.AMQPURL)
+	s.broker, err = mq.Open(context.Background(), endpoints.AMQPURL, q.Broker)
 	if err != nil {
 		return fmt.Errorf("checkout queue: %w", err)
 	}
-	b, _ := mq.ParseBroker(q.Broker) // validated
-	return s.broker.Declare(q.Name, b)
+	return s.broker.Declare(q.Name)
 }
 
 func (s *Server) Close() {
+	if s.saga != nil {
+		s.saga.Close()
+	}
 	if s.broker != nil {
 		_ = s.broker.Close()
 	}
 	if s.valkey != nil {
 		s.valkey.Close()
 	}
-	s.pool.Close()
+	s.side.close()
 }
 
 func (s *Server) Handler() http.Handler {
@@ -219,6 +270,11 @@ func (s *Server) Handler() http.Handler {
 	if s.pay != nil { // a webhook may refund: only with a payment link
 		mux.HandleFunc("POST /webhooks/payments", s.webhook)
 	}
+	if s.saga != nil { // the saga worker's Confirm and Cancel activities
+		mux.HandleFunc("POST /internal/saga/confirm", s.sagaConfirm)
+		mux.HandleFunc("POST /internal/saga/cancel", s.sagaCancel)
+	}
+	mux.HandleFunc("GET /product/{sku}", s.product)
 	mux.HandleFunc("POST /admin/reset", s.reset)
 	mux.HandleFunc("GET /admin/background", s.backgroundHandler)
 	// The CLI polls inflight until it is 0 before it judges a run or resets for the next one.
@@ -228,7 +284,7 @@ func (s *Server) Handler() http.Handler {
 	svc.MountAdmin(mux, s.metrics, func(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
-		if err := s.pool.Ping(ctx); err != nil {
+		if err := s.side.ping(ctx); err != nil {
 			return err
 		}
 		if s.valkey != nil {
@@ -237,15 +293,36 @@ func (s *Server) Handler() http.Handler {
 		}
 		return nil
 	})
-	if s.valkey == nil {
-		return mux
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/admin/metrics/drain" {
-			s.metrics.SetGauge(svc.MetricID("queue_depth", "box", s.cfg.Store.BoxID), float64(s.valkey.Inflight()))
+			if s.valkey != nil {
+				s.metrics.SetGauge(svc.MetricID("queue_depth", "box", s.cfg.Store.BoxID), float64(s.valkey.Inflight()))
+			}
+			if s.cfg.LB != "" {
+				s.metrics.SetGauge(svc.MetricID("backend_inflight", "backend", s.backendName(), "box", s.cfg.LB), float64(s.inflight.Load()))
+			}
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// backendName is how the load balancer knows this replica: "<box>-<n>" on Docker, the pod name on Kubernetes.
+func (s *Server) backendName() string {
+	if s.cfg.Replica == 0 {
+		return s.cfg.PodName
+	}
+	return fmt.Sprintf("%s-%d", s.cfg.BoxID, s.cfg.Replica)
+}
+
+// product is the cacheable origin page behind a CDN: it counts one origin request per call, labelled with the
+// CDN box that sent it (X-Failcraft-Via), or this box when a buyer calls it directly.
+func (s *Server) product(w http.ResponseWriter, r *http.Request) {
+	via := r.Header.Get("X-Failcraft-Via")
+	if via == "" {
+		via = s.cfg.BoxID
+	}
+	s.metrics.Inc(svc.MetricID("origin_requests_total", "box", via), 1)
+	svc.WriteJSON(w, http.StatusOK, map[string]string{"sku": r.PathValue("sku")})
 }
 
 // id is a metric ID labelled with this checkout box.
@@ -328,6 +405,9 @@ func (s *Server) execute(ctx context.Context, a Attempt) reply {
 	if res.Outcome != "ok" || s.pay == nil || s.asyncCheckout() {
 		return reply{Outcome: res.Outcome, OrderID: res.Order, Code: res.Code}
 	}
+	if s.saga != nil {
+		return s.executeSaga(ctx, a, res.Order)
+	}
 	p, err := s.charge(ctx, a, res.Order)
 	switch {
 	case err == nil && p.Status == "pending":
@@ -343,24 +423,7 @@ func (s *Server) execute(ctx context.Context, a Attempt) reply {
 		}) != nil {
 			return reply{Outcome: "error", OrderID: res.Order, Code: "shutdown"}
 		}
-		if s.cfg.expiryEnabled() && !confirmed {
-			status, err := s.orderStatus(s.life, res.Order)
-			if err != nil {
-				return reply{Outcome: "error", OrderID: res.Order, Code: codeOf(err)}
-			}
-			if status == "cancelled" {
-				if p.Status == "captured" {
-					if err := s.refundExpired(s.life, p.ID, res.Order); err != nil {
-						return reply{Outcome: "error", OrderID: res.Order, Code: codeOf(err)}
-					}
-				}
-				return reply{Outcome: "payment_failed", OrderID: res.Order}
-			}
-		}
-		if p.Status == "authorized" {
-			s.captureLater(res.Order, p.ID)
-		}
-		return reply{Outcome: "ok", OrderID: res.Order}
+		return s.afterConfirm(res.Order, p, confirmed)
 	case s.cfg.expiryEnabled() && paymentTimedOut(err):
 		return reply{Outcome: "pending", OrderID: res.Order}
 	}
@@ -368,6 +431,29 @@ func (s *Server) execute(ctx context.Context, a Attempt) reply {
 		return reply{Outcome: "error", OrderID: res.Order, Code: "shutdown"}
 	}
 	return reply{Outcome: "payment_failed", OrderID: res.Order}
+}
+
+// afterConfirm answers the buyer once Confirm ran. With expiry enabled a Confirm that lost to the expiry
+// (confirmed false) finds the order cancelled and refunds a captured payment.
+func (s *Server) afterConfirm(order uint64, p payment, confirmed bool) reply {
+	if s.cfg.expiryEnabled() && !confirmed {
+		status, err := s.orderStatus(s.life, order)
+		if err != nil {
+			return reply{Outcome: "error", OrderID: order, Code: codeOf(err)}
+		}
+		if status == "cancelled" {
+			if p.Status == "captured" {
+				if err := s.refundExpired(s.life, p.ID, order); err != nil {
+					return reply{Outcome: "error", OrderID: order, Code: codeOf(err)}
+				}
+			}
+			return reply{Outcome: "payment_failed", OrderID: order}
+		}
+	}
+	if p.Status == "authorized" {
+		s.captureLater(order, p.ID)
+	}
+	return reply{Outcome: "ok", OrderID: order}
 }
 
 func (s *Server) asyncCheckout() bool { return s.cfg.Queue != nil || s.cfg.outboxEnabled() }
@@ -394,7 +480,7 @@ func (s *Server) retryReserve(ctx context.Context, reserve func(context.Context)
 		defer cancel()
 		res := reserve(c)
 		switch res.Code {
-		case "40001", "timeout", "too_many_clients", "unique_violation": // the model's codes only (P6a-8)
+		case "40001", "deadlock", "timeout", "too_many_clients", "unique_violation": // the model's codes only (P6a-8)
 			s.metrics.Inc(s.id("errors_total", "code", res.Code), 1)
 		}
 		return res, nil
@@ -462,6 +548,9 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 	s.rng = rand.New(rand.NewPCG(seed, rs)) //nolint:gosec // simulation draws, not secrets
 	s.rmu.Unlock()
 	s.paymentWindowMS.Store(req.PaymentWindowMS)
+	if s.saga != nil {
+		s.sagaRun.Store(crand.Text())
+	}
 	if s.admission != nil {
 		s.admission.epoch.Store(&req.AdmissionEpoch)
 	}

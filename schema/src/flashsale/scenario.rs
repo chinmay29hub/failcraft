@@ -40,6 +40,11 @@ pub enum FaultKind {
     Down {
         duration_ms: u32,
     },
+    /// Aerospike AP only: two sides accept writes against their own copy, merged by
+    /// last-write-wins on heal.
+    Partition {
+        duration_ms: u32,
+    },
     Pause {
         duration_ms: u32,
     },

@@ -496,7 +496,9 @@ impl FlashSale {
         }
         let first_rep = self.checkouts[checkout].first_replica;
         let slot = match alg {
-            LbAlgorithm::RoundRobin => {
+            // shortcut: on managed pods ring_hash falls back to round-robin and the EWMA
+            // algorithms to power-of-two-choices on in-flight count
+            LbAlgorithm::RoundRobin | LbAlgorithm::RingHash => {
                 let ix = self.k8s.as_ref().unwrap().deps[d].rr % n;
                 let slot = endpoints[ix];
                 self.k8s.as_mut().unwrap().deps[d].rr = (ix + 1) % n;
@@ -506,8 +508,8 @@ impl FlashSale {
                 .iter()
                 .min_by_key(|&&s| self.replicas[first_rep + s as usize].inflight)
                 .expect("non-empty endpoints"),
-            LbAlgorithm::P2c if n == 1 => endpoints[0],
-            LbAlgorithm::P2c => {
+            LbAlgorithm::P2c | LbAlgorithm::Ewma | LbAlgorithm::PeakEwma if n == 1 => endpoints[0],
+            LbAlgorithm::P2c | LbAlgorithm::Ewma | LbAlgorithm::PeakEwma => {
                 use failcraft_engine_core::rand_core::Rng;
                 let lb = lb_ix.expect("p2c requires lb");
                 let rng = &mut self.lbs[lb].stream;

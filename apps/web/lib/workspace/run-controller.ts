@@ -174,7 +174,10 @@ export function createRunController(
       } catch (e) {
         if (store.getState().engineVersion !== version) return { ok: "pending" };
         if (version !== ENGINE_VERSION) return refuseArchive();
-        return { ok: false, reason: `Engine failed to start: ${messageOf(e)}` };
+        return {
+          ok: false,
+          reason: `Engine failed to start: ${messageOf(e)}. Reload the page to try again.`,
+        };
       }
     },
   };

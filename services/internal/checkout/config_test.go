@@ -160,6 +160,13 @@ func TestPaymentLinkValues(t *testing.T) {
 		"delayed without after": {func(c *Config) { c.Payment.Capture = "delayed" }, "capture_after_ms"},
 		"interval 0, 2 checks":  {func(c *Config) { c.Payment.StatusCheck = &StatusCheck{FirstAfterMS: 10, MaxChecks: 2} }, "status_check"},
 		"first_after 0":         {func(c *Config) { c.Payment.StatusCheck = &StatusCheck{IntervalMS: 10, MaxChecks: 2} }, "status_check"},
+		"saga without payment": {func(c *Config) {
+			c.Payment, c.Saga = nil, &SagaLink{BoxID: "saga", Address: "t:7233", Namespace: "failcraft", Callback: "http://checkout-1:8080"}
+		}, "needs the saga's payment link"},
+		"saga callback": {func(c *Config) {
+			c.Saga = &SagaLink{BoxID: "saga", Address: "t:7233", Namespace: "failcraft", Callback: "checkout-1:8080"}
+		}, "saga callback"},
+		"saga address": {func(c *Config) { c.Saga = &SagaLink{BoxID: "saga", Namespace: "failcraft", Callback: "http://c:1"} }, "saga box_id, address"},
 		"unknown payment backoff": {func(c *Config) {
 			c.Checkout.PaymentRetry = &RetryPolicy{MaxAttempts: 2, Backoff: Backoff{Kind: "jitter"}}
 		}, "unknown payment_retry backoff kind jitter"},
@@ -173,6 +180,7 @@ func TestPaymentLinkValues(t *testing.T) {
 	ok := base()
 	ok.Checkout.PaymentRetry = &RetryPolicy{MaxAttempts: 3, Backoff: Backoff{Kind: "fixed", MS: 10}}
 	ok.Payment.StatusCheck = &StatusCheck{FirstAfterMS: 150, IntervalMS: 100, MaxChecks: 3}
+	ok.Saga = &SagaLink{BoxID: "saga", Address: "t:7233", Namespace: "failcraft", Callback: "http://checkout-1:8080"}
 	if err := ok.validate(); err != nil {
 		t.Errorf("valid retry and status_check: %v", err)
 	}

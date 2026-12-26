@@ -129,7 +129,7 @@ impl FlashSale {
             Caller::Attempt(a) => {
                 let co = &self.topo.checkouts[self.locate(a).0];
                 let pay = co.payment.expect("a pending order needs a payment link");
-                let p2a = p2a_path(&self.topo.payments[pay].1, &co.cfg.payment_retry);
+                let p2a = p2a_path(&self.topo.payments[pay].1, &co.payment_retry);
                 (pay, Some((a, p2a)), None)
             }
             Caller::Job(j) => {
@@ -374,6 +374,11 @@ impl FlashSale {
             return;
         }
         if n < self.max_pay_attempts(pm.caller) {
+            if let Caller::Attempt(a) = pm.caller
+                && let Some(g) = self.topo.checkouts[self.locate(a).0].saga
+            {
+                ctx.metrics.inc(self.hd().sagas[g][0], 1);
+            }
             self.call(ctx, p);
         } else {
             self.finish(ctx, p, PayResult::Unknown);
@@ -763,7 +768,7 @@ impl FlashSale {
         match caller {
             Caller::Attempt(a) => {
                 let c = self.locate(a).0;
-                self.topo.checkouts[c].cfg.payment_retry.max_attempts
+                self.topo.checkouts[c].payment_retry.max_attempts
             }
             Caller::Job(j) => {
                 let w = usize::from(self.jobs.get(j).worker);

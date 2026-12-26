@@ -88,3 +88,18 @@ test("source links require HTTP or HTTPS and imported profiles can be deleted", 
   await waitFor(() => expect(screen.queryByRole("article", { name: profile.name })).toBeNull());
   expect(await listProfiles()).toEqual([]);
 });
+
+test("measured latencies and throughput show in the profile details", async () => {
+  const { user } = openTab();
+  await user.upload(await input(), fileOf(profile));
+  const local = await screen.findByRole("article", { name: profile.name });
+  await user.click(within(local).getByText("Profile details"));
+  const table = within(local).getByRole("table", { name: "Calibration measurements" });
+  const row = within(table).getAllByRole("row")[1];
+  expect(
+    within(row)
+      .getAllByRole("cell")
+      .map((c) => c.textContent),
+  ).toEqual(["postgres", "stmt_ns", "1", "0.18ms", "0.73ms", "556"]);
+  expect(screen.getByText(/predicted and measured results/)).toBeVisible();
+});

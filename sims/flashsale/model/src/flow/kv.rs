@@ -8,7 +8,7 @@ use failcraft_engine_core::Metrics;
 use failcraft_engine_flow::dist::{PROBES, cdf_s, probe_u, quantile_s};
 use failcraft_engine_flow::series::{Carry, DelayLine};
 use failcraft_engine_flow::station::{Service, Station, Wait};
-use failcraft_schema::{Dist, FaultKind, GcPause, KvFlavor, Replication, StockStrategy};
+use failcraft_schema::{Dist, FaultKind, GcPause, KvFlavor, OnZero, Replication, StockStrategy};
 
 use super::payment::PAY;
 use super::server::{add_counter, service, var};
@@ -23,6 +23,9 @@ pub(crate) struct KvStock {
     pub(crate) kv: usize,
     pub(crate) decr: bool,
     pub(crate) memcached: bool,
+    /// Memcached `on_zero: sold_out`: the buyer of the last unit is refused, once.
+    sold_out_on_zero: bool,
+    last_unit_lost: bool,
     pub(crate) cmd: Service,
     pub(crate) script: Service,
     pub(crate) station: Station,
@@ -64,7 +67,13 @@ impl KvStock {
         let StoreCfg::CacheKv(cfg) = &topo.stores[kv].cfg else {
             return None;
         };
-        let decr = matches!(cfg.strategy, StockStrategy::KvDecr {});
+        let decr = matches!(cfg.strategy, StockStrategy::KvDecr { .. });
+        let sold_out_on_zero = matches!(
+            cfg.strategy,
+            StockStrategy::KvDecr {
+                on_zero: OnZero::SoldOut
+            }
+        );
         let memcached = cfg.flavor == KvFlavor::Memcached;
         let (rep_line, rep_q, rep_horizon, lag_ns) = match &cfg.replication {
             Replication::Async { lag, .. } => {
@@ -74,7 +83,8 @@ impl KvStock {
                 let h_t = ((max_s / dt_s).ceil() as usize).max(1);
                 (Some(DelayLine::new(h_t)), q, h_t, svc.mean_s * 1e9)
             }
-            Replication::None {} => (None, [0.0; PROBES], 1, 0.0),
+            // sync: replicas hold every acked write, so nothing lags and a failover loses none
+            Replication::None {} | Replication::Sync { .. } => (None, [0.0; PROBES], 1, 0.0),
         };
         let mut failover_ticks = Vec::new();
         for f in &topo.faults {
@@ -88,6 +98,8 @@ impl KvStock {
             kv,
             decr,
             memcached,
+            sold_out_on_zero,
+            last_unit_lost: false,
             cmd: service(&cfg.cmd_time),
             script: service(&cfg.script_time),
             station: Station::new(1.0),
@@ -202,8 +214,28 @@ impl KvStock {
         let (won_total, so_total, extra_incr, delta, writes) = if self.decr && self.memcached {
             let new_val = (cur - done_res).max(0.0);
             let decr_writes = (cur - new_val).min(done_res).max(0.0);
+            let took = cur - new_val;
             cur = new_val;
-            (done_res, 0.0, 0.0, cur - before, done_incr + decr_writes)
+            // sold_out: the decr that returned 0 on the last unit is refused (it stays consumed)
+            let lost = if self.sold_out_on_zero && !self.last_unit_lost && cur <= 0.0 && took > 0.0
+            {
+                self.last_unit_lost = true;
+                1.0_f64.min(took)
+            } else {
+                0.0
+            };
+            let won = if self.sold_out_on_zero {
+                took - lost
+            } else {
+                done_res
+            };
+            (
+                won,
+                done_res - won,
+                0.0,
+                cur - before,
+                done_incr + decr_writes,
+            )
         } else if self.decr {
             let won = done_res.min(cur.max(0.0));
             let so = done_res - won;

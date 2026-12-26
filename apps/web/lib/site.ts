@@ -5,8 +5,8 @@ export const WORKSPACE_PATH: string | null = "/sim/flashsale/";
 export const repoFileUrl = (path: string): string => `${REPO_URL}/blob/main/${path}`;
 
 export const NAV_LINKS: { href: string; label: string; external?: boolean }[] = [
-  { href: "/scenarios/", label: "Scenarios" },
-  { href: "/docs/", label: "Docs" },
+  { href: "/scenarios/", label: "Run a scenario" },
+  { href: "/docs/", label: "Learn" },
   { href: `${REPO_URL}/releases`, label: "Changelog", external: true },
   { href: REPO_URL, label: "GitHub", external: true },
 ];

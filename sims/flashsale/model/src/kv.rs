@@ -8,7 +8,6 @@
 use std::collections::VecDeque;
 
 use failcraft_engine_core::{Ctx, SampleNs, SimTime, Xoshiro256PlusPlus};
-use failcraft_schema::Replication;
 
 use crate::entities::{EvKind, NONE, Slab};
 use crate::model::{Event, FlashSale};
@@ -99,6 +98,8 @@ pub(crate) struct Kv {
     /// One core: the kv is single-threaded.
     server: Servers,
     cmds: Slab<KvCmd>,
+    /// Sync replication: replies waiting for the replicas' ack, `(attempt, reply)`.
+    acks: Slab<(u32, KvReply)>,
     /// `box/{kv}/kv`: command and script times.
     stream: Xoshiro256PlusPlus,
     /// Per SKU: the stock value (D13; a lock-backend kv never touches it).
@@ -136,6 +137,7 @@ impl Kv {
         Kv {
             server: Servers::new(1, reserve),
             cmds: Slab::with_capacity(reserve),
+            acks: Slab::with_capacity(0),
             stream,
             locks: vec![free; values.len()],
             memcached,
@@ -339,6 +341,17 @@ impl FlashSale {
         let (reply, token) = k.exec(attempt, op);
         let wrote = k.values[sku] != before;
         let next = k.server.release();
+        // a won unit leaves the truth as the command runs, not when the (sync-delayed) reply lands,
+        // so a sold-out read after it is not a false undersell. shortcut: a unit won by an attempt
+        // killed before its reply stays out of the truth, so that strand is not flagged.
+        if kv == self.topo.stock_store
+            && attempt != NONE
+            && matches!(op, KvOp::Reserve { .. } | KvOp::Decr { .. })
+            && let KvReply::Ok(v) = reply
+            && self.kv_won(v)
+        {
+            self.db.stock.truth[sku].true_remaining -= 1;
+        }
         if let (Some(token), KvOp::SetNx { ttl_ns, .. }) = (token, op) {
             let kv = kv as u16;
             ctx.schedule_in(ttl_ns, Event::LockExpire { kv, token });
@@ -353,9 +366,33 @@ impl FlashSale {
             self.kv_start(ctx, kv, next);
         }
         self.kv_gauge(ctx, kv);
-        if attempt != NONE {
+        if attempt == NONE {
+            return;
+        }
+        // sync replication: the replicas hold the write already; the ack to the caller waits one
+        // lag sample (the server is not blocked meanwhile, as with Redis `WAIT`)
+        let sync_lag = match &self.topo.stores[kv].cfg {
+            StoreCfg::CacheKv(c) if wrote && c.replication.is_sync() => {
+                c.replication.parts().map(|(_, lag)| lag)
+            }
+            _ => None,
+        };
+        if let Some(lag) = sync_lag {
+            let k = self.kvs[kv].as_mut().expect("a cache_kv has a kv server");
+            let d = lag.sample_ns(&mut k.stream);
+            let ack = k.acks.insert((attempt, reply));
+            ctx.schedule_in(d, Event::KvAck { kv: kv as u16, ack });
+        } else {
             self.effects.push_back(Effect::KvReply { attempt, reply });
         }
+    }
+
+    /// `KvAck`: the replicas acked a sync write; its reply goes out.
+    pub(crate) fn kv_ack(&mut self, kv: usize, ack: u32) {
+        let k = self.kv_mut(kv);
+        let (attempt, reply) = *k.acks.get(ack);
+        k.acks.remove(ack);
+        self.effects.push_back(Effect::KvReply { attempt, reply });
     }
 
     /// D13: a stock write on a replicated kv takes the next `write_seq`; each replica applies it
@@ -366,9 +403,10 @@ impl FlashSale {
         let StoreCfg::CacheKv(cfg) = &self.topo.stores[kv].cfg else {
             unreachable!("only cache_kv stores have a kv server")
         };
-        let Replication::Async { lag, .. } = &cfg.replication else {
+        let Some((_, lag)) = cfg.replication.parts() else {
             return;
         };
+        let sync = cfg.replication.is_sync();
         let gauge = self.hd().stores[kv].replica_lag;
         let now = ctx.now().as_ns();
         let k = self.kvs[kv].as_mut().expect("a cache_kv has a kv server");
@@ -377,9 +415,13 @@ impl FlashSale {
         k.log.push_back((sku as u16, k.values[sku]));
         for r in 0..k.replicas.len() {
             let rep = &mut k.replicas[r];
-            let at = now
-                .saturating_add(lag.sample_ns(&mut rep.stream))
-                .max(rep.last_apply_ns);
+            // sync: the write's ack already waited for the replicas (see `kv_start`)
+            let delay = if sync {
+                0
+            } else {
+                lag.sample_ns(&mut rep.stream)
+            };
+            let at = now.saturating_add(delay).max(rep.last_apply_ns);
             rep.last_apply_ns = at;
             if let (0, Some(g)) = (r, gauge) {
                 ctx.metrics.set_gauge(g, (at - now) as f64);

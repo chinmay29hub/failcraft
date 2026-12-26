@@ -123,9 +123,11 @@ export function workspaceHref(
   id: PresetId,
   scenario: string | null,
   workspacePath: string | null = WORKSPACE_PATH,
+  autorun = false,
 ): string | null {
   if (workspacePath === null || !presetById(id).available) return null;
   const q = new URLSearchParams({ preset: id });
   if (scenario) q.set("scenario", scenario);
+  if (autorun) q.set("autorun", "1");
   return `${workspacePath}#${q}`;
 }

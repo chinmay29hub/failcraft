@@ -25,6 +25,7 @@ sources:
 
 ## Settings
 
+- `tech` (optional, `crowdsec` default or `modsecurity`): the real filter for real mode; the model ignores it.
 - `inspect_time` (Dist, ns): per-request inspection latency.
 - `detect_prob` (f64, `0..=1`): probability a bot identity is flagged.
 - `false_positive_prob` (f64, `0..=1`): probability a human identity is falsely flagged.

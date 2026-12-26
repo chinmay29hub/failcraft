@@ -559,8 +559,20 @@ pub fn set(v: &mut Value, ptr: &str, x: Value) {
         return;
     }
     let (parent, key) = ptr.rsplit_once('/').expect("pointer needs a parent");
-    v.pointer_mut(parent)
-        .unwrap_or_else(|| panic!("missing parent of {ptr}"))
+    let parent = v
+        .pointer_mut(parent)
+        .unwrap_or_else(|| panic!("missing parent of {ptr}"));
+    // an index one past the end of an array appends
+    if let Some(a) = parent.as_array_mut() {
+        assert_eq!(
+            key.parse::<usize>().ok(),
+            Some(a.len()),
+            "{ptr} is out of range"
+        );
+        a.push(x);
+        return;
+    }
+    parent
         .as_object_mut()
         .unwrap_or_else(|| panic!("parent of {ptr} is not an object"))
         .insert(key.into(), x);

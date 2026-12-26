@@ -14,7 +14,7 @@ import (
 	"github.com/chinmay29hub/failcraft/cli/internal/docker"
 )
 
-var fakeAsyncSecrets = Secrets{PGSuper: "aa", PGApp: "bb", Valkey: "cc", RabbitMQ: "dd", GateKey: strings.Repeat("ee", 32)}
+var fakeAsyncSecrets = Secrets{PGSuper: "aa", PGApp: "bb", Valkey: "cc", RabbitMQ: "dd", MySQLRoot: "ff", MySQLApp: "gg", Etcd: "hh", GateKey: strings.Repeat("ee", 32)}
 
 func TestStateFilesArePrivate(t *testing.T) {
 	home := t.TempDir()
@@ -83,7 +83,7 @@ func TestSecretsGeneratedOnLoad(t *testing.T) {
 	if persisted.Secrets.PGSuper != s.Secrets.PGSuper || persisted.Secrets.PGApp != s.Secrets.PGApp {
 		t.Fatal("legacy database credentials changed")
 	}
-	for _, val := range []string{persisted.Secrets.Valkey, persisted.Secrets.RabbitMQ} {
+	for _, val := range []string{persisted.Secrets.Valkey, persisted.Secrets.RabbitMQ, persisted.Secrets.MySQLRoot, persisted.Secrets.MySQLApp, persisted.Secrets.Etcd} {
 		if decoded, err := hex.DecodeString(val); err != nil || len(decoded) != 16 {
 			t.Fatal("missing or malformed async credential")
 		}

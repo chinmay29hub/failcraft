@@ -71,7 +71,7 @@ func (d Design) IDsOfKind(kind string) []string {
 }
 
 var legacyRealKinds = []string{"buyers", "load_balancer", "checkout", "postgres", "payment"}
-var asyncRealKinds = []string{"connection_pooler", "cache_kv", "queue_stream", "worker", "outbox_relay", "reservation_expiry", "reconciler"}
+var asyncRealKinds = []string{"connection_pooler", "cache_kv", "nosql", "queue_stream", "worker", "outbox_relay", "reservation_expiry", "reconciler"}
 
 // IsAdmissionKind reports whether a box hosts an in-path admission service.
 func IsAdmissionKind(kind string) bool {
@@ -102,8 +102,17 @@ func (d Design) UnsupportedFor(target string) []string {
 			out = append(out, fmt.Sprintf("box %s: kind %s runs only on the Kubernetes target (--target k8s)", b.ID, b.Kind))
 			continue
 		}
-		if !kube && !slices.Contains(legacyRealKinds, b.Kind) && !slices.Contains(asyncRealKinds, b.Kind) && !IsAdmissionKind(b.Kind) && b.Kind != "bots" {
+		_, registered := renderers[KindTech{b.Kind, techOf(b)}]
+		if !kube && !registered && !hasRenderer(b.Kind) && !slices.Contains(legacyRealKinds, b.Kind) && !slices.Contains(asyncRealKinds, b.Kind) && !IsAdmissionKind(b.Kind) && b.Kind != "bots" {
 			out = append(out, fmt.Sprintf("box %s: kind %s has no real-mode implementation yet (simulation only)", b.ID, b.Kind))
+			continue
+		}
+		if !kube && techMissing(b) {
+			out = append(out, fmt.Sprintf("box %s: %s tech %s has no real-mode implementation yet (simulation only)", b.ID, b.Kind, techOf(b)))
+			continue
+		}
+		if target == "k8s" && kubeDockerOnly(b) {
+			out = append(out, errDockerOnly(b).Error())
 			continue
 		}
 		multiple := b.Kind == "deployment" || b.Kind == "autoscaler" || b.Kind == "health_probes" || b.Kind == "chaos"
@@ -111,7 +120,7 @@ func (d Design) UnsupportedFor(target string) []string {
 			out = append(out, fmt.Sprintf("box %s: real mode runs at most one %s box", b.ID, b.Kind))
 		}
 		seen[b.Kind] = true
-		out = append(out, b.unsupportedFields()...)
+		out = append(out, b.unsupportedFields(target)...)
 		out = append(out, d.unsupportedBindings(b, byID)...)
 	}
 	if target == "k8s" {
@@ -134,6 +143,21 @@ func (d Design) linkTarget(from, role string) string {
 // HTTPNext is the box receiving requests from the caller on its HTTP link.
 func (d Design) HTTPNext(from string) string { return d.linkTarget(from, "http") }
 
+// hasOrderStore reports whether the checkout's orders have a database: an order link on the checkout, or on the
+// worker that consumes the queue it publishes to.
+func (d Design) hasOrderStore(checkout Box) bool {
+	if d.linkTarget(checkout.ID, orderRole) != "" {
+		return true
+	}
+	queue := d.linkTarget(checkout.ID, producerRole)
+	for _, l := range d.Links {
+		if queue != "" && l.Role == consumerRole && l.To == queue && d.linkTarget(l.From, orderRole) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // unsupportedBindings checks combinations whose services cannot run the requested protocol.
 func (d Design) unsupportedBindings(b Box, byID map[string]Box) []string {
 	switch b.Kind {
@@ -147,6 +171,9 @@ func (d Design) unsupportedBindings(b Box, byID map[string]Box) []string {
 			}
 			return ""
 		}
+		if s := byID[d.linkTarget(b.ID, storeRole)]; (s.Kind == "cache_kv" || s.Kind == "nosql") && !d.hasOrderStore(b) {
+			return []string{fmt.Sprintf("box %s: a %s stock store needs an order store (a postgres on an order link of the checkout or of its queue worker); without one the design runs in simulation only", b.ID, s.Kind)}
+		}
 		if pg := postgres(d.linkTarget(b.ID, storeRole)); pg != "" {
 			if d.linkTarget(b.ID, producerRole) != "" {
 				return []string{fmt.Sprintf("box %s: direct queue checkout requires cache_kv stock", b.ID)}
@@ -157,6 +184,10 @@ func (d Design) unsupportedBindings(b Box, byID map[string]Box) []string {
 				}
 			}
 		}
+	case "worker", "reconciler", "reservation_expiry":
+		if kv := byID[d.linkTarget(b.ID, storeRole)]; kv.Kind == "cache_kv" && techOf(kv) == "memcached" {
+			return []string{fmt.Sprintf("box %s: %s on a Memcached stock store runs in simulation only (only checkout speaks Memcached)", b.ID, b.Kind)}
+		}
 	case "payment":
 		var fields struct{ Webhooks designKind }
 		_ = json.Unmarshal(b.Raw, &fields)
@@ -164,7 +195,7 @@ func (d Design) unsupportedBindings(b Box, byID map[string]Box) []string {
 			var checkout, worker bool
 			for _, l := range d.Links {
 				if l.To == b.ID && l.Role == paymentRole {
-					checkout = checkout || byID[l.From].Kind == "checkout"
+					checkout = checkout || byID[l.From].Kind == "checkout" || byID[l.From].Kind == "order_saga" // a saga's checkout holds the link too
 					worker = worker || byID[l.From].Kind == "worker"
 				}
 			}
@@ -180,26 +211,39 @@ type designKind struct {
 	Kind string `json:"kind"`
 }
 
-func (b Box) unsupportedFields() []string {
+func (b Box) unsupportedFields(target string) []string {
 	var fields struct {
-		GCPause           designKind      `json:"gc_pause"`
-		StockCheck        string          `json:"stock_check"`
-		PerUserLimit      string          `json:"per_user_limit_check"`
-		RejectBeforeStart bool            `json:"reject_before_start"`
-		Strategy          designKind      `json:"strategy"`
-		Replication       designKind      `json:"replication"`
-		Flavor            string          `json:"flavor"`
-		PinProb           float64         `json:"pin_prob"`
-		Broker            designKind      `json:"broker"`
-		Mode              json.RawMessage `json:"mode"`
-		Replicas          uint32          `json:"replicas"`
-		Datacenters       uint32          `json:"datacenters"`
+		GCPause           designKind `json:"gc_pause"`
+		StockCheck        string     `json:"stock_check"`
+		PerUserLimit      string     `json:"per_user_limit_check"`
+		RejectBeforeStart bool       `json:"reject_before_start"`
+		Strategy          designKind `json:"strategy"`
+		Replication       designKind `json:"replication"`
+		Flavor            string     `json:"flavor"`
+		PinProb           float64    `json:"pin_prob"`
+		Broker            struct {
+			Kind     string `json:"kind"`
+			Consumer string `json:"consumer"`
+		} `json:"broker"`
+		Mode        json.RawMessage `json:"mode"`
+		Replicas    uint32          `json:"replicas"`
+		Datacenters uint32          `json:"datacenters"`
 	}
 	// The engine validates field types. This check only reports unsupported behavior.
 	_ = json.Unmarshal(b.Raw, &fields)
 	var out []string
 	report := func(format string, args ...any) {
 		out = append(out, fmt.Sprintf("box %s: ", b.ID)+fmt.Sprintf(format, args...))
+	}
+	switch b.Kind {
+	case "load_balancer":
+		if _, err := lbCheck(b); err != nil {
+			out = append(out, err.Error())
+		}
+	case "rate_limiter":
+		if _, err := limiterCheck(b); err != nil {
+			out = append(out, err.Error())
+		}
 	}
 	switch b.Kind {
 	case "waiting_room", "lottery", "bot_filter":
@@ -222,35 +266,44 @@ func (b Box) unsupportedFields() []string {
 		if fields.RejectBeforeStart {
 			report("reject_before_start runs in simulation only")
 		}
-	case "postgres":
+	case "mysql":
+		if !slices.Contains([]string{"naive_rmw", "select_for_update", "conditional_update", "optimistic"}, fields.Strategy.Kind) {
+			report("strategy %s runs on MySQL in simulation only", fields.Strategy.Kind)
+		}
 		if fields.Replication.Kind != "" && fields.Replication.Kind != "none" {
-			report("postgres replication runs in simulation only")
+			report("mysql replication runs in simulation only")
 		}
 	case "cache_kv":
-		if fields.Flavor != "valkey" {
+		if !slices.Contains([]string{"valkey", "redis", "memcached"}, fields.Flavor) {
 			report("flavor %s runs for real in P9", fields.Flavor)
+		}
+		if k := fields.Replication.Kind; k != "" && k != "none" && k != "async" {
+			report("cache_kv replication %s runs in simulation only (real replicas are asynchronous)", k)
+		}
+	case "distributed_sql":
+		if !slices.Contains([]string{"naive_rmw", "select_for_update", "conditional_update", "optimistic"}, fields.Strategy.Kind) {
+			report("strategy %s runs on %s in simulation only", fields.Strategy.Kind, techOf(b))
 		}
 	case "connection_pooler":
-		if fields.Flavor != "pgbouncer" {
+		if fields.Flavor != "pgbouncer" && fields.Flavor != "proxysql" {
 			report("flavor %s runs for real in P9", fields.Flavor)
 		}
-		if fields.PinProb != 0 {
+		if fields.PinProb != 0 && fields.Flavor != "proxysql" { // ProxySQL pins through SET @var; PgBouncer has no equivalent here
 			report("pin_prob runs in simulation only")
 		}
 	case "queue_stream":
-		if fields.Broker.Kind != "rabbitmq" {
-			report("broker %s runs for real in P9 (named swap: set broker to rabbitmq)", fields.Broker.Kind)
+		if !slices.Contains([]string{"rabbitmq", "kafka", "nats", "redis_streams", "sqs"}, fields.Broker.Kind) {
+			report("broker %s runs in simulation only", fields.Broker.Kind)
 		}
-	case "outbox_relay":
-		var mode designKind
-		_ = json.Unmarshal(fields.Mode, &mode)
-		if mode.Kind == "cdc" {
-			report("outbox_relay mode cdc runs for real in P9 (Debezium)")
+		if fields.Broker.Kind == "kafka" && fields.Broker.Consumer == "share" {
+			report("kafka share groups run in simulation only")
 		}
 	}
-	switch fields.Strategy.Kind {
-	case "kv_decr", "redis_lock", "advisory_lock":
-		report("strategy %s runs for real in a later phase", fields.Strategy.Kind)
+	switch k := fields.Strategy.Kind; {
+	case k == "redis_lock" || k == "advisory_lock" || (k == "kv_decr" && fields.Flavor != "memcached"):
+		report("strategy %s runs for real in a later phase", k)
+	case b.Kind == "nosql" && k != "conditional_update" && k != "bucketed":
+		report("strategy %s runs on DynamoDB in simulation only", k)
 	}
 	return out
 }
@@ -323,6 +376,9 @@ func ResolveDesign(sim fs.FS, arg string) (id string, raw json.RawMessage, err e
 		}
 	}
 	raw, err = readJSONFile(arg)
+	if errors.Is(err, fs.ErrNotExist) && looksLikePath(arg) {
+		return "", nil, fmt.Errorf("design file %q does not exist", arg)
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		ids := make([]string, len(ps))
 		for i, p := range ps {
@@ -347,6 +403,9 @@ func ResolveScenario(sim fs.FS, arg string) (json.RawMessage, error) {
 		}
 	}
 	raw, err := readJSONFile(arg)
+	if errors.Is(err, fs.ErrNotExist) && looksLikePath(arg) {
+		return nil, fmt.Errorf("scenario file %q does not exist", arg)
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		files, _ := fs.Glob(sim, "scenarios/*.json")
 		for i, f := range files {
@@ -355,6 +414,10 @@ func ResolveScenario(sim fs.FS, arg string) (json.RawMessage, error) {
 		return nil, fmt.Errorf("unknown scenario %q: use a name from [%s], or the path of a scenario file", arg, strings.Join(files, ", "))
 	}
 	return raw, err
+}
+
+func looksLikePath(arg string) bool {
+	return strings.ContainsAny(arg, `/\`) || strings.HasSuffix(arg, ".json")
 }
 
 // readJSONFile reads a regular file of at most 1 MiB that holds valid JSON.

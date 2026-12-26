@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/HdrHistogram/hdrhistogram-go"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/chinmay29hub/failcraft/cli/internal/engine"
 	"github.com/chinmay29hub/failcraft/cli/internal/faults"
@@ -56,7 +58,9 @@ type Endpoints struct {
 
 type Deps struct {
 	Engine      *engine.Engine
-	DB          *pgx.Conn // superuser, direct to the published Postgres port (not through Toxiproxy)
+	DB          *pgx.Conn                                             // superuser, direct to the published Postgres port (not through Toxiproxy)
+	PoolGauges  func(ctx context.Context) (map[string]float64, error) // extra gauges of a pooler in front of the store (ProxySQL)
+	MySQL       *flashsale.MySQLClient                                // set instead of DB when the store is MySQL-wire; the run needs no pgx connection then
 	Endpoints   Endpoints
 	Design      flashsale.Design
 	Env         engine.Environment
@@ -113,11 +117,18 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 	if err != nil {
 		return engine.RunFile{}, nil, err
 	}
+	if d.Faults != nil && d.Faults.Kube != nil { // the design's chaos boxes run on the timeline too
+		chaos, err := flashsale.ChaosOf(d.Design)
+		if err != nil {
+			return engine.RunFile{}, nil, err
+		}
+		fs = append(fs, faults.FromChaos(chaos)...)
+	}
 	if len(fs) > 0 {
 		if d.Faults == nil {
 			return engine.RunFile{}, nil, errors.New("faults: this stack has no fault proxy to inject through")
 		}
-		if err := faults.Validate(fs, d.Faults.Targets); err != nil {
+		if err := faults.Validate(fs, d.Faults.Targets, d.Faults.Caps()); err != nil {
 			return engine.RunFile{}, nil, err
 		}
 	}
@@ -141,7 +152,7 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 		reopened, d.DB = c, c
 		return nil
 	}
-	if d.DB.IsClosed() && d.Reconnect != nil {
+	if d.MySQL == nil && d.DB.IsClosed() && d.Reconnect != nil {
 		if err := reopen(); err != nil {
 			return engine.RunFile{}, nil, err
 		}
@@ -150,7 +161,21 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 		var locked bool
 		lctx, cancel := context.WithTimeout(ctx, lockMax)
 		defer cancel()
+		if d.MySQL != nil {
+			ok, err := d.MySQL.Lock(lctx)
+			if err != nil {
+				return fmt.Errorf("lock the stack: %w", err)
+			}
+			if !ok {
+				return ErrBusy
+			}
+			return nil
+		}
 		if err := d.DB.QueryRow(lctx, "SELECT pg_try_advisory_lock($1)", AdvisoryLockID).Scan(&locked); err != nil {
+			// CockroachDB has no advisory locks (undefined function or unimplemented feature): the run goes ahead unlocked.
+			if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && (pgErr.Code == "42883" || pgErr.Code == "0A000") {
+				return nil
+			}
 			return fmt.Errorf("lock the stack: %w", err)
 		}
 		if !locked {
@@ -161,7 +186,13 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 	if err := lock(); err != nil {
 		return engine.RunFile{}, nil, err
 	}
-	defer func() { _, _ = d.DB.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", AdvisoryLockID) }()
+	defer func() {
+		if d.MySQL != nil {
+			d.MySQL.Unlock(ctx)
+			return
+		}
+		_, _ = d.DB.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", AdvisoryLockID)
+	}()
 
 	// 2. Schedule.
 	sched, err := d.Engine.Schedule(ctx, o.Request)
@@ -206,7 +237,12 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 		}
 		return engine.RunFile{}, nil, err
 	}
-	offset, err := flashsale.ClockOffset(ctx, d.DB)
+	var offset time.Duration
+	if d.MySQL != nil {
+		offset, err = d.MySQL.ClockOffset(ctx)
+	} else {
+		offset, err = flashsale.ClockOffset(ctx, d.DB)
+	}
 	if err != nil {
 		return engine.RunFile{}, nil, err
 	}
@@ -219,14 +255,17 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 	if err := d.startGates(ctx, t0); err != nil {
 		return engine.RunFile{}, nil, err
 	}
-	buyers, store := first(d.Design, "buyers"), first(d.Design, "postgres")
+	buyers, store := first(d.Design, "buyers"), flashsale.StoreBoxID(d.Design)
 	bucketNs := uint64(req.Options.BucketMS) * uint64(time.Millisecond)
 	if bucketNs == 0 {
 		bucketNs = 100 * uint64(time.Millisecond)
 	}
 	// The gauges use their own connection: a timed-out query closes the connection it runs on, and the run's
 	// advisory lock lives on d.DB. The collector runs one gauge query at a time, so gaugeDB is never shared.
-	gaugeCfg := d.DB.Config().Copy()
+	var gaugeCfg *pgx.ConnConfig
+	if d.MySQL == nil {
+		gaugeCfg = d.DB.Config().Copy()
+	}
 	var gaugeDB *pgx.Conn
 	var col *Collector
 	var lastDead int
@@ -266,6 +305,16 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 		DBGauges: func(ctx context.Context) (map[string]float64, error) {
 			ctx, cancel := context.WithTimeout(ctx, gaugeMax) // only a hung database ever reaches this
 			defer cancel()
+			if d.MySQL != nil { // database/sql pools its connections: the gauge queries never touch the lock's
+				values, err := d.MySQL.Gauges(ctx, store)
+				if err == nil && d.PoolGauges != nil {
+					var extra map[string]float64
+					if extra, err = d.PoolGauges(ctx); err == nil {
+						maps.Copy(values, extra)
+					}
+				}
+				return values, err
+			}
 			if gaugeDB == nil || gaugeDB.IsClosed() {
 				c, err := pgx.ConnectConfig(ctx, gaugeCfg.Copy())
 				if err != nil {
@@ -313,11 +362,13 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 	if len(fs) > 0 {
 		faultCtx, stopFaults := context.WithCancel(ctx)
 		executor := *d.Faults
-		if d.Async != nil && d.Async.Valkey != nil {
-			executor.Valkey = d.Async.Valkey
+		if d.Async != nil && d.Async.kv() != nil {
+			if d.Async.Valkey != nil { // only Valkey and Redis fail over
+				executor.Valkey = d.Async.Valkey
+			}
 			executor.SKUs = skus
-			executor.Counter = col.Add
 		}
+		executor.Counter = col.Add
 		var fw sync.WaitGroup
 		fw.Go(func() { applied = executor.Run(faultCtx, t0, fs) })
 		var once sync.Once
@@ -357,7 +408,12 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 	// A kill or restart of the store drops the direct connection and the lock with it: reopen both. Nothing ran
 	// on d.DB during the load (the gauges have their own connection), so ask it whether it is still alive.
 	pctx, cancelPing := context.WithTimeout(ctx, lockMax)
-	alive := d.DB.Ping(pctx) == nil
+	var alive bool
+	if d.MySQL != nil {
+		alive = d.MySQL.Ping(pctx) == nil
+	} else {
+		alive = d.DB.Ping(pctx) == nil
+	}
 	cancelPing()
 	if !alive && d.Reconnect != nil {
 		if err := reopen(); err != nil {
@@ -383,6 +439,9 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 		if payments, err = d.payments(ctx, t0, offset); err != nil {
 			return engine.RunFile{}, nil, err
 		}
+	}
+	if d.Async == nil {
+		db, payments = foldLostAcks(db, payments, res.Ledger, res.SKUByReq)
 	}
 	buckets := col.Buckets()
 	summary, err := d.Engine.RealSummary(ctx, engine.RealRunInput{

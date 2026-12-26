@@ -200,7 +200,7 @@ func TestRenderDirectQueueUsesWorkerOrderStore(t *testing.T) {
 }
 
 func TestAsyncLayoutsRequireManagedDocker(t *testing.T) {
-	for _, mode := range []RenderOptions{{Target: "k8s", Namespace: "flashsale"}, {Own: &OwnPostgres{}}} {
+	for _, mode := range []RenderOptions{{Own: &OwnPostgres{}}} {
 		for n := 5; n <= 8; n++ {
 			if _, err := Services(mustDesign(t, presetRaw(t, n)), mode); err == nil || !strings.Contains(err.Error(), "async stock and checkout layouts require") {
 				t.Errorf("preset %d should fail the unsupported target gate", n)

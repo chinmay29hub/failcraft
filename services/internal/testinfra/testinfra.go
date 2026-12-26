@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/testcontainers/testcontainers-go"
 	tclog "github.com/testcontainers/testcontainers-go/log"
@@ -59,6 +60,78 @@ func Valkey(t *testing.T) (addr, password string) {
 		t.Fatal(err)
 	}
 	return addr, password
+}
+
+// Memcached starts the pinned server and returns its address.
+func Memcached(t *testing.T) string { return plain(t, "memcached", "11211/tcp", nil, nil) }
+
+// DynamoDB starts the pinned DynamoDB Local (in memory) and returns its http endpoint. The image is opt-in: it is
+// not OSI licensed, so it runs here only for the tests that name it.
+func DynamoDB(t *testing.T) string {
+	t.Helper()
+	return "http://" + plain(t, "dynamodb-local", "8000/tcp", []string{"-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb", "-port", "8000"}, nil)
+}
+
+// NATS starts the pinned server with JetStream and returns its nats:// URL.
+func NATS(t *testing.T) string {
+	t.Helper()
+	return "nats://" + plain(t, "nats", "4222/tcp", []string{"-js"}, nil)
+}
+
+// ElasticMQ starts the pinned SQS-compatible server and returns its http endpoint.
+func ElasticMQ(t *testing.T) string {
+	t.Helper()
+	return "http://" + plain(t, "elasticmq", "9324/tcp", nil, nil)
+}
+
+// Kafka starts one KRaft broker (broker and controller in one node) and returns its host:port. Clients under test
+// dial the seed address, so the advertised listener does not need to be reachable from the host.
+func Kafka(t *testing.T) string {
+	t.Helper()
+	ctx := t.Context()
+	useDockerContext(ctx)
+	req := testcontainers.ContainerRequest{
+		Image: Ref(t, "kafka"), ExposedPorts: []string{"9092/tcp"},
+		Env: map[string]string{
+			"KAFKA_NODE_ID": "1", "KAFKA_PROCESS_ROLES": "broker,controller",
+			"KAFKA_LISTENERS": "PLAINTEXT://:9092,CONTROLLER://:9093", "KAFKA_ADVERTISED_LISTENERS": "PLAINTEXT://localhost:9092",
+			"KAFKA_CONTROLLER_LISTENER_NAMES": "CONTROLLER", "KAFKA_CONTROLLER_QUORUM_VOTERS": "1@localhost:9093",
+			"KAFKA_LISTENER_SECURITY_PROTOCOL_MAP":   "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT",
+			"KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR": "1", "KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR": "1",
+			"KAFKA_TRANSACTION_STATE_LOG_MIN_ISR": "1", "KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS": "0",
+		},
+		WaitingFor: wait.ForLog("Kafka Server started").WithStartupTimeout(90 * time.Second),
+	}
+	ctr, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{ContainerRequest: req, Started: true, Logger: tclog.TestLogger(t)})
+	testcontainers.CleanupContainer(t, ctr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, err := ctr.PortEndpoint(ctx, "9092/tcp", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return addr
+}
+
+func plain(t *testing.T, image, port string, cmd []string, env map[string]string) string {
+	t.Helper()
+	ctx := t.Context()
+	useDockerContext(ctx)
+	req := testcontainers.ContainerRequest{
+		Image: Ref(t, image), ExposedPorts: []string{port}, Cmd: cmd, Env: env,
+		WaitingFor: wait.ForListeningPort(port),
+	}
+	ctr, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{ContainerRequest: req, Started: true, Logger: tclog.TestLogger(t)})
+	testcontainers.CleanupContainer(t, ctr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, err := ctr.PortEndpoint(ctx, port, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return addr
 }
 
 // RabbitMQ starts the pinned broker with the test user and management plugin.

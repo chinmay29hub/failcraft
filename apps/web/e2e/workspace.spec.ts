@@ -78,7 +78,9 @@ test("keyboard focus on a segmented control is visible", async ({ page }) => {
   expect(outline).toEqual({ w: "2px", o: "-2px", st: "solid" });
 });
 
-test("the breadcrumb lists presets, and the Runs tab starts empty", async ({ page }) => {
+test("the breadcrumb lists presets, and the first visit's run is listed in Runs", async ({
+  page,
+}) => {
   await page.goto("/sim/flashsale/");
   const nav = page.getByRole("navigation", { name: "Breadcrumb" });
   await nav.getByRole("button", { name: /naive-checkout/ }).click();
@@ -87,7 +89,8 @@ test("the breadcrumb lists presets, and the Runs tab starts empty", async ({ pag
   await expect(page.getByRole("menuitem", { name: "No saved designs yet" })).toBeVisible();
   await page.keyboard.press("Escape");
   await page.getByRole("tab", { name: "Runs" }).click();
-  await expect(page.getByText("No runs yet.")).toBeVisible();
+  // The page runs the sale on open, so the first run is saved without a click.
+  await expect(page.getByTestId("run-hash")).toHaveCount(1, { timeout: 30_000 });
 });
 
 test("naive preset oversells and explains why", async ({ page }) => {
@@ -114,11 +117,12 @@ test("share link reproduces the same result hash", async ({ page }) => {
   const link = await page.getByLabel("Share link").inputValue();
   // Open the link as a fresh visit (a same-page hash change would leave the dialog open).
   await page.goto("about:blank");
-  await page.goto(link); // auto-runs; the Runs tab lists the run once it is saved
+  await page.goto(link); // auto-runs
+  await expect(oversold(page)).toContainText(/FAIL|PASS/, { timeout: 30_000 });
   await page.getByRole("tab", { name: "Runs" }).click();
-  const hashes = page.getByTestId("run-hash");
-  await expect(hashes).toHaveCount(2, { timeout: 30_000 });
-  expect(await hashes.nth(0).textContent()).toBe(await hashes.nth(1).textContent());
+  // The Runs tab folds runs with the same seed and result hash into one row, so a second row
+  // would mean the shared link produced a different result.
+  await expect(page.getByTestId("run-hash")).toHaveCount(1);
 });
 
 test("damaged share link shows a message and opens the default preset", async ({ page }) => {
@@ -149,11 +153,13 @@ test("keyboard only: add a box, connect it, delete it and run", async ({ page })
 test("invalid design blocks Run with the reason", async ({ page }) => {
   await page.goto(naive);
   await canvasReady(page);
+  await expect(oversold(page)).toContainText("FAIL", { timeout: 30_000 });
+  await page.getByRole("button", { name: "Pause", exact: true }).first().click(); // the opening run is still playing back
   await page.getByTestId("node-buyers").click();
   // The buyers box is the scenario, so it has no "Delete box" button: the Delete key removes it.
   await page.keyboard.press("Delete");
   await expect(page.getByTestId("node-buyers")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Run" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Run", exact: true }).first()).toBeDisabled();
   await expect(page.getByText("design: expected exactly one buyers box, found 0")).toBeVisible();
 });
 
@@ -261,10 +267,13 @@ test("rename and delete a design from the designs dialog", async ({ page }) => {
   await page.keyboard.press("Enter");
   // The modal hides the page from the accessibility tree, so the h1 is checked once it closes.
   await expect(page.getByRole("button", { name: "Rename My checkout" })).toBeVisible();
-  page.once("dialog", (d) => d.accept());
   await page
     .getByRole("button", { name: /^Delete/ })
     .first()
+    .click();
+  await page
+    .getByRole("dialog", { name: "Delete?" })
+    .getByRole("button", { name: "Delete" })
     .click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("My checkout");
   await expect(page.getByRole("status").filter({ hasText: 'Deleted "My checkout"' })).toBeVisible();
@@ -273,8 +282,7 @@ test("rename and delete a design from the designs dialog", async ({ page }) => {
 
 test("request tokens move during playback", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "headless WebGL is reliable in chromium only");
-  await page.goto(naive);
-  await page.getByRole("button", { name: "Run" }).click();
+  await page.goto(naive); // the sale runs on open
   const layer = page.getByTestId("token-layer");
   await expect(layer).toHaveAttribute("data-state", "ready");
   await expect
@@ -309,7 +317,7 @@ test("a flow run is labelled estimated in Runs and Compare", async ({ page }) =>
   await page.goto(naive);
   await runAndWait(page);
   await page.locator("label").filter({ hasText: "Flow (estimated)" }).click();
-  await page.getByRole("button", { name: "Run" }).click();
+  await page.getByRole("button", { name: "Run", exact: true }).first().click();
   await page.getByRole("tab", { name: "Runs" }).click();
   await expect(page.getByTestId("run-hash")).toHaveCount(2, { timeout: 30_000 });
   const [, flow, exact] = await page.getByRole("row").all(); // newest first
@@ -330,7 +338,7 @@ test.describe("Flow workspace runs", () => {
     await page.goto(naive);
     await page.getByText("Flow (estimated)", { exact: true }).click();
     await expect(page.getByRole("radio", { name: "Flow (estimated)" })).toBeChecked();
-    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await page.getByRole("button", { name: "Run", exact: true }).first().click();
 
     await expect(page.getByRole("status").filter({ hasText: /^Run finished:/ })).toHaveText(
       /^Run finished:/,
@@ -346,7 +354,7 @@ test.describe("Flow workspace runs", () => {
   test("a giant flow run can be cancelled", async ({ page }) => {
     await page.goto(giantPeak);
     await expect(page.getByRole("radio", { name: "Flow (estimated)" })).toBeChecked();
-    const run = page.getByRole("button", { name: "Run", exact: true });
+    const run = page.getByRole("button", { name: "Run", exact: true }).first();
     const cancel = page.getByRole("button", { name: "Cancel run" });
     await run.click();
     await cancel.click({ timeout: 300 });
@@ -359,7 +367,7 @@ test.describe("Flow workspace runs", () => {
   test("giant deep link runs on flow", async ({ page }) => {
     await page.goto(giantPeak);
     await expect(page.getByRole("radio", { name: "Flow (estimated)" })).toBeChecked();
-    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await page.getByRole("button", { name: "Run", exact: true }).first().click();
 
     await expect(page.getByRole("status").filter({ hasText: /^Run finished:/ })).toHaveText(
       /^Run finished:/,
@@ -369,4 +377,128 @@ test.describe("Flow workspace runs", () => {
     await expect(page.getByText("Flow engine · estimated", { exact: true })).toBeVisible();
     await expect(page.getByText("Exact engine", { exact: true })).toHaveCount(0);
   });
+});
+
+test("load balancer tech selector lists the real software and rejects unsupported algorithms", async ({
+  page,
+}) => {
+  await page.goto(naive);
+  await canvasReady(page);
+  await page.getByTestId("node-lb").click();
+  const tech = page.getByLabel("Real software");
+  await expect(tech.locator("option")).toHaveText([
+    "nginx / OpenResty",
+    "HAProxy",
+    "Envoy",
+    "Traefik",
+    "APISIX",
+  ]);
+  await tech.selectOption("apisix");
+  await page.getByRole("radio", { name: /EWMA latency/ }).check();
+  await tech.selectOption("traefik");
+  await expect(page.getByText("EWMA latency is not supported by Load balancer.")).toBeVisible();
+});
+
+test("Runs row actions share one height and the table keeps its actions reachable", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 800 });
+  await page.goto(naive);
+  await page.getByRole("tab", { name: "Runs" }).click();
+  await expect(page.getByTestId("run-hash")).toHaveCount(1, { timeout: 30_000 });
+  const row = page.getByRole("row").nth(1);
+  const heights = await Promise.all(
+    ["Open", "Export", "Delete"].map(
+      async (n) =>
+        (await row.getByRole("button", { name: new RegExp(`^${n} run`) }).boundingBox())?.height,
+    ),
+  );
+  expect(new Set(heights).size).toBe(1);
+  await expect(row.getByRole("button", { name: /^Delete run/ })).toBeInViewport();
+});
+
+test("Compare run list does not overflow a 375px viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.goto(naive);
+  await page.getByRole("tab", { name: "Runs" }).click();
+  await expect(page.getByTestId("run-hash")).toHaveCount(1, { timeout: 30_000 });
+  await page.getByRole("tab", { name: "Compare" }).click();
+  await expect(page.getByText("Compare needs at least two saved runs")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+});
+
+test("seed control accepts uppercase hex and rejects the wrong length", async ({ page }) => {
+  await page.goto(naive);
+  await page.getByRole("button", { name: /^seed / }).click();
+  const input = page.getByLabel("Seed", { exact: true });
+  await input.fill("abc");
+  await page.getByRole("button", { name: "Apply" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "16 hex" })).toBeVisible();
+  await input.fill(" 00000000000000AB ");
+  await page.getByRole("button", { name: "Apply" }).click();
+  await expect(page.getByRole("button", { name: "seed 00000000000000ab" })).toBeVisible();
+});
+
+test("deleting a run asks in an in-app dialog; Cancel keeps it, Delete removes it", async ({
+  page,
+}) => {
+  await page.goto(naive);
+  await page.getByRole("tab", { name: "Runs" }).click();
+  await expect(page.getByTestId("run-hash")).toHaveCount(1, { timeout: 30_000 });
+  await page.getByRole("button", { name: /^Delete run/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Delete?" });
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByTestId("run-hash")).toHaveCount(1);
+  await page.getByRole("button", { name: /^Delete run/ }).click();
+  await dialog.getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByTestId("run-hash")).toHaveCount(0);
+});
+
+test("the engine switch pill is rounded on both ends with no stray border", async ({ page }) => {
+  await page.goto(naive);
+  const labels = page.getByRole("group", { name: "Engine" }).locator("label");
+  const css = (i: number) =>
+    labels.nth(i).evaluate((e) => {
+      const s = getComputedStyle(e);
+      return { r: s.borderTopLeftRadius, rr: s.borderTopRightRadius, b: s.borderLeftWidth };
+    });
+  const first = await css(0);
+  const last = await css(1);
+  expect(first.b).toBe("0px");
+  expect(parseFloat(first.r)).toBeGreaterThan(8);
+  expect(parseFloat(last.rr)).toBeGreaterThan(8);
+});
+
+test("the report hides its download buttons in print media", async ({ page }) => {
+  await page.goto(naive);
+  await runAndWait(page);
+  await page.getByRole("tab", { name: "Report" }).click();
+  const md = page.getByRole("button", { name: "Download Markdown" });
+  await expect(md).toBeVisible();
+  await page.emulateMedia({ media: "print" });
+  await expect(md).toBeHidden();
+  await expect(page.getByRole("heading", { name: /run report/ })).toBeVisible();
+  await page.emulateMedia({ media: "screen" });
+  const [download] = await Promise.all([page.waitForEvent("download"), md.click()]);
+  expect(download.suggestedFilename()).toMatch(/\.md$/);
+});
+
+test("the share dialog fits a 375px viewport with its buttons reachable", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto(naive);
+  await page.getByRole("button", { name: "Share" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(page.getByLabel("Share link")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  const box = await dialog.boundingBox();
+  expect(box?.x).toBeGreaterThanOrEqual(0);
+  expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(375);
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  for (const name of ["Copy link", "Download design file"]) {
+    const b = dialog.getByRole("button", { name });
+    await b.scrollIntoViewIfNeeded();
+    await expect(b).toBeVisible();
+    const r = await b.boundingBox();
+    expect((r?.x ?? -1) >= 0 && (r?.x ?? 0) + (r?.width ?? 0) <= 375).toBe(true);
+  }
 });

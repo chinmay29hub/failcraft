@@ -4,11 +4,13 @@ Failcraft is licensed under Apache-2.0. Contributions are accepted under the sam
 
 ## Prerequisites
 
-- Rust via [rustup](https://rustup.rs). `rust-toolchain.toml` pins the version and the `wasm32-unknown-unknown` and `wasm32-wasip1` targets.
+- Rust via [rustup](https://rustup.rs). `rust-toolchain.toml` pins 1.99.1, rustfmt, clippy and the `wasm32-unknown-unknown` and `wasm32-wasip1` targets.
+- `wasm-bindgen-cli` at exactly the `wasm-bindgen` version in `Cargo.lock` (`make setup` installs it).
+- Playwright browsers (`make setup` installs them) for `make e2e`.
 - Node 22.12 or newer. Node 26 is recommended: run `nvm use` (or your version manager's equivalent) to pick up `.nvmrc`.
 - pnpm 11.22.0 (pinned by `packageManager` in `package.json`). Corepack is not bundled with Node 25 and newer, so install pnpm with `npm i -g pnpm@11.22.0` or the [standalone installer](https://pnpm.io/installation).
 - Go 1.26, for the CLI (`cli/`) and the real-mode services (`services/`).
-- Docker with Compose 2.23.1 or newer, for real mode. Docker Desktop's licence may not cover corporate use; free runtimes work too: [Colima](https://github.com/abiosoft/colima), [Rancher Desktop](https://rancherdesktop.io) (dockerd/moby engine), or Docker Engine on Linux.
+- Docker with Compose 2.23.1 or newer, for real mode; 8 GB of memory for Docker is recommended. Docker Desktop's licence may not cover corporate use; free runtimes work too: [Colima](https://github.com/abiosoft/colima), [Rancher Desktop](https://rancherdesktop.io) (dockerd/moby engine), or Docker Engine on Linux.
 - golangci-lint v2 (`make setup` installs the pinned version).
 
 ## Commands
@@ -34,6 +36,8 @@ Failcraft is licensed under Apache-2.0. Contributions are accepted under the sam
 | `make nightly-real`   | Calibrates an isolated local stack and runs the real-mode suite with that profile. Writes the accuracy report and history to `tmp/nightly/` by default                                                                         |
 | `make go-vet-k8s`     | Compile-checks the `//go:build k8s` code with `go vet -tags k8s`. Runs no test and never touches a cluster                                                                                                                     |
 | `make k8s-it`         | Owner only: runs the live Kubernetes suite on a real kind cluster (see Kubernetes target). Refuses inside Claude Code; not part of `make ci`                                                                                   |
+| `make xval`           | Flow vs exact engine cross-validation (also in `make ci`)                                                                                                                                                                      |
+| `make scripts-test`   | `node --test scripts/*.test.mjs`                                                                                                                                                                                               |
 | `make ci`             | Everything CI runs: fmt, clippy, schema-check, tests, typechecks, lint, e2e, go-lint, go-test                                                                                                                                  |
 
 Run `make ci` before opening a pull request. `make e2e` checks the initial JavaScript for every exported public page against a 300 KiB gzip budget. The browser engine has a separate 1.5 MiB gzip budget.
@@ -42,10 +46,13 @@ The production deployment uses `@vercel/analytics` under the MIT license. Local 
 
 ## Repo map
 
+Every meaningful folder has its own `README.md` (purpose, contents, build/test commands, gotchas): start at [`cli/`](cli/README.md), [`services/`](services/README.md), [`docs/`](docs/README.md), [`scripts/`](scripts/README.md), [`.github/`](.github/README.md) and the root [README](README.md). The real-mode catalogue status is in `apps/web/content/docs/real-catalogue.mdx`; per-phase status is in `docs/superpowers/plans/README.md`.
+
 ```
 Cargo.toml  Makefile  rust-toolchain.toml     # Rust workspace and task runner
 package.json  pnpm-workspace.yaml  turbo.json  biome.json
-.github/workflows/ci.yml
+.github/workflows/               # ci.yml, deploy.yml, k8s.yml (see .github/README.md)
+scripts/  docs/  simulation_ideas/  install.sh
 DESIGN.md                          # UI design system (tokens, rules)
 testdata/goldens/                  # golden hashes shared by native, wasm and browser tests (one file per suite, incl. flashsale-stores-async.json and flashsale-k8s.json)
 testdata/flashsale/                # flash-sale presets, scenarios and box-defaults.json

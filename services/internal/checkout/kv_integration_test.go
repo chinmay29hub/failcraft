@@ -18,6 +18,7 @@ import (
 	"github.com/chinmay29hub/failcraft/services/internal/svc"
 	"github.com/chinmay29hub/failcraft/services/internal/testinfra"
 	"github.com/chinmay29hub/failcraft/services/internal/testpg"
+	"github.com/chinmay29hub/failcraft/services/internal/vstock"
 )
 
 func kvConfig() Config {
@@ -59,7 +60,7 @@ func startKV(t *testing.T, cfg Config, qty int64, pay *fakepay.Config, queueURL 
 
 func seedKV(t *testing.T, s *Server, qty int64) {
 	t.Helper()
-	if changed, err := s.valkey.CompareAndSet(t.Context(), sku, 0, qty); err != nil || !changed {
+	if changed, err := s.valkey.(*vstock.Client).CompareAndSet(t.Context(), sku, 0, qty); err != nil || !changed {
 		t.Fatalf("seed Valkey: changed %v, error %v", changed, err)
 	}
 }
@@ -168,7 +169,8 @@ func TestKVDirectPathPublishes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	got := make(chan mq.Message, 1)
-	err := s.broker.Consume(ctx, cfg.Queue.Name, 4, func(_ context.Context, d mq.Delivery) mq.Ack {
+	var pending atomic.Int64
+	err := s.broker.ConsumeTracked(ctx, cfg.Queue.Name, &pending, func(_ context.Context, d mq.Delivery) mq.Ack {
 		got <- d.Message
 		cancel()
 		return mq.AckOK

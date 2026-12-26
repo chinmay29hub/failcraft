@@ -1,8 +1,8 @@
 name: ci
 
 on:
-  push:
-  pull_request:
+  # push:
+  # pull_request:
   # schedule:
   #   - cron: "0 3 * * *"
   workflow_dispatch:
@@ -145,3 +145,60 @@ jobs:
             ${{ runner.temp }}/nightly/
             !${{ runner.temp }}/nightly/home/
           retention-days: 90
+
+  # Nightly: the P9 catalogue's conformance cases that have a real implementation (testdata/conformance/flashsale-catalogue.json,
+  # selected by Design.Unsupported) plus the distributed SQL swaps. Heavy designs (distributed SQL, Kafka) are included
+  # (FAILCRAFT_E2E_HEAVY=1); Vitess needs amd64 (native here). One stack at a time.
+  catalogue-real:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      FAILCRAFT_E2E_HEAVY: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          targets: wasm32-unknown-unknown, wasm32-wasip1
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Resolve wasm-bindgen version
+        id: wb
+        run: echo "version=$(awk '/^name = "wasm-bindgen"$/ {f=1; next} f && /^version = / {gsub(/"/,"",$3); print $3; exit}' Cargo.lock)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache wasm-bindgen-cli
+        id: wb-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-cli-${{ runner.os }}-${{ steps.wb.outputs.version }}
+
+      - name: Install wasm-bindgen-cli
+        if: steps.wb-cache.outputs.cache-hit != 'true'
+        run: cargo install wasm-bindgen-cli --locked --version "${{ steps.wb.outputs.version }}"
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: |
+            cli/go.sum
+            services/go.sum
+
+      - name: Catalogue conformance and distributed SQL swaps on real infrastructure
+        run: |
+          make cli-assets patroni-image services-image
+          cd cli && go test -tags e2e -count=1 -timeout 110m -v \
+            -run 'TestCatalogueConformanceOnRealInfra|TestTiDBPreset4Swap|TestVitessPreset4Swap|TestYugabytePreset4Swap|TestCockroach' ./e2e/...

@@ -7113,18 +7113,28 @@
       "name": "edge-chain-ok",
       "design": {
         "boxes": [
-          { "id": "buyers", "kind": "buyers" },
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
           {
             "id": "cdn",
             "kind": "cdn",
-            "edge_time": { "kind": "constant", "ns": 2000000 },
+            "edge_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
             "ttl_ms": 1000,
             "stale_ms": 5000,
             "swr": "async",
             "collapsing": true,
             "cacheable": true,
             "hit_for_miss": false,
-            "origin_time": { "kind": "log_normal", "median_ns": 40000000, "sigma": 0.5 },
+            "origin_time": {
+              "kind": "log_normal",
+              "median_ns": 40000000,
+              "sigma": 0.5
+            },
             "origin_concurrency": 8
           },
           {
@@ -7139,20 +7149,32 @@
             "sync_ms": 1000,
             "verify_at_checkout": true
           },
-          { "id": "lb", "kind": "load_balancer", "algorithm": "round_robin" },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
           {
             "id": "checkout",
             "kind": "checkout",
             "replicas": 2,
             "threads_per_replica": 8,
             "pool_size": 10,
-            "app_time": { "kind": "log_normal", "median_ns": 2000000, "sigma": 0.5 },
+            "app_time": {
+              "kind": "log_normal",
+              "median_ns": 2000000,
+              "sigma": 0.5
+            },
             "idempotency": true,
             "per_user_limit_check": "unique_constraint",
             "db_timeout_ms": 5000,
             "retry": {
               "max_attempts": 3,
-              "backoff": { "kind": "exponential", "base_ms": 50, "cap_ms": 500 }
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
             }
           },
           {
@@ -7161,14 +7183,27 @@
             "isolation": "read_committed",
             "max_connections": 100,
             "cpu_cores": 4,
-            "stmt_time": { "kind": "exponential", "mean_ns": 300000 },
-            "commit_time": { "kind": "exponential", "mean_ns": 1000000 },
-            "strategy": { "kind": "row_per_unit", "on_empty": "wait_locked" }
+            "stmt_time": {
+              "kind": "exponential",
+              "mean_ns": 300000
+            },
+            "commit_time": {
+              "kind": "exponential",
+              "mean_ns": 1000000
+            },
+            "strategy": {
+              "kind": "row_per_unit",
+              "on_empty": "wait_locked"
+            }
           },
           {
             "id": "pay",
             "kind": "payment",
-            "latency": { "kind": "log_normal", "median_ns": 120000000, "sigma": 0.4 },
+            "latency": {
+              "kind": "log_normal",
+              "median_ns": 120000000,
+              "sigma": 0.4
+            },
             "fail_prob": 0.02,
             "timeout_ms": 2000
           },
@@ -7180,14 +7215,46 @@
           }
         ],
         "links": [
-          { "from": "buyers", "to": "cdn", "role": "http" },
-          { "from": "cdn", "to": "room", "role": "http" },
-          { "from": "room", "to": "lb", "role": "http" },
-          { "from": "lb", "to": "checkout", "role": "http" },
-          { "from": "checkout", "to": "pg", "role": "stock_store" },
-          { "from": "checkout", "to": "pay", "role": "payment_provider" },
-          { "from": "expiry", "to": "pg", "role": "order_store" },
-          { "from": "expiry", "to": "pg", "role": "stock_store" }
+          {
+            "from": "buyers",
+            "to": "cdn",
+            "role": "http"
+          },
+          {
+            "from": "cdn",
+            "to": "room",
+            "role": "http"
+          },
+          {
+            "from": "room",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          },
+          {
+            "from": "expiry",
+            "to": "pg",
+            "role": "order_store"
+          },
+          {
+            "from": "expiry",
+            "to": "pg",
+            "role": "stock_store"
+          }
         ]
       },
       "ok": true
@@ -7196,8 +7263,15 @@
       "name": "lb-to-room",
       "design": {
         "boxes": [
-          { "id": "buyers", "kind": "buyers" },
-          { "id": "lb", "kind": "load_balancer", "algorithm": "round_robin" },
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
           {
             "id": "room",
             "kind": "waiting_room",
@@ -7216,11 +7290,19 @@
             "replicas": 2,
             "threads_per_replica": 8,
             "pool_size": 10,
-            "app_time": { "kind": "constant", "ns": 2000000 },
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
             "idempotency": true,
             "per_user_limit_check": "unique_constraint",
             "db_timeout_ms": 5000,
-            "retry": { "max_attempts": 1, "backoff": { "kind": "none" } }
+            "retry": {
+              "max_attempts": 1,
+              "backoff": {
+                "kind": "none"
+              }
+            }
           },
           {
             "id": "pg",
@@ -7228,16 +7310,40 @@
             "isolation": "read_committed",
             "max_connections": 100,
             "cpu_cores": 4,
-            "stmt_time": { "kind": "constant", "ns": 1000000 },
-            "commit_time": { "kind": "constant", "ns": 500000 },
-            "strategy": { "kind": "conditional_update" }
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 500000
+            },
+            "strategy": {
+              "kind": "conditional_update"
+            }
           }
         ],
         "links": [
-          { "from": "buyers", "to": "lb", "role": "http" },
-          { "from": "lb", "to": "room", "role": "http" },
-          { "from": "room", "to": "checkout", "role": "http" },
-          { "from": "checkout", "to": "pg", "role": "stock_store" }
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "room",
+            "role": "http"
+          },
+          {
+            "from": "room",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          }
         ]
       },
       "ok": false,
@@ -7247,8 +7353,14 @@
       "name": "two-rooms",
       "design": {
         "boxes": [
-          { "id": "buyers", "kind": "buyers" },
-          { "id": "bots", "kind": "bots" },
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "bots",
+            "kind": "bots"
+          },
           {
             "id": "r1",
             "kind": "waiting_room",
@@ -7279,11 +7391,19 @@
             "replicas": 2,
             "threads_per_replica": 8,
             "pool_size": 10,
-            "app_time": { "kind": "constant", "ns": 2000000 },
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
             "idempotency": true,
             "per_user_limit_check": "unique_constraint",
             "db_timeout_ms": 5000,
-            "retry": { "max_attempts": 1, "backoff": { "kind": "none" } }
+            "retry": {
+              "max_attempts": 1,
+              "backoff": {
+                "kind": "none"
+              }
+            }
           },
           {
             "id": "pg",
@@ -7291,21 +7411,1044 @@
             "isolation": "read_committed",
             "max_connections": 100,
             "cpu_cores": 4,
-            "stmt_time": { "kind": "constant", "ns": 1000000 },
-            "commit_time": { "kind": "constant", "ns": 500000 },
-            "strategy": { "kind": "conditional_update" }
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 500000
+            },
+            "strategy": {
+              "kind": "conditional_update"
+            }
           }
         ],
         "links": [
-          { "from": "buyers", "to": "r1", "role": "http" },
-          { "from": "r1", "to": "checkout", "role": "http" },
-          { "from": "bots", "to": "r2", "role": "http" },
-          { "from": "r2", "to": "checkout", "role": "http" },
-          { "from": "checkout", "to": "pg", "role": "stock_store" }
+          {
+            "from": "buyers",
+            "to": "r1",
+            "role": "http"
+          },
+          {
+            "from": "r1",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "bots",
+            "to": "r2",
+            "role": "http"
+          },
+          {
+            "from": "r2",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          }
         ]
       },
       "ok": false,
       "message": "design: at most one waiting_room box"
+    },
+    {
+      "name": "lb-haproxy-max-conn",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin",
+            "tech": "haproxy",
+            "max_conn_per_backend": 4
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          }
+        ]
+      },
+      "ok": true
+    },
+    {
+      "name": "lb-apisix-ewma",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "ewma",
+            "tech": "apisix"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          }
+        ]
+      },
+      "ok": true
+    },
+    {
+      "name": "lb-traefik-ewma",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "ewma",
+            "tech": "traefik"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          }
+        ]
+      },
+      "ok": false,
+      "message": "lb: algorithm ewma not supported by load_balancer tech traefik"
+    },
+    {
+      "name": "lb-nginx-max-conn",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin",
+            "max_conn_per_backend": 4
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          }
+        ]
+      },
+      "ok": false,
+      "message": "lb: max_conn_per_backend not supported by load_balancer tech nginx"
+    },
+    {
+      "name": "lb-zero-max-conn",
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin",
+            "tech": "haproxy",
+            "max_conn_per_backend": 0
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          }
+        ]
+      },
+      "ok": false,
+      "message": "lb: max_conn_per_backend must be > 0"
+    },
+    {
+      "name": "saga-ok",
+      "ok": true,
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          },
+          {
+            "id": "saga",
+            "kind": "order_saga",
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "fixed",
+                "ms": 100
+              }
+            }
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "saga",
+            "role": "saga"
+          },
+          {
+            "from": "saga",
+            "to": "pay",
+            "role": "payment_provider"
+          }
+        ]
+      }
+    },
+    {
+      "name": "saga-and-payment-link",
+      "ok": false,
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          },
+          {
+            "id": "saga",
+            "kind": "order_saga",
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "fixed",
+                "ms": 100
+              }
+            }
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "saga",
+            "role": "saga"
+          },
+          {
+            "from": "saga",
+            "to": "pay",
+            "role": "payment_provider"
+          },
+          {
+            "from": "checkout",
+            "to": "pay",
+            "role": "payment_provider"
+          }
+        ]
+      },
+      "message": "checkout: a saga link and a payment_provider link both pay; pick one"
+    },
+    {
+      "name": "saga-checkout-payment-retry",
+      "ok": false,
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            },
+            "payment_retry": {
+              "max_attempts": 2,
+              "backoff": {
+                "kind": "none"
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          },
+          {
+            "id": "saga",
+            "kind": "order_saga",
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "fixed",
+                "ms": 100
+              }
+            }
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "saga",
+            "role": "saga"
+          },
+          {
+            "from": "saga",
+            "to": "pay",
+            "role": "payment_provider"
+          }
+        ]
+      },
+      "message": "checkout: payment_retry must stay at its default; saga sets the retry policy"
+    },
+    {
+      "name": "saga-without-payment",
+      "ok": false,
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          },
+          {
+            "id": "saga",
+            "kind": "order_saga",
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "fixed",
+                "ms": 100
+              }
+            }
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "checkout",
+            "to": "saga",
+            "role": "saga"
+          }
+        ]
+      },
+      "message": "saga: needs exactly one payment_provider link"
+    },
+    {
+      "name": "saga-without-checkout",
+      "ok": false,
+      "design": {
+        "boxes": [
+          {
+            "id": "buyers",
+            "kind": "buyers"
+          },
+          {
+            "id": "lb",
+            "kind": "load_balancer",
+            "algorithm": "round_robin"
+          },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": {
+              "kind": "constant",
+              "ns": 2000000
+            },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "exponential",
+                "base_ms": 50,
+                "cap_ms": 500
+              }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": {
+              "kind": "constant",
+              "ns": 300000
+            },
+            "commit_time": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "strategy": {
+              "kind": "optimistic",
+              "max_retries": 5
+            }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": {
+              "kind": "constant",
+              "ns": 1000000
+            },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          },
+          {
+            "id": "saga",
+            "kind": "order_saga",
+            "retry": {
+              "max_attempts": 3,
+              "backoff": {
+                "kind": "fixed",
+                "ms": 100
+              }
+            }
+          }
+        ],
+        "links": [
+          {
+            "from": "buyers",
+            "to": "lb",
+            "role": "http"
+          },
+          {
+            "from": "lb",
+            "to": "checkout",
+            "role": "http"
+          },
+          {
+            "from": "checkout",
+            "to": "pg",
+            "role": "stock_store"
+          },
+          {
+            "from": "saga",
+            "to": "pay",
+            "role": "payment_provider"
+          }
+        ]
+      },
+      "message": "saga: needs a checkout saga link"
     }
   ]
 }

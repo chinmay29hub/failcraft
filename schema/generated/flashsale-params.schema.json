@@ -191,6 +191,13 @@
         }
       ]
     },
+    "BotFilterTech": {
+      "enum": [
+        "crowdsec",
+        "modsecurity"
+      ],
+      "type": "string"
+    },
     "BotsSpec": {
       "additionalProperties": false,
       "properties": {
@@ -256,6 +263,18 @@
             "kind": {
               "const": "load_balancer",
               "type": "string"
+            },
+            "max_conn_per_backend": {
+              "description": "HAProxy-style `maxconn` per backend: excess requests queue at the LB.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "tech": {
+              "$ref": "#/$defs/LbTech"
             }
           },
           "required": [
@@ -639,6 +658,10 @@
             },
             "publish_time": {
               "$ref": "#/$defs/Dist"
+            },
+            "tech": {
+              "$ref": "#/$defs/QueueTech",
+              "description": "Redpanda speaks Kafka's protocol; the model ignores it. Only valid with a `kafka` broker."
             }
           },
           "required": [
@@ -803,6 +826,23 @@
           "type": "object"
         },
         {
+          "description": "A durable order saga (Temporal): the checkout starts it and waits; it pays with `retry`\n(the checkout's own `payment_retry` must stay at its default), then confirms the order, or\ncancels it and restores the stock once the retries run out. Backoff is `none`, `fixed` or\n`exponential`: Temporal's retry policy has no jitter variants.",
+          "properties": {
+            "kind": {
+              "const": "order_saga",
+              "type": "string"
+            },
+            "retry": {
+              "$ref": "#/$defs/RetryPolicy"
+            }
+          },
+          "required": [
+            "kind",
+            "retry"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "kind": {
               "const": "cluster",
@@ -951,6 +991,9 @@
             "retry": {
               "$ref": "#/$defs/HopRetry"
             },
+            "tech": {
+              "$ref": "#/$defs/GatewayTech"
+            },
             "timeout_ms": {
               "format": "uint32",
               "minimum": 0,
@@ -1066,6 +1109,10 @@
             "swr": {
               "$ref": "#/$defs/Swr"
             },
+            "tech": {
+              "$ref": "#/$defs/CdnTech",
+              "description": "Real software only; the model ignores it."
+            },
             "ttl_ms": {
               "format": "uint32",
               "minimum": 0,
@@ -1105,6 +1152,9 @@
             "kind": {
               "const": "bot_filter",
               "type": "string"
+            },
+            "tech": {
+              "$ref": "#/$defs/BotFilterTech"
             }
           },
           "required": [
@@ -1151,6 +1201,9 @@
             },
             "scope": {
               "$ref": "#/$defs/RateScope"
+            },
+            "tech": {
+              "$ref": "#/$defs/RateLimiterTech"
             },
             "window_ms": {
               "format": "uint32",
@@ -1547,6 +1600,13 @@
         }
       ]
     },
+    "CdnTech": {
+      "enum": [
+        "varnish",
+        "nginx_cache"
+      ],
+      "type": "string"
+    },
     "ChaosFault": {
       "oneOf": [
         {
@@ -1824,6 +1884,80 @@
             "tso_time"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "MySQL semantics behind a tablet hot-row gate (5 running + 20 queued per row).",
+          "properties": {
+            "kind": {
+              "const": "vitess",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Postgres semantics, SERIALIZABLE only.",
+          "properties": {
+            "kind": {
+              "const": "cockroachdb",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Postgres semantics (model only).",
+          "properties": {
+            "kind": {
+              "const": "aurora",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Optimistic concurrency, no row locks: conflicts abort at commit with 40001 (model only).",
+          "properties": {
+            "kind": {
+              "const": "aurora_dsql",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "SERIALIZABLE; every read-write commit holds its locks one extra `commit_wait` (model only).",
+          "properties": {
+            "commit_wait": {
+              "$ref": "#/$defs/Dist"
+            },
+            "kind": {
+              "const": "spanner",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "commit_wait"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1907,6 +2041,26 @@
             },
             "kind": {
               "const": "down",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "duration_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Aerospike AP only: two sides accept writes against their own copy, merged by\nlast-write-wins on heal.",
+          "properties": {
+            "duration_ms": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "partition",
               "type": "string"
             }
           },
@@ -2037,6 +2191,13 @@
         }
       ]
     },
+    "GatewayTech": {
+      "enum": [
+        "envoy_gateway",
+        "traefik"
+      ],
+      "type": "string"
+    },
     "GcPause": {
       "oneOf": [
         {
@@ -2131,7 +2292,21 @@
       "enum": [
         "round_robin",
         "least_conn",
-        "p2c"
+        "p2c",
+        "ewma",
+        "peak_ewma",
+        "ring_hash"
+      ],
+      "type": "string"
+    },
+    "LbTech": {
+      "description": "Which real software a load balancer stands for; the model reads only the algorithm.",
+      "enum": [
+        "nginx",
+        "haproxy",
+        "envoy",
+        "traefik",
+        "apisix"
       ],
       "type": "string"
     },
@@ -2274,6 +2449,20 @@
             "cas_timeout_ms"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "AP mode: an atomic conditional write per copy (model only).",
+          "properties": {
+            "kind": {
+              "const": "aerospike_ap",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2290,6 +2479,21 @@
         "wait_locked"
       ],
       "type": "string"
+    },
+    "OnZero": {
+      "description": "Memcached `decr` clamps at 0 and answers 0 both for \"took the last unit\" and \"was empty\".",
+      "oneOf": [
+        {
+          "const": "success",
+          "description": "0 is a sale: every buyer after the last unit wins too (oversold).",
+          "type": "string"
+        },
+        {
+          "const": "sold_out",
+          "description": "0 is a refusal: the buyer of the last unit is turned away (undersold).",
+          "type": "string"
+        }
+      ]
     },
     "OutboxMode": {
       "oneOf": [
@@ -2513,12 +2717,27 @@
       ],
       "type": "string"
     },
+    "QueueTech": {
+      "enum": [
+        "default",
+        "redpanda"
+      ],
+      "type": "string"
+    },
     "RateAlgorithm": {
       "enum": [
         "token_bucket",
         "leaky_bucket",
         "fixed_window",
         "sliding_window"
+      ],
+      "type": "string"
+    },
+    "RateLimiterTech": {
+      "enum": [
+        "nginx_envoy",
+        "apisix",
+        "haproxy"
       ],
       "type": "string"
     },
@@ -2635,6 +2854,30 @@
             "lag"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Synchronous commit: a commit (or kv write) waits one `lag` sample for the replicas' ack, and\nthe replicas hold it when it is acked, so a failover loses no acked write.",
+          "properties": {
+            "kind": {
+              "const": "sync",
+              "type": "string"
+            },
+            "lag": {
+              "$ref": "#/$defs/Dist"
+            },
+            "replicas": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "replicas",
+            "lag"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2671,7 +2914,8 @@
         "scales",
         "probes",
         "sidecar",
-        "ratelimit_backend"
+        "ratelimit_backend",
+        "saga"
       ],
       "type": "string"
     },
@@ -3119,10 +3363,14 @@
         },
         {
           "additionalProperties": false,
+          "description": "`on_zero` is Memcached's reading of a `decr` that returns 0 (see [`OnZero`]); Valkey and\nRedis go negative and ignore it.",
           "properties": {
             "kind": {
               "const": "kv_decr",
               "type": "string"
+            },
+            "on_zero": {
+              "$ref": "#/$defs/OnZero"
             }
           },
           "required": [

@@ -33,7 +33,7 @@ const nonRootUID = 65532
 
 // kindRank orders YAML output; kinds not listed (CRDs) follow, by kind name.
 var kindRank = map[string]int{
-	"Secret": 0, "ConfigMap": 1, "ResourceQuota": 2, "Service": 3, "StatefulSet": 4, "Deployment": 5,
+	"Secret": 0, "ConfigMap": 1, "ResourceQuota": 2, "Service": 3, "StatefulSet": 4, "Deployment": 5, "Rollout": 5,
 	"EnvoyProxy": 6, "GatewayClass": 7, "Gateway": 8, "HTTPRoute": 9,
 }
 
@@ -84,6 +84,9 @@ func service(ns, sim string, s stack.Service, capacity bool) ([]Manifest, error)
 	}
 	meta := func(name string) metav1.ObjectMeta {
 		return metav1.ObjectMeta{Name: name, Namespace: ns, Labels: labels()}
+	}
+	if s.CNPG != nil {
+		return cnpg(ns, labels(), s), nil
 	}
 	var out []Manifest
 	add := func(apiVersion, kind string, m metav1.ObjectMeta, obj any) {
@@ -196,6 +199,10 @@ func service(ns, sim string, s stack.Service, capacity bool) ([]Manifest, error)
 			main.Spec.Ports[0].NodePort = kind.EntryNodePort
 		}
 		add("v1", "Service", main.ObjectMeta, main)
+		if s.Kube != nil && s.Kube.Rollout.Kind == "blue_green" {
+			p := svc(s.Name + previewSuffix)
+			add("v1", "Service", p.ObjectMeta, p)
+		}
 		if s.Headless {
 			h := svc(s.Name + "-pods")
 			h.Spec.ClusterIP = corev1.ClusterIPNone
@@ -212,6 +219,12 @@ func service(ns, sim string, s stack.Service, capacity bool) ([]Manifest, error)
 		o := &appsv1.StatefulSet{TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "StatefulSet"}, ObjectMeta: meta(s.Name),
 			Spec: appsv1.StatefulSetSpec{ServiceName: s.Name, Replicas: &replicas, Selector: sel, Template: tmpl, VolumeClaimTemplates: claims}}
 		add("apps/v1", "StatefulSet", o.ObjectMeta, o)
+	} else if rolloutKind(s) != "" {
+		m, err := rollout(meta(s.Name), s, replicas, sel, tmpl)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
 	} else {
 		o := &appsv1.Deployment{TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}, ObjectMeta: meta(s.Name),
 			Spec: appsv1.DeploymentSpec{Replicas: &replicas, Selector: sel, Template: tmpl}}
@@ -225,6 +238,14 @@ func service(ns, sim string, s stack.Service, capacity bool) ([]Manifest, error)
 			}
 			o.Spec.Replicas = nil // the HPA owns the count across Helm upgrades
 			add(hpa.APIVersion, hpa.Kind, hpa.ObjectMeta, hpa)
+		}
+		if s.Kube != nil && s.Kube.Autoscale != nil && s.Kube.Autoscale.Kind == "keda" {
+			so, err := scaledObject(ns, s.Name, s.Kube.Autoscale)
+			if err != nil {
+				return nil, err
+			}
+			o.Spec.Replicas = nil // KEDA's HPA owns the count
+			out = append(out, so)
 		}
 		add("apps/v1", "Deployment", o.ObjectMeta, o)
 	}

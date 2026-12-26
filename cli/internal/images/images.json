@@ -1,4 +1,41 @@
 {
+  "apisix": {
+    "tag": "docker.io/apache/apisix:3.21.0-debian",
+    "ref": "docker.io/apache/apisix:3.21.0-debian@sha256:1741a8e1186e5c39ea10e6b4fb3e682534d1705efb8328195de5b41ad0657380",
+    "license": "Apache-2.0",
+    "sizes": {
+      "linux/amd64": 145035980,
+      "linux/arm64": 145926866
+    }
+  },
+  "cnpg-postgres": {
+    "tag": "ghcr.io/cloudnative-pg/postgresql:18-standard-trixie",
+    "ref": "ghcr.io/cloudnative-pg/postgresql:18-standard-trixie@sha256:098d55e73d851849dc7eb0cc4d7f2c93c33c57696bcccccedbde746641e21b54",
+    "license": "PostgreSQL",
+    "sizes": {
+      "linux/amd64": 229880491,
+      "linux/arm64": 228984062
+    }
+  },
+  "cockroachdb": {
+    "tag": "docker.io/cockroachdb/cockroach:v25.2.0",
+    "ref": "docker.io/cockroachdb/cockroach:v25.2.0@sha256:9957538cc1586355bd6c26af8198b3b1d4302e7ce3422f59b8b23d01cbd8503a",
+    "license": "CockroachDB Software License (source-available)",
+    "opt_in": "license: CockroachDB Software License (source-available)",
+    "sizes": {
+      "linux/amd64": 179376453,
+      "linux/arm64": 168597245
+    }
+  },
+  "debezium-server": {
+    "tag": "quay.io/debezium/server:3.7",
+    "ref": "quay.io/debezium/server:3.7@sha256:6a7419a402fb0d986c0ec411c68c8fc3f85210b48329e4ea0672c600b0aaa914",
+    "license": "Apache-2.0",
+    "sizes": {
+      "linux/amd64": 912221684,
+      "linux/arm64": 909555183
+    }
+  },
   "distroless-static": {
     "tag": "gcr.io/distroless/static-debian12:nonroot",
     "ref": "gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab",
@@ -8,6 +45,43 @@
       "linux/arm64": 718482
     },
     "build_only": true
+  },
+  "dynamodb-local": {
+    "tag": "docker.io/amazon/dynamodb-local:3.1.0",
+    "ref": "docker.io/amazon/dynamodb-local:3.1.0@sha256:7ef4a2c45b58c2901e70a4f28e0953a422c2c631baaaf5e2c15e0805740c7752",
+    "license": "Amazon DynamoDB Local licence (not OSI)",
+    "opt_in": "license: Amazon DynamoDB Local licence (not OSI)",
+    "sizes": {
+      "linux/amd64": 240254293,
+      "linux/arm64": 238676331
+    }
+  },
+  "elasticmq": {
+    "tag": "docker.io/softwaremill/elasticmq-native:1.6.12",
+    "ref": "docker.io/softwaremill/elasticmq-native:1.6.12@sha256:50c05a4068d124e355edd105ce6c16c2209cf19673ee0cdc069ba95e6a549e2a",
+    "license": "Apache-2.0",
+    "sizes": {
+      "linux/amd64": 32659625,
+      "linux/arm64": 32562126
+    }
+  },
+  "envoy": {
+    "tag": "docker.io/envoyproxy/envoy:v1.40.2",
+    "ref": "docker.io/envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb",
+    "license": "Apache-2.0",
+    "sizes": {
+      "linux/amd64": 72637360,
+      "linux/arm64": 69240121
+    }
+  },
+  "etcd": {
+    "tag": "quay.io/coreos/etcd:v3.6.0",
+    "ref": "quay.io/coreos/etcd:v3.6.0@sha256:3f179425019536765a47fecff29221ed4453a4f4e91aa33e21e1a2326079ad9e",
+    "license": "Apache-2.0",
+    "sizes": {
+      "linux/amd64": 22057562,
+      "linux/arm64": 20485499
+    }
   },
   "failcraft-services": {
     "tag": "",
@@ -25,6 +99,60 @@
     },
     "build_only": true
   },
+  "haproxy": {
+    "tag": "docker.io/library/haproxy:3.4",
+    "ref": "docker.io/library/haproxy:3.4@sha256:8d21e6334057c422ccebaed3d02a5c477569fa7bb2580c5d44185c07dd358bad",
+    "license": "GPL-2.0",
+    "sizes": {
+      "linux/amd64": 47345107,
+      "linux/arm64": 47534030
+    }
+  },
+  "kafka": {
+    "tag": "docker.io/apache/kafka:4.2.0",
+    "ref": "docker.io/apache/kafka:4.2.0@sha256:9516fb7634bad307d17c33b589fde9023003b0cb761374f500002b980a3149b9",
+    "license": "Apache-2.0",
+    "sizes": {
+      "linux/amd64": 236185447,
+      "linux/arm64": 235610550
+    }
+  },
+  "memcached": {
+    "tag": "docker.io/library/memcached:1.6",
+    "ref": "docker.io/library/memcached:1.6@sha256:7556bda7586467eb8af585e31bb15d105885ca3aab93e4f60c05178e3ca733ea",
+    "license": "BSD-3-Clause",
+    "sizes": {
+      "linux/amd64": 32415147,
+      "linux/arm64": 32773267
+    }
+  },
+  "modsecurity-crs": {
+    "tag": "docker.io/owasp/modsecurity-crs:4.25-nginx-lts",
+    "ref": "docker.io/owasp/modsecurity-crs:4.25-nginx-lts@sha256:c304e1dcd7f64a910090df174f05cac7db7ecdd53d7571d4d59589353f8e3f0f",
+    "license": "Apache-2.0",
+    "sizes": {
+      "linux/amd64": 75847956,
+      "linux/arm64": 74163335
+    }
+  },
+  "mysql": {
+    "tag": "docker.io/library/mysql:9.7",
+    "ref": "docker.io/library/mysql:9.7@sha256:5f4a2cb7e07ec00c119d129fea05b4f6013017ff1967eec9754c33dbb076be96",
+    "license": "GPL-2.0",
+    "sizes": {
+      "linux/amd64": 263014349,
+      "linux/arm64": 259410266
+    }
+  },
+  "nats": {
+    "tag": "docker.io/library/nats:2.15",
+    "ref": "docker.io/library/nats:2.15@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d",
+    "license": "Apache-2.0",
+    "sizes": {
+      "linux/amd64": 7591928,
+      "linux/arm64": 6875289
+    }
+  },
   "nginx": {
     "tag": "docker.io/nginxinc/nginx-unprivileged:1.30-alpine",
     "ref": "docker.io/nginxinc/nginx-unprivileged:1.30-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03",
@@ -41,6 +169,21 @@
     "sizes": {
       "linux/amd64": 959870777,
       "linux/arm64": 884506052
+    }
+  },
+  "patroni": {
+    "tag": "",
+    "ref": "",
+    "dev_ref": "failcraft-patroni:dev",
+    "license": "MIT"
+  },
+  "pd": {
+    "tag": "docker.io/pingcap/pd:v8.5.0",
+    "ref": "docker.io/pingcap/pd:v8.5.0@sha256:5cf66a73894ca652dd640e2ae72bc0bff6211ec55efbe95fbf45f98807e26af0",
+    "license": "Apache-2.0",
+    "sizes": {
+      "linux/amd64": 226756636,
+      "linux/arm64": 219885260
     }
   },
   "pgbouncer": {
@@ -61,6 +204,15 @@
       "linux/arm64": 167046310
     }
   },
+  "proxysql": {
+    "tag": "docker.io/proxysql/proxysql:3.0",
+    "ref": "docker.io/proxysql/proxysql:3.0@sha256:8c86b213ed961222b2f4e1b72965cd4e61a955fa26b4a31b3a67c261bcd5a392",
+    "license": "GPL-3.0",
+    "sizes": {
+      "linux/amd64": 194779055,
+      "linux/arm64": 193784148
+    }
+  },
   "rabbitmq": {
     "tag": "docker.io/library/rabbitmq:4.4-management-alpine",
     "ref": "docker.io/library/rabbitmq:4.4-management-alpine@sha256:edcee80e7b2a6c010fcd8b243e3b70b92fa1f2785abcaac73d54cee3f2028d3b",
@@ -68,6 +220,61 @@
     "sizes": {
       "linux/amd64": 94998655,
       "linux/arm64": 94122521
+    }
+  },
+  "ratelimit": {
+    "tag": "docker.io/envoyproxy/ratelimit:master",
+    "ref": "docker.io/envoyproxy/ratelimit:master@sha256:848d935468de848db09be1b8dee5797ecb3d7864123fc36a3bf2a53bfa000c01",
+    "license": "Apache-2.0",
+    "sizes": {
+      "linux/amd64": 10943231,
+      "linux/arm64": 9992786
+    }
+  },
+  "redis": {
+    "tag": "docker.io/library/redis:8",
+    "ref": "docker.io/library/redis:8@sha256:1a83f8503a70bf0197c8a1dbf96a12ade5954714e9170955cc6e9159431b7a71",
+    "license": "AGPL-3.0",
+    "sizes": {
+      "linux/amd64": 58972204,
+      "linux/arm64": 58529078
+    }
+  },
+  "redpanda": {
+    "tag": "docker.io/redpandadata/redpanda:v26.1.22",
+    "ref": "docker.io/redpandadata/redpanda:v26.1.22@sha256:6f51eab4a3db2c6e58d18c7a633758f0fede43ecc8db2e67db11fa379a5b08e8",
+    "license": "BSL (source-available)",
+    "opt_in": "license: BSL (source-available)",
+    "sizes": {
+      "linux/amd64": 129617470,
+      "linux/arm64": 124012845
+    }
+  },
+  "temporal": {
+    "tag": "docker.io/temporalio/temporal:1.11.0",
+    "ref": "docker.io/temporalio/temporal:1.11.0@sha256:6a61f3ebaed5f315cec908d140fc2837d2f81ff8bacd006cbbcb9ad7285ed1fa",
+    "license": "MIT",
+    "sizes": {
+      "linux/amd64": 45341196,
+      "linux/arm64": 42739901
+    }
+  },
+  "tidb": {
+    "tag": "docker.io/pingcap/tidb:v8.5.0",
+    "ref": "docker.io/pingcap/tidb:v8.5.0@sha256:490861bd4a2fa643dbe76b77ffecafcad66e6a42774e580b82f4ec2429a80e57",
+    "license": "Apache-2.0",
+    "sizes": {
+      "linux/amd64": 219334376,
+      "linux/arm64": 212212051
+    }
+  },
+  "tikv": {
+    "tag": "docker.io/pingcap/tikv:v8.5.0",
+    "ref": "docker.io/pingcap/tikv:v8.5.0@sha256:0524a2070bbfe3fef1331589113344f10050e6b821c2c0a4b79108b4b535f824",
+    "license": "Apache-2.0",
+    "sizes": {
+      "linux/amd64": 808078863,
+      "linux/arm64": 806013938
     }
   },
   "toxiproxy": {
@@ -79,6 +286,15 @@
       "linux/arm64": 8438019
     }
   },
+  "traefik": {
+    "tag": "docker.io/library/traefik:v3.8",
+    "ref": "docker.io/library/traefik:v3.8@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09",
+    "license": "MIT",
+    "sizes": {
+      "linux/amd64": 64661853,
+      "linux/arm64": 58631761
+    }
+  },
   "valkey": {
     "tag": "docker.io/valkey/valkey:9.1-alpine",
     "ref": "docker.io/valkey/valkey:9.1-alpine@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee",
@@ -86,6 +302,33 @@
     "sizes": {
       "linux/amd64": 18898383,
       "linux/arm64": 19367469
+    }
+  },
+  "varnish": {
+    "tag": "docker.io/library/varnish:9.1",
+    "ref": "docker.io/library/varnish:9.1@sha256:bf2054a9f77fd233eaefc8023523ab95fc80abbacc5040eafcc6f0cee4ba72ca",
+    "license": "BSD-2-Clause",
+    "sizes": {
+      "linux/amd64": 133442382,
+      "linux/arm64": 126536674
+    }
+  },
+  "vitess": {
+    "tag": "docker.io/vitess/vttestserver:mysql80",
+    "ref": "docker.io/vitess/vttestserver:mysql80@sha256:dc44bcf64dea6fb0d875e62e9ea1dec277096c2a3fd6e052b7d6b2c3b3dce245",
+    "license": "Apache-2.0",
+    "opt_in": "amd64 only; needs more than 4 GB",
+    "sizes": {
+      "linux/amd64": 498405315
+    }
+  },
+  "yugabytedb": {
+    "tag": "docker.io/yugabytedb/yugabyte:2026.1.3.3-b3",
+    "ref": "docker.io/yugabytedb/yugabyte:2026.1.3.3-b3@sha256:5a7ac6780b76cc4953b5d1eabf9112c77d551a3eaf1af08742181c2e40919383",
+    "license": "Apache-2.0",
+    "sizes": {
+      "linux/amd64": 863462179,
+      "linux/arm64": 868469575
     }
   }
 }

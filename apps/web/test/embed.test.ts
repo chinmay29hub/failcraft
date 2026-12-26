@@ -62,7 +62,7 @@ test("embedLoad plays a preset and reports an unknown one", async () => {
 
 test("embedHref links back to the workspace with the same state", () => {
   expect(embedHref({ kind: "preset", id: "01-naive-rmw", scenario: "alibaba-2012-mini" })).toBe(
-    "/sim/flashsale/#preset=01-naive-rmw&scenario=alibaba-2012-mini",
+    "/sim/flashsale/#preset=01-naive-rmw&scenario=alibaba-2012-mini&autorun=1",
   );
   expect(embedHref({ kind: "share", payload: "abc" })).toBe("/sim/flashsale/#d=abc");
   expect(embedHref({ kind: "run", id: "x" })).toBe("/sim/flashsale/");

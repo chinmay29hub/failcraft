@@ -15,20 +15,22 @@ use serde::{Deserialize, Deserializer, Serialize};
 pub use design::{
     Backoff, BoxConfig, BoxSpec, Broker, CacheKvConfig, Capture, CheckoutConfig,
     ConnectionPoolerConfig, Design, DistributedSqlConfig, DsqlFlavor, GcPause, Isolation,
-    KafkaConsumer, KvFlavor, LbAlgorithm, Link, LockScope, MysqlConfig, NosqlConfig, NosqlFlavor,
-    OffsetCommit, OnEmpty, OutboxMode, OutboxRelayConfig, PartitionKey, PaymentConfig, PendingMode,
-    PerUserLimitCheck, PoolMode, PoolerFlavor, PostgresConfig, QueueStreamConfig, Rebalance,
-    ReconcilerConfig, Replication, ReservationExpiryConfig, RetryPolicy, Role, StatusCheck,
-    StockCheck, StockStrategy, Webhooks, WorkerConfig, no_retry,
+    KafkaConsumer, KvFlavor, LbAlgorithm, LbTech, Link, LockScope, MysqlConfig, NosqlConfig,
+    NosqlFlavor, OffsetCommit, OnEmpty, OnZero, OrderSagaConfig, OutboxMode, OutboxRelayConfig,
+    PartitionKey, PaymentConfig, PendingMode, PerUserLimitCheck, PoolMode, PoolerFlavor,
+    PostgresConfig, QueueStreamConfig, QueueTech, Rebalance, ReconcilerConfig, Replication,
+    ReservationExpiryConfig, RetryPolicy, Role, StatusCheck, StockCheck, StockStrategy, Webhooks,
+    WorkerConfig, no_retry,
 };
 pub use edge::{
-    BackendDown, BotFilterConfig, CdnConfig, FilterAction, LotteryConfig, RateAlgorithm,
-    RateLimiterConfig, RateScope, RoomMode, Swr, WaitingRoomConfig,
+    BackendDown, BotFilterConfig, BotFilterTech, CdnConfig, CdnTech, FilterAction, LotteryConfig,
+    RateAlgorithm, RateLimiterConfig, RateLimiterTech, RateScope, RoomMode, Swr, WaitingRoomConfig,
 };
 pub use k8s::{
     AutoscalerConfig, ChaosConfig, ChaosFault, ChaosTarget, ClusterConfig, CpuSource,
-    DeploymentConfig, GatewayConfig, HealthProbesConfig, HopRetry, NodeAutoscaler, OutlierEjection,
-    PodStartup, Probe, ProbeCheck, Rollout, ScaleMetric, ServiceMeshConfig, Sidecar, Termination,
+    DeploymentConfig, GatewayConfig, GatewayTech, HealthProbesConfig, HopRetry, NodeAutoscaler,
+    OutlierEjection, PodStartup, Probe, ProbeCheck, Rollout, ScaleMetric, ServiceMeshConfig,
+    Sidecar, Termination,
 };
 pub use output::{
     AbortReason, Check, CheckId, CheckStatus, DeploymentOutcome, DomainEvent, DomainEventKind,

@@ -157,7 +157,8 @@ export function runRecord(over: Partial<RunRecord> = {}): RunRecord {
     name: doc.name,
     createdAt: 1,
     doc,
-    summary,
+    // A distinct output hash per id, so saveRun's same-run dedupe leaves test runs alone.
+    summary: { ...summary, output_hash: `${over.id ?? "r"}`.padStart(16, "0").slice(-16) },
     buckets,
     ...over,
   };

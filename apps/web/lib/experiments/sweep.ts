@@ -32,6 +32,19 @@ export interface AxisDraft {
   values: AxisValue[];
 }
 
+/** The field a new axis starts on: an inventory strategy, else buyers, since those change overselling. */
+export function pickField(
+  fields: SweepField[],
+  used: Set<string> = new Set(),
+): SweepField | undefined {
+  const free = fields.filter((f) => !used.has(f.id));
+  return (
+    free.find((f) => f.id.endsWith(":strategy") && !f.id.includes(":lb")) ??
+    free.find((f) => f.id === "scenario:buyers.count") ??
+    free[0]
+  );
+}
+
 export function defaultDraft(field: SweepField): AxisDraft {
   const d = { fieldId: field.id, from: "", to: "", steps: "", values: [] as AxisValue[] };
   if (field.type === "enum") return { ...d, values: field.options?.map((o) => o.value) ?? [] };

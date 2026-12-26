@@ -2,8 +2,8 @@
 
 use failcraft_schema::{
     Backoff, BoxConfig, Broker, Capture, CheckoutConfig, Dist, DsqlFlavor, FilterAction, GcPause,
-    NosqlFlavor, OutboxMode, PaymentConfig, PendingMode, PoolerFlavor, RateAlgorithm, RateScope,
-    Replication, RetryPolicy, StockStrategy, Webhooks, WorkerConfig,
+    NosqlFlavor, OutboxMode, PaymentConfig, PendingMode, PoolerFlavor, QueueTech, RateAlgorithm,
+    RateScope, Replication, RetryPolicy, StockStrategy, Webhooks, WorkerConfig,
 };
 
 /// u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
@@ -42,8 +42,9 @@ pub(crate) fn dist(who: &str, field: &str, d: &Dist) -> Result<(), String> {
         }
         Dist::Exponential { mean_ns } => &[("mean_ns", mean_ns)],
         Dist::LogNormal { median_ns, sigma } => {
-            if !sigma.is_finite() || sigma < 0.0 {
-                return Err(format!("{who}: {field}.sigma must be finite and ≥ 0"));
+            // exp(σ²/2) is the flow's mean factor; past 5 it overflows to inf/NaN latencies
+            if !sigma.is_finite() || !(0.0..=5.0).contains(&sigma) {
+                return Err(format!("{who}: {field}.sigma must be in [0, 5]"));
             }
             &[("median_ns", median_ns)]
         }
@@ -103,12 +104,12 @@ fn strategy(id: &str, s: &StockStrategy) -> Result<(), String> {
 }
 
 fn replication(id: &str, r: &Replication) -> Result<(), String> {
-    if let Replication::Async { replicas, lag } = r {
-        positive(id, "replication.replicas", *replicas)?;
+    if let Some((replicas, lag)) = r.parts() {
+        positive(id, "replication.replicas", replicas)?;
         cap(
             id,
             "replication.replicas",
-            *replicas,
+            replicas,
             MAX_REPLICATION_REPLICAS,
         )?;
         dist(id, "replication.lag", lag)?;
@@ -253,7 +254,35 @@ fn worker(id: &str, c: &WorkerConfig) -> Result<(), String> {
 /// Every value rule for one box, in field order.
 pub(crate) fn check_box(id: &str, config: &BoxConfig) -> Result<(), String> {
     match config {
-        BoxConfig::Buyers {} | BoxConfig::LoadBalancer { .. } => Ok(()),
+        BoxConfig::Buyers {} => Ok(()),
+        BoxConfig::LoadBalancer {
+            algorithm,
+            tech,
+            max_conn_per_backend,
+        } => {
+            let (alg_ok, cap_ok) = crate::capabilities::lb_supports(*tech, *algorithm);
+            fn name(v: &impl serde::Serialize) -> String {
+                serde_json::to_value(v)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_default()
+            }
+            if !alg_ok {
+                return Err(format!(
+                    "{id}: algorithm {} not supported by load_balancer tech {}",
+                    name(algorithm),
+                    name(tech)
+                ));
+            }
+            match max_conn_per_backend {
+                Some(0) => Err(format!("{id}: max_conn_per_backend must be > 0")),
+                Some(_) if !cap_ok => Err(format!(
+                    "{id}: max_conn_per_backend not supported by load_balancer tech {}",
+                    name(tech)
+                )),
+                _ => Ok(()),
+            }
+        }
         BoxConfig::Checkout(c) => checkout(id, c),
         BoxConfig::Payment(c) => payment(id, c),
         BoxConfig::Postgres(c) => {
@@ -274,8 +303,12 @@ pub(crate) fn check_box(id: &str, config: &BoxConfig) -> Result<(), String> {
             replication(id, &c.replication)
         }
         BoxConfig::DistributedSql(c) => {
-            if let DsqlFlavor::Tidb { tso_time } = &c.flavor {
-                dist(id, "flavor.tso_time", tso_time)?;
+            match &c.flavor {
+                DsqlFlavor::Tidb { tso_time } => dist(id, "flavor.tso_time", tso_time)?,
+                DsqlFlavor::Spanner { commit_wait } => {
+                    dist(id, "flavor.commit_wait", commit_wait)?;
+                }
+                _ => {}
             }
             positive(id, "max_connections", c.max_connections)?;
             positive(id, "nodes", c.nodes)?;
@@ -298,6 +331,7 @@ pub(crate) fn check_box(id: &str, config: &BoxConfig) -> Result<(), String> {
                     dist(id, "flavor.rtt", rtt)?;
                     positive(id, "flavor.cas_timeout_ms", *cas_timeout_ms)?;
                 }
+                NosqlFlavor::AerospikeAp {} => {}
             }
             dist(id, "op_time", &c.op_time)?;
             strategy(id, &c.strategy)
@@ -318,6 +352,9 @@ pub(crate) fn check_box(id: &str, config: &BoxConfig) -> Result<(), String> {
             replication(id, &c.replication)
         }
         BoxConfig::QueueStream(c) => {
+            if c.tech == QueueTech::Redpanda && !matches!(c.broker, Broker::Kafka { .. }) {
+                return Err(format!("{id}: tech redpanda needs a kafka broker"));
+            }
             broker(id, &c.broker)?;
             dist(id, "publish_time", &c.publish_time)?;
             dist(id, "deliver_time", &c.deliver_time)
@@ -337,6 +374,18 @@ pub(crate) fn check_box(id: &str, config: &BoxConfig) -> Result<(), String> {
         BoxConfig::Reconciler(c) => {
             positive(id, "interval_ms", c.interval_ms)?;
             positive(id, "settle_after_ms", c.settle_after_ms)
+        }
+        BoxConfig::OrderSaga(c) => {
+            retry(id, "retry", &c.retry)?;
+            if matches!(
+                c.retry.backoff,
+                Backoff::FullJitter { .. } | Backoff::DecorrelatedJitter { .. }
+            ) {
+                return Err(format!(
+                    "{id}: retry.backoff must be none, fixed or exponential (Temporal has no jitter)"
+                ));
+            }
+            Ok(())
         }
         BoxConfig::ReservationExpiry(c) => {
             positive(id, "interval_ms", c.interval_ms)?;

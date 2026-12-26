@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::Dist;
 
+use super::design::is_default;
+
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CdnConfig {
@@ -15,6 +17,17 @@ pub struct CdnConfig {
     pub hit_for_miss: bool,
     pub origin_time: Dist,
     pub origin_concurrency: u32,
+    /// Real software only; the model ignores it.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub tech: CdnTech,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CdnTech {
+    #[default]
+    Varnish,
+    NginxCache,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +45,16 @@ pub struct BotFilterConfig {
     pub detect_prob: f64,
     pub false_positive_prob: f64,
     pub action: FilterAction,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub tech: BotFilterTech,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BotFilterTech {
+    #[default]
+    Crowdsec,
+    Modsecurity,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -54,6 +77,17 @@ pub struct RateLimiterConfig {
     pub backend_rtt: Dist,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub tech: RateLimiterTech,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RateLimiterTech {
+    #[default]
+    NginxEnvoy,
+    Apisix,
+    Haproxy,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]

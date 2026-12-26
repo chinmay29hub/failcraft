@@ -87,6 +87,14 @@ func (a *app) stackDeps(ctx context.Context, sim string) (deps realrun.Deps, st 
 		}
 		own = &o
 	}
+	var ownMy *flashsale.OwnMySQL
+	if st.OwnMySQL != "" {
+		o, err := flashsale.ParseOwnMySQL(ctx, st.OwnMySQL, a.lookup)
+		if err != nil {
+			return deps, st, nil, ownExit(err)
+		}
+		ownMy = &o
+	}
 	dc := a.docker.In(stack.Dir(home, sim))
 	cs, err := dc.ComposePs(ctx, st.Project)
 	if err != nil {
@@ -94,7 +102,7 @@ func (a *app) stackDeps(ctx context.Context, sim string) (deps realrun.Deps, st 
 	}
 	var fx *faults.Executor
 	if api, ok := stack.Endpoints(cs)[flashsale.ToxiproxyService][flashsale.ToxiproxyAPIPort]; ok {
-		fx = &faults.Executor{Toxi: &faults.Toxiproxy{Base: "http://" + api}, Docker: dc, Project: st.Project, Targets: faults.TargetsFor(d, own != nil)}
+		fx = &faults.Executor{Toxi: &faults.Toxiproxy{Base: "http://" + api}, Docker: dc, Project: st.Project, Targets: faults.TargetsFor(d, own != nil || ownMy != nil)}
 	}
 	// A CLI killed during a fault run can leave a target paused or stopped, and connecting to a paused Postgres
 	// hangs. Undo the faults before connecting; Execute undoes them again under the stack's lock, toxics included.
@@ -150,7 +158,13 @@ func (a *app) stackDeps(ctx context.Context, sim string) (deps realrun.Deps, st 
 			return deps, st, nil, err
 		}
 	}
-	pg := ids("postgres")
+	pg := flashsale.StoreBoxID(d)
+	store, _ := d.Box(pg)
+	pgPort := flashsale.StorePort(store)
+	if flashsale.IsMySQLWire(store) { // a MySQL-wire store: no pgx connection, no async stores (Unsupported() keeps them out)
+		return a.mysqlDeps(ctx, d, st, own, ownMy, ep, eps, fx, store, sim)
+	}
+	adminDSN := func(hp string) string { return flashsale.StoreAdminDSN(store, hp, st.Secrets) }
 	var conn *pgx.Conn
 	switch {
 	case own != nil: // the store is never killed, so there is nothing to reconnect to
@@ -158,15 +172,15 @@ func (a *app) stackDeps(ctx context.Context, sim string) (deps realrun.Deps, st 
 			return deps, st, nil, ownExit(err)
 		}
 	case undone: // a store started again needs a moment, and may be published on another port
-		if conn, err = reconnectPG(ctx, dc, st.Project, pg, st.Secrets.PGSuper); err != nil {
+		if conn, err = reconnectPG(ctx, dc, st.Project, pg, pgPort, adminDSN); err != nil {
 			return deps, st, nil, fmt.Errorf("connect to postgres: %w", err)
 		}
 	default:
-		hp, ok := eps[pg][postgresPort]
+		hp, ok := eps[pg][pgPort]
 		if !ok {
 			return deps, st, nil, fmt.Errorf("postgres %q has no published port: is the stack up? run `failcraft up %s`", pg, sim)
 		}
-		if conn, err = pgx.Connect(ctx, flashsale.SuperDSN(hp, st.Secrets.PGSuper)); err != nil {
+		if conn, err = pgx.Connect(ctx, adminDSN(hp)); err != nil {
 			return deps, st, nil, fmt.Errorf("connect to postgres: %w", err)
 		}
 	}
@@ -182,7 +196,7 @@ func (a *app) stackDeps(ctx context.Context, sim string) (deps realrun.Deps, st 
 	var env engine.Environment
 	var svcs []stack.Service
 	if err == nil {
-		if svcs, err = renderServices(d, st, own); err == nil {
+		if svcs, err = renderServices(d, st, own, nil); err == nil {
 			env, err = realrun.CaptureEnvironment(ctx, a.docker, svcs, version, ownVersion)
 		}
 	}
@@ -198,7 +212,12 @@ func (a *app) stackDeps(ctx context.Context, sim string) (deps realrun.Deps, st 
 			return deps, st, nil, err
 		}
 		deps.Reconnect = func(ctx context.Context) (*pgx.Conn, error) {
-			return reconnectPG(ctx, dc, st.Project, pg, st.Secrets.PGSuper)
+			return reconnectPG(ctx, dc, st.Project, pg, pgPort, adminDSN)
+		}
+	}
+	if fx != nil && own == nil && flashsale.PostgresReplicas(store) > 0 {
+		if hp, ok := eps[pg][pgPort]; ok {
+			fx.PGOrders = func(ctx context.Context) (int64, error) { return countOrders(ctx, adminDSN(hp)) }
 		}
 	}
 	deps.Faults = fx
@@ -251,16 +270,16 @@ func leftoverFault(cs []docker.Container, targets map[string]faults.Target) bool
 // reconnectPG opens a new superuser connection after the store was killed or restarted. A restarted container
 // may be published on another host port and needs a moment to accept connections, so it looks the port up
 // again and retries for up to 60 s.
-func reconnectPG(ctx context.Context, dc docker.Client, project, pg, password string) (*pgx.Conn, error) {
+func reconnectPG(ctx context.Context, dc docker.Client, project, pg string, port int, dsn func(hostport string) string) (*pgx.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	var last error
 	for {
 		cs, err := dc.ComposePs(ctx, project)
 		if err == nil {
-			if hp, ok := stack.Endpoints(cs)[pg][postgresPort]; ok {
+			if hp, ok := stack.Endpoints(cs)[pg][port]; ok {
 				var c *pgx.Conn
-				if c, err = pgx.Connect(ctx, flashsale.SuperDSN(hp, password)); err == nil {
+				if c, err = pgx.Connect(ctx, dsn(hp)); err == nil {
 					return c, nil
 				}
 			} else {
@@ -277,12 +296,12 @@ func reconnectPG(ctx context.Context, dc docker.Client, project, pg, password st
 }
 
 // renderServices renders the stack's services (to name the images the run used).
-func renderServices(d flashsale.Design, st stack.State, own *flashsale.OwnPostgres) ([]stack.Service, error) {
+func renderServices(d flashsale.Design, st stack.State, own *flashsale.OwnPostgres, ownMy *flashsale.OwnMySQL) ([]stack.Service, error) {
 	table, err := images.Load()
 	if err != nil {
 		return nil, err
 	}
-	return flashsale.Services(d, flashsale.RenderOptions{Images: table, Secrets: st.Secrets, Observability: st.Observability, Own: own})
+	return flashsale.Services(d, flashsale.RenderOptions{Images: table, Secrets: st.Secrets, Observability: st.Observability, Own: own, OwnMySQL: ownMy})
 }
 
 // progress prints the one-line status of a run every 500 ms, from the updates the run publishes.
@@ -348,6 +367,12 @@ func newRunCmd(a *app) *cobra.Command {
 			}
 			if sim != flashsale.SimID {
 				return fmt.Errorf("unknown sim %q: only %q runs for real", sim, flashsale.SimID)
+			}
+			if durationMS == 0 {
+				return errors.New("invalid --duration-ms 0: a run of zero length sends no requests; use at least 1")
+			}
+			if maxLag < 0 {
+				return fmt.Errorf("invalid --max-lag %s: use a duration of at least 0", maxLag)
 			}
 			if !seedArgRE.MatchString(seed) {
 				return fmt.Errorf("invalid --seed %q: use up to 16 lowercase hex digits", seed)
@@ -561,4 +586,73 @@ func printChecks(a *app, s engine.RunSummary) {
 		}
 		_, _ = fmt.Fprintf(a.out, "  witness: %s\n", strings.Join(parts, "; "))
 	}
+}
+
+// mysqlDeps is stackDeps for a design whose stock store is MySQL.
+func (a *app) mysqlDeps(ctx context.Context, d flashsale.Design, st stack.State, own *flashsale.OwnPostgres, ownMy *flashsale.OwnMySQL, ep realrun.Endpoints,
+	eps map[string]map[int]string, fx *faults.Executor, store flashsale.Box, sim string) (realrun.Deps, stack.State, func(), error) {
+	var deps realrun.Deps
+	var client *flashsale.MySQLClient
+	var err error
+	if ownMy != nil {
+		if client, err = flashsale.OpenMySQL(ctx, ownMy.ClientDSN()); err == nil {
+			client.CountUser(ownMy.User)
+		}
+	} else {
+		hp, ok := eps[store.ID][flashsale.StorePort(store)]
+		if !ok {
+			return deps, st, nil, fmt.Errorf("%s %q has no published port: is the stack up? run `failcraft up %s`", store.Kind, store.ID, sim)
+		}
+		client, err = flashsale.OpenMySQL(ctx, flashsale.StoreRootDSN(store, hp, st.Secrets))
+	}
+	if err != nil {
+		return deps, st, nil, err
+	}
+	eng, err := a.eng(ctx)
+	var env engine.Environment
+	if err == nil {
+		var svcs []stack.Service
+		if svcs, err = renderServices(d, st, own, ownMy); err == nil {
+			env, err = realrun.CaptureEnvironment(ctx, a.docker, svcs, version, "")
+		}
+	}
+	if err != nil {
+		_ = client.Close()
+		return deps, st, nil, err
+	}
+	var poolGauges func(context.Context) (map[string]float64, error)
+	for _, b := range d.Boxes {
+		if b.Kind == "connection_pooler" && flashsale.TechOf(b) == "proxysql" {
+			hp, ok := eps[b.ID][flashsale.ProxySQLAdminPort]
+			if !ok {
+				_ = client.Close()
+				return deps, st, nil, fmt.Errorf("proxysql %q has no published admin port: is the stack up? run `failcraft up %s`", b.ID, sim)
+			}
+			pw := st.Secrets.MySQLApp
+			if ownMy != nil && store.Kind == "mysql" {
+				pw = ownMy.Password
+			}
+			poolGauges = flashsale.NewProxySQLPoller(b.ID, hp, pw).Gauges
+		}
+	}
+	deps = realrun.Deps{Engine: eng, PoolGauges: poolGauges, MySQL: client, Endpoints: ep, Design: d, Env: env, HTTP: &http.Client{Timeout: 10 * time.Second}, Faults: fx}
+	return deps, st, func() { _ = client.Close() }, nil
+}
+
+// countOrders counts the orders on whichever node answers as primary at dsn, on a fresh connection: a failover
+// leaves the long-lived ones pointing at a dead node.
+func countOrders(ctx context.Context, dsn string) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	c, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	var n int64
+	err = c.QueryRow(ctx, "SELECT CASE WHEN pg_is_in_recovery() THEN -1 ELSE (SELECT count(*) FROM orders) END").Scan(&n)
+	if err == nil && n < 0 {
+		err = errors.New("the node answering is not a primary")
+	}
+	return n, err
 }

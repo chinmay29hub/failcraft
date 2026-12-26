@@ -2,6 +2,7 @@ package faults
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -118,13 +119,18 @@ type failoverStock struct {
 	calls *[]string
 }
 
+func (s *failoverStock) Fence(context.Context) error {
+	*s.calls = append(*s.calls, "redirect stock route")
+	return nil
+}
+
 func (s *failoverStock) Values(_ context.Context, _ []string) (map[string]int64, error) {
 	*s.calls = append(*s.calls, "read primary")
 	return map[string]int64{"sku-a": 6, "sku-b": 5}, nil
 }
 
 func (s *failoverStock) PromoteFirst(context.Context, []string) (map[string]int64, error) {
-	*s.calls = append(*s.calls, "promote replica", "read replica", "redirect stock route")
+	*s.calls = append(*s.calls, "promote replica", "read replica")
 	return map[string]int64{"sku-a": 9, "sku-b": 2}, nil
 }
 
@@ -147,7 +153,7 @@ func TestFailoverSequence(t *testing.T) {
 		},
 	}
 	got := x.Run(ctx, time.Now(), []Fault{{Role: "stock_store", Kind: "failover"}})
-	want := []string{"read primary", "compose -p p kill -s SIGKILL kv", "promote replica", "read replica", "redirect stock route", "compose -p p start kv"}
+	want := []string{"redirect stock route", "read primary", "compose -p p kill -s SIGKILL kv", "promote replica", "read replica", "compose -p p start kv"}
 	if !slices.Equal(calls, want) {
 		t.Errorf("calls = %v, want %v", calls, want)
 	}
@@ -242,20 +248,21 @@ func TestValidate(t *testing.T) {
 		{"pause without duration", []Fault{{Role: "stock_store", Kind: "pause"}}, "fault 0: pause needs duration_ms > 0"},
 		{"down without duration", []Fault{{Role: "payment_provider", Kind: "down"}}, "fault 0: down needs duration_ms > 0"},
 		{"unknown kind", []Fault{{Role: "stock_store", Kind: "melt", DurationMS: 1}}, "fault 0: unknown kind melt"},
+		{"partition on docker", []Fault{{Role: "stock_store", Kind: "partition", DurationMS: 1}}, "fault 0: kind partition needs --target k8s"},
 		{"too long", []Fault{{AtMS: maxMS + 1, Role: "stock_store", Kind: "kill"}}, "fault 0: at_ms"},
 		{"101 faults", slices.Repeat([]Fault{ok}, 101), "at most 100"},
 	} {
-		err := Validate(c.fs, pgTargets)
+		err := Validate(c.fs, pgTargets, Capabilities{})
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
 		}
 	}
 	good := []Fault{ok, {Role: "payment_provider", Kind: "kill"}, {Role: "stock_store", Kind: "restart"},
 		{Role: "stock_store", Kind: "latency", DurationMS: 1, LatencyMS: 1}, {Role: "stock_store", Kind: "down", DurationMS: 1}}
-	if err := Validate(good, pgTargets); err != nil {
+	if err := Validate(good, pgTargets, Capabilities{}); err != nil {
 		t.Errorf("good faults: %v", err)
 	}
-	if err := Validate(slices.Repeat([]Fault{ok}, 100), pgTargets); err != nil {
+	if err := Validate(slices.Repeat([]Fault{ok}, 100), pgTargets, Capabilities{}); err != nil {
 		t.Errorf("100 faults: %v", err)
 	}
 }
@@ -292,12 +299,14 @@ func TestFromScenario(t *testing.T) {
 	const latency = `{"at_ms":1500,"target":"payment_provider","kind":{"kind":"latency","duration_ms":300,"latency_ms":20,"jitter_ms":2}}`
 	const restart = `{"at_ms":2000,"target":"stock_store","kind":{"kind":"restart","duration_ms":500}}`
 	const failover = `{"at_ms":900,"target":"stock_store","kind":{"kind":"failover"}}`
-	fs, err = FromScenario([]byte(`{"faults":[` + pause + "," + latency + "," + restart + "," + failover + `]}`))
+	const partition = `{"at_ms":300,"target":"stock_store","kind":{"kind":"partition","duration_ms":700}}`
+	fs, err = FromScenario([]byte(`{"faults":[` + pause + "," + latency + "," + restart + "," + failover + "," + partition + `]}`))
 	want := []Fault{
 		{AtMS: 500, Role: "stock_store", Kind: "pause", DurationMS: 1000},
 		{AtMS: 1500, Role: "payment_provider", Kind: "latency", DurationMS: 300, LatencyMS: 20, JitterMS: 2},
 		{AtMS: 2000, Role: "stock_store", Kind: "restart", DurationMS: 500},
 		{AtMS: 900, Role: "stock_store", Kind: "failover"},
+		{AtMS: 300, Role: "stock_store", Kind: "partition", DurationMS: 700},
 	}
 	if err != nil || !slices.Equal(fs, want) {
 		t.Fatalf("FromScenario = %+v, %v; want %+v", fs, err, want)
@@ -364,7 +373,7 @@ func TestTargetsForOwnStore(t *testing.T) {
 func TestValidateRefusesContainerFaultsOnOwnStore(t *testing.T) {
 	own := TargetsFor(loadPreset1(t), true)
 	for _, kind := range []string{"pause", "kill", "restart"} {
-		err := Validate([]Fault{{Role: "stock_store", Kind: kind, DurationMS: 1}}, own)
+		err := Validate([]Fault{{Role: "stock_store", Kind: kind, DurationMS: 1}}, own, Capabilities{})
 		want := "fault 0: kind " + kind + " needs a container; the stock_store is your own Postgres (use latency or down)"
 		if err == nil || err.Error() != want {
 			t.Errorf("%s: err = %v, want %q", kind, err, want)
@@ -372,7 +381,7 @@ func TestValidateRefusesContainerFaultsOnOwnStore(t *testing.T) {
 	}
 	good := []Fault{{Role: "stock_store", Kind: "latency", DurationMS: 1, LatencyMS: 1}, {Role: "stock_store", Kind: "down", DurationMS: 1},
 		{Role: "payment_provider", Kind: "pause", DurationMS: 1}}
-	if err := Validate(good, own); err != nil {
+	if err := Validate(good, own, Capabilities{}); err != nil {
 		t.Errorf("latency, down and a payment pause: %v", err)
 	}
 }
@@ -389,12 +398,44 @@ func TestValidateFailoverTarget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = Validate(fault, TargetsFor(d, false))
+		err = Validate(fault, TargetsFor(d, false), Capabilities{})
 		if preset == "8" && err != nil {
 			t.Errorf("replicated Valkey: %v", err)
 		}
-		if preset == "4" && (err == nil || !strings.Contains(err.Error(), "failover needs a cache_kv with async replication on role stock_store")) {
+		if preset == "4" && (err == nil || !strings.Contains(err.Error(), "failover needs a replicated cache_kv or postgres on role stock_store")) {
 			t.Errorf("Postgres: %v", err)
+		}
+	}
+}
+
+// A failover on a replicated Postgres stock store (Patroni on Docker, CloudNativePG on k8s) passes run's
+// fault validation; without replicas it is refused.
+func TestValidateFailoverReplicatedPostgres(t *testing.T) {
+	fault := []Fault{{Role: "stock_store", Kind: "failover"}}
+	_, raw, err := flashsale.ResolveDesign(os.DirFS("../../../testdata/flashsale"), "4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"async", "sync", "none"} {
+		var d map[string]any
+		if err := json.Unmarshal(raw, &d); err != nil {
+			t.Fatal(err)
+		}
+		pg := d["boxes"].([]any)[3].(map[string]any)
+		pg["replication"] = map[string]any{"kind": kind, "replicas": 2, "lag": map[string]any{"kind": "constant", "ns": 1000000}}
+		b, _ := json.Marshal(d)
+		design, err := flashsale.ParseDesign(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, caps := range []Capabilities{{}, {Kube: true}} {
+			err := Validate(fault, TargetsFor(design, false), caps)
+			if kind == "none" && (err == nil || !strings.Contains(err.Error(), "failover needs a replicated cache_kv or postgres")) {
+				t.Errorf("%s kube=%v: %v", kind, caps.Kube, err)
+			}
+			if kind != "none" && err != nil {
+				t.Errorf("%s kube=%v: %v", kind, caps.Kube, err)
+			}
 		}
 	}
 }

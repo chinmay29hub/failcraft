@@ -170,3 +170,40 @@ func TestKubeUnsupportedByTarget(t *testing.T) {
 		t.Fatalf("Kubernetes CPU autoscaler: %v", err)
 	}
 }
+
+func TestMeshLBUsesClusterIP(t *testing.T) {
+	raw := edit(t, presetRaw(t, 17), func(b, l []any) ([]any, []any) {
+		var kept []any
+		for _, x := range b {
+			if x.(map[string]any)["kind"] != "chaos" {
+				kept = append(kept, x)
+			}
+		}
+		return kept, l
+	})
+	o := renderOpts(t)
+	o.Target, o.Namespace = "k8s", "failcraft-flashsale"
+	svcs, err := Services(mustDesign(t, raw), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range svcs {
+		if s.Kind != "load_balancer" {
+			continue
+		}
+		conf := s.Files[0].Content
+		if !strings.Contains(conf, "server checkout.failcraft-flashsale.svc.cluster.local:8080;") || strings.Contains(conf, " resolve;") {
+			t.Fatalf("nginx conf:\n%s", conf)
+		}
+		return
+	}
+	t.Fatal("no load balancer")
+}
+
+func TestPreset17RendersOnKubernetes(t *testing.T) {
+	o := renderOpts(t)
+	o.Target, o.Namespace = "k8s", "failcraft-flashsale"
+	if _, err := Services(mustDesign(t, presetRaw(t, 17)), o); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -43,7 +43,11 @@ type Rollout struct {
 	MaxSurgePct       int
 	MaxUnavailablePct int
 	SetReplicas       *int
+	Steps             []RolloutStep // canary: setWeight then pause, per step
 }
+
+// RolloutStep is one canary step: shift WeightPct of the traffic, then hold for PauseMS.
+type RolloutStep struct{ WeightPct, PauseMS int }
 
 type Termination struct {
 	PreStopMS     int
@@ -52,6 +56,7 @@ type Termination struct {
 }
 
 type KEDATrigger struct {
+	Queue                  string // RabbitMQ queue the worker consumes
 	LagThreshold           int
 	ActivationLagThreshold int
 	AllowIdle              bool

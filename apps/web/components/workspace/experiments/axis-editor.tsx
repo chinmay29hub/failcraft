@@ -65,13 +65,14 @@ export function AxisEditor({
                 type="checkbox"
                 name={`parameter-${index + 1}-values`}
                 value={String(o.value)}
-                className="size-4 accent-[var(--accent)]"
+                className="size-4 shrink-0 accent-[var(--accent)]"
                 checked={draft.values.includes(o.value)}
                 onChange={() => toggle(o.value)}
               />
               {fmtAxisValue(field, o.value)}
             </label>
           ))}
+          {field.note && <p className="w-full text-xs text-gray-900">Not offered: {field.note}.</p>}
         </fieldset>
       ) : field ? (
         <div className="grid grid-cols-3 gap-3">
@@ -98,7 +99,9 @@ export function AxisEditor({
         <div />
       )}
       <Button
-        variant="ghost"
+        variant="outline"
+        size="sm"
+        className="justify-self-start text-red hover:bg-red-bg"
         aria-label={`Remove ${index === 0 ? "first" : "second"} parameter`}
         onClick={onRemove}
       >

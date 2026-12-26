@@ -18,7 +18,7 @@ export function TopBar({ breadcrumb }: { breadcrumb?: ReactNode }) {
       data-site-chrome
       className="sticky top-0 z-40 flex h-16 items-center gap-3 bg-bg-100 px-4 sm:px-6"
     >
-      <Link href="/" className="flex items-center gap-3 rounded-md">
+      <Link href="/" className="flex items-center gap-3 rounded-md max-sm:min-h-11">
         <Mark />
         <span translate="no" className="text-base font-semibold tracking-[-0.32px]">
           Failcraft
@@ -29,7 +29,7 @@ export function TopBar({ breadcrumb }: { breadcrumb?: ReactNode }) {
       </div>
       <div className="flex-1" />
       <DesktopNav />
-      <Button asChild variant="outline" size="sm" className="hidden md:inline-flex">
+      <Button asChild variant="outline" size="sm" className="hidden min-[900px]:inline-flex">
         <Link href="/docs/run-locally/">Run locally</Link>
       </Button>
       <MobileNav />

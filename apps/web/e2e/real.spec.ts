@@ -100,7 +100,7 @@ test("real page runs and shows checks with the witness", async ({ page }) => {
   await page.goto("/lab/real/");
   await expect(page.getByTestId("design-id")).toHaveText("01-naive-rmw");
   await expect(page.getByText("pg (postgres): running, healthy")).toBeVisible();
-  await page.getByRole("button", { name: "Run" }).click();
+  await page.getByRole("button", { name: "Run", exact: true }).first().click();
   await expect(page.getByTestId("check-oversold")).toContainText("FAIL");
   await expect(page.getByTestId("check-undersold")).toContainText("estimate");
   await expect(page.getByTestId("witness")).toHaveText(/req #\d+ and #\d+ both read stock = \d+/);
@@ -110,7 +110,7 @@ test("real page runs and shows checks with the witness", async ({ page }) => {
   await expect(page.getByTestId("errors")).toHaveText("1");
   await expect(page.getByTestId("p99")).toHaveText("9ms");
   await expect(page.getByText("measured (real)")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Run" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Run", exact: true }).first()).toBeEnabled();
 });
 
 test("real page shows predicted vs measured after done", async ({ page }) => {
@@ -133,7 +133,7 @@ test("real page shows predicted vs measured after done", async ({ page }) => {
   };
   await mock(page, 200, [metrics, prediction, done]);
   await page.goto("/lab/real/");
-  await page.getByRole("button", { name: "Run" }).click();
+  await page.getByRole("button", { name: "Run", exact: true }).first().click();
   await expect(page.getByTestId("status")).toHaveText("Done");
   const table = page.getByTestId("prediction-table");
   await expect(table.getByText("exact (modelled)")).toBeVisible();
@@ -144,5 +144,5 @@ test("without a session the page explains how to open it", async ({ page }) => {
   await mock(page, 401);
   await page.goto("/lab/real/");
   await expect(page.getByTestId("status")).toContainText("failcraft up");
-  await expect(page.getByRole("button", { name: "Run" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Run", exact: true }).first()).toBeDisabled();
 });

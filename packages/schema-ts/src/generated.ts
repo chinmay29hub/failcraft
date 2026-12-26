@@ -12,6 +12,7 @@ export type AbortReason =
   | "deadlock"
   | "throttled"
   | "cas_timeout"
+  | "hot_row_protection"
   | "fencing"
   | "connection_reset"
   | "unavailable"
@@ -55,6 +56,7 @@ export type Backoff =
       cap_ms: number;
       kind: "decorrelated_jitter";
     };
+export type BotFilterTech = "crowdsec" | "modsecurity";
 /**
  * Duration distribution; all values are integer nanoseconds.
  */
@@ -88,6 +90,11 @@ export type BoxSpec1 =
   | {
       algorithm: LbAlgorithm;
       kind: "load_balancer";
+      /**
+       * HAProxy-style `maxconn` per backend: excess requests queue at the LB.
+       */
+      max_conn_per_backend?: number | null;
+      tech?: LbTech;
     }
   | {
       app_time: Dist;
@@ -178,6 +185,10 @@ export type BoxSpec1 =
       deliver_time: Dist;
       kind: "queue_stream";
       publish_time: Dist;
+      /**
+       * Redpanda speaks Kafka's protocol; the model ignores it. Only valid with a `kafka` broker.
+       */
+      tech?: "default" | "redpanda";
     }
   | {
       concurrency: number;
@@ -213,6 +224,10 @@ export type BoxSpec1 =
       kind: "reservation_expiry";
     }
   | {
+      kind: "order_saga";
+      retry: RetryPolicy;
+    }
+  | {
       kind: "cluster";
       node_autoscaler: NodeAutoscaler;
       node_cpu_millis: number;
@@ -244,6 +259,7 @@ export type BoxSpec1 =
   | {
       kind: "gateway";
       retry: HopRetry;
+      tech?: GatewayTech;
       timeout_ms: number;
     }
   | {
@@ -272,6 +288,10 @@ export type BoxSpec1 =
       origin_time: Dist;
       stale_ms: number;
       swr: Swr;
+      /**
+       * Real software only; the model ignores it.
+       */
+      tech?: "varnish" | "nginx_cache";
       ttl_ms: number;
     }
   | {
@@ -280,6 +300,7 @@ export type BoxSpec1 =
       false_positive_prob: number;
       inspect_time: Dist;
       kind: "bot_filter";
+      tech?: BotFilterTech;
     }
   | {
       algorithm: RateAlgorithm;
@@ -290,6 +311,7 @@ export type BoxSpec1 =
       rate_per_s: number;
       retry_after_ms?: number | null;
       scope: RateScope;
+      tech?: RateLimiterTech;
       window_ms: number;
     }
   | {
@@ -312,7 +334,11 @@ export type BoxSpec1 =
       tokens: number;
       verify_at_checkout: boolean;
     };
-export type LbAlgorithm = "round_robin" | "least_conn" | "p2c";
+export type LbAlgorithm = "round_robin" | "least_conn" | "p2c" | "ewma" | "peak_ewma" | "ring_hash";
+/**
+ * Which real software a load balancer stands for; the model reads only the algorithm.
+ */
+export type LbTech = "nginx" | "haproxy" | "envoy" | "traefik" | "apisix";
 export type GcPause =
   | {
       kind: "none";
@@ -331,6 +357,11 @@ export type Replication =
     }
   | {
       kind: "async";
+      lag: Dist;
+      replicas: number;
+    }
+  | {
+      kind: "sync";
       lag: Dist;
       replicas: number;
     };
@@ -367,6 +398,7 @@ export type StockStrategy =
     }
   | {
       kind: "kv_decr";
+      on_zero?: OnZero;
     }
   | {
       fencing: boolean;
@@ -378,6 +410,10 @@ export type StockStrategy =
       scope: LockScope;
     };
 export type OnEmpty = "sold_out" | "wait_locked";
+/**
+ * Memcached `decr` clamps at 0 and answers 0 both for "took the last unit" and "was empty".
+ */
+export type OnZero = "success" | "sold_out";
 export type LockScope = "session" | "transaction";
 export type Capture =
   | {
@@ -418,6 +454,22 @@ export type DsqlFlavor =
   | {
       kind: "tidb";
       tso_time: Dist;
+    }
+  | {
+      kind: "vitess";
+    }
+  | {
+      kind: "cockroachdb";
+    }
+  | {
+      kind: "aurora";
+    }
+  | {
+      kind: "aurora_dsql";
+    }
+  | {
+      commit_wait: Dist;
+      kind: "spanner";
     };
 export type NosqlFlavor =
   | {
@@ -429,6 +481,9 @@ export type NosqlFlavor =
       kind: "cassandra_lwt";
       rounds: number;
       rtt: Dist;
+    }
+  | {
+      kind: "aerospike_ap";
     };
 export type PoolerFlavor = "pgbouncer" | "proxysql" | "rds_proxy";
 export type PoolMode = "session" | "transaction";
@@ -522,6 +577,7 @@ export type ScaleMetric =
     };
 export type CpuSource = "resource" | "container_resource";
 export type ProbeCheck = "process" | "database";
+export type GatewayTech = "envoy_gateway" | "traefik";
 export type ChaosFault =
   | {
       count: number;
@@ -573,7 +629,9 @@ export type RateScope =
   | {
       kind: "per_client";
     };
+export type RateLimiterTech = "nginx_envoy" | "apisix" | "haproxy";
 export type RoomMode = "fifo" | "random" | "fair_timestamp" | "shuffled_prequeue";
+export type CdnTech = "varnish" | "nginx_cache";
 export type CheckId =
   | "oversold"
   | "undersold"
@@ -604,7 +662,8 @@ export type Role =
   | "scales"
   | "probes"
   | "sidecar"
-  | "ratelimit_backend";
+  | "ratelimit_backend"
+  | "saga";
 export type EngineKind = "exact" | "flow";
 export type Seed = string;
 export type DomainEventKind =
@@ -733,6 +792,10 @@ export type FaultKind =
     }
   | {
       duration_ms: number;
+      kind: "partition";
+    }
+  | {
+      duration_ms: number;
       kind: "pause";
     }
   | {
@@ -752,6 +815,7 @@ export type PodEventKind =
   | "terminating"
   | "deleted";
 export type ProfileSource = "published" | "calibrated";
+export type QueueTech = "default" | "redpanda";
 export type RunMode = "exact" | "flow" | "real";
 /**
  * u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).

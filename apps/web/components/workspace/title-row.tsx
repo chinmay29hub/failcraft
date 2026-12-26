@@ -1,29 +1,48 @@
 "use client";
 
 import type { Scenario } from "@failcraft/schema-ts";
-import { ENGINE_LABEL, fmtCount, lede } from "@failcraft/sim-flashsale-ui";
+import { ENGINE_LABEL, fmtCount, lede, PRESETS } from "@failcraft/sim-flashsale-ui";
 import { Pause, Play } from "lucide-react";
 import { useEffect, useState } from "react";
+import type { StoreApi } from "zustand";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EngineSwitch } from "@/components/workspace/engine-switch";
+import { NativeSelect } from "@/components/workspace/inspector/widgets";
 import { SeedControl } from "@/components/workspace/seed-control";
-import { useWorkspaceTabs } from "@/components/workspace/workspace";
 import { useWorkspace, useWorkspaceStore } from "@/components/workspace/workspace-provider";
-import { params } from "@/lib/workspace/load";
+import { fragmentFor } from "@/lib/workspace/fragment";
+import { docFromPreset, params, withLayout } from "@/lib/workspace/load";
 import { frontierNs } from "@/lib/workspace/playback";
 import { type EngineStatus, errorBox, type RunController } from "@/lib/workspace/run-controller";
-import { designIssues, isStale } from "@/lib/workspace/store";
+import { designIssues, isStale, type WorkspaceState } from "@/lib/workspace/store";
+
+/** One click to try another design: load the preset with the current scenario, then run it. */
+export function openPreset(store: StoreApi<WorkspaceState>, controller: RunController, id: string) {
+  const doc = docFromPreset(id, params(store.getState().doc).scenario as Scenario);
+  if (!doc) return;
+  controller.cancel();
+  store.getState().loadDoc(withLayout(doc));
+  history.replaceState(history.state, "", fragmentFor({ kind: "preset", id }));
+  controller.run();
+}
+
+/** Strategy-menu tags, so the fixing designs are findable. */
+export const STRATEGY_TAG: Record<string, string> = {
+  "01-naive-rmw": "oversells",
+  "02-select-for-update": "fixes oversell",
+  "03-optimistic-retry": "fixes oversell",
+  "04-conditional-update": "recommended fix",
+};
 
 export function TitleRow({
   controller,
   onShare,
 }: {
   controller: RunController;
-  onShare: () => void;
+  onShare: (e: React.MouseEvent<HTMLElement>) => void;
 }) {
   const store = useWorkspaceStore();
-  const { setTab } = useWorkspaceTabs();
   const version = useWorkspace((s) => s.engineVersion);
   const needsRerun = useWorkspace((s) => s.notice?.action === "rerun-current");
   const [checked, setChecked] = useState<{ version: string; status: EngineStatus }>();
@@ -70,26 +89,50 @@ export function TitleRow({
       ? "resume"
       : "run";
   const stock = v.scenario.skus.reduce((n, k) => n + k.stock, 0);
+  const pick = (id: string) => openPreset(store, controller, id);
   const box = v.error ? errorBox(v.error, v.boxIds.split("\n")) : undefined;
 
   return (
     <>
       <div className="flex flex-wrap items-start justify-between gap-6">
-        <div>
+        <div className="min-w-0 flex-1 basis-[420px]">
           <h1 className="text-[32px] leading-10 font-semibold tracking-[-1.28px]">{v.name}</h1>
           <p className="mt-2 max-w-[720px] text-base leading-6 text-gray-900">
             {lede(v.scenario, v.preset)}
           </p>
-          <div className="mt-4 flex flex-wrap gap-2">
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <label htmlFor="strategy-select" className="text-sm font-medium">
+              Strategy
+            </label>
+            <NativeSelect
+              id="strategy-select"
+              value={v.preset && PRESETS.some((p) => p.id === v.preset) ? v.preset : ""}
+              disabled={running}
+              className="w-auto min-w-[220px] max-w-full"
+              options={[
+                ...(PRESETS.some((p) => p.id === v.preset)
+                  ? []
+                  : [{ value: "", label: "Custom design" }]),
+                ...PRESETS.map((p) => ({
+                  value: p.id,
+                  label: STRATEGY_TAG[p.id] ? `${p.name} (${STRATEGY_TAG[p.id]})` : p.name,
+                })),
+              ]}
+              onChange={pick}
+            />
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2 [&>[data-slot=badge]]:h-8">
             {failed ? (
               <Badge variant="red">Error · {v.runEngine} engine</Badge>
             ) : running || v.playing ? (
+              // Same label as idle, so starting a run never rewraps the badge row.
               <Badge variant="accent">
                 <span
                   aria-hidden="true"
                   className="size-2 rounded-full bg-accent motion-safe:animate-pulse"
                 />
-                Running · {v.runEngine} engine
+                <span className="sr-only">Running · </span>
+                {ENGINE_LABEL[v.runEngine]}
               </Badge>
             ) : (
               <Badge>{ENGINE_LABEL[v.engine]}</Badge>
@@ -102,33 +145,36 @@ export function TitleRow({
             </Badge>
           </div>
         </div>
-        <div className="flex flex-col items-end gap-2">
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" onClick={onShare}>
+        <div className="flex flex-col items-end gap-2 max-sm:w-full max-sm:items-stretch">
+          <div className="flex flex-wrap items-center justify-end gap-2 max-sm:w-full max-sm:justify-start">
+            <Button variant="outline" className="max-sm:flex-1" onClick={onShare}>
               Share
             </Button>
-            <Button variant="outline" onClick={() => setTab("compare")}>
-              Compare
-            </Button>
-            <Button variant="outline" onClick={() => setTab("experiments")}>
-              Experiment
-            </Button>
             {mode === "pause" ? (
-              <Button onClick={() => store.getState().pause()}>
+              <Button
+                className="max-sm:order-first max-sm:flex-1"
+                onClick={() => store.getState().pause()}
+              >
                 <Pause aria-hidden="true" />
                 Pause
               </Button>
             ) : mode === "resume" ? (
-              <Button onClick={() => store.getState().play()}>
+              <Button
+                className="max-sm:order-first max-sm:flex-1"
+                onClick={() => store.getState().play()}
+              >
                 <Play aria-hidden="true" />
                 Resume
               </Button>
             ) : (
               <Button
+                className="max-sm:order-first max-sm:flex-1"
+                title="Run (Ctrl or Cmd + Enter)"
                 disabled={blocked !== undefined || running}
-                aria-describedby={blocked ? "run-blocked" : undefined}
+                aria-describedby={blocked && engine.ok !== "pending" ? "run-blocked" : undefined}
                 onClick={() => controller.run()}
               >
+                <Play aria-hidden="true" />
                 Run
               </Button>
             )}
@@ -138,21 +184,13 @@ export function TitleRow({
               </Button>
             )}
           </div>
-          {blocked && mode === "run" && (
+          {blocked && mode === "run" && engine.ok !== "pending" && (
             <p id="run-blocked" className="max-w-[420px] text-right text-[13px] text-gray-900">
               {blocked}
             </p>
           )}
         </div>
       </div>
-      {v.stale && (
-        <p
-          role="status"
-          className="mt-6 rounded-xl bg-amber-bg px-4 py-3 text-amber shadow-[0_0_0_1px_var(--amber-bg)]"
-        >
-          Results are from an earlier version of this design. Run again to update them.
-        </p>
-      )}
       {failed && v.error && (
         <div
           role="alert"

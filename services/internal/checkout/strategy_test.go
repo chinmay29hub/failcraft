@@ -62,6 +62,8 @@ func TestStrategyParsesNewKinds(t *testing.T) {
 		`{"kind":"bucketed","buckets":8,"probes":1}`,
 		`{"kind":"row_per_unit","on_empty":"wait_locked"}`,
 		`{"kind":"lua_reservation"}`,
+		`{"kind":"kv_decr"}`,
+		`{"kind":"kv_decr","on_zero":"sold_out"}`,
 	} {
 		if _, err := ParseStrategy(json.RawMessage(raw)); err != nil {
 			t.Errorf("ParseStrategy(%s): %v", raw, err)
@@ -73,7 +75,7 @@ func TestStrategyParsesNewKinds(t *testing.T) {
 		`{"kind":"bucketed","buckets":8,"probes":9}`:              "probes must be ≤ buckets",
 		`{"kind":"bucketed","buckets":8,"probes":0}`:              "probes must be positive",
 		`{"kind":"row_per_unit","on_empty":"nope"}`:               "on_empty must be sold_out or wait_locked",
-		`{"kind":"kv_decr"}`:                                      "strategy kv_decr runs for real in a later phase",
+		`{"kind":"kv_decr","on_zero":"nope"}`:                     "on_zero must be success or sold_out",
 	} {
 		if _, err := ParseStrategy(json.RawMessage(raw)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("ParseStrategy(%s) = %v, want error containing %q", raw, err, want)

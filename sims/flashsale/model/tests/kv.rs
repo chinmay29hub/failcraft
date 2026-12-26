@@ -12,12 +12,16 @@ use serde_json::{Value, json};
 /// A `cache_kv` stock store `kv`: constant `cmd_time` 20 µs and `script_time` 50 µs; `lag_ns`
 /// adds `replication async {1, constant lag}`.
 fn kv_stock(flavor: &str, strategy: Value, lag_ns: Option<u64>) -> Value {
+    kv_stock_repl(flavor, strategy, lag_ns, "async")
+}
+
+fn kv_stock_repl(flavor: &str, strategy: Value, lag_ns: Option<u64>, repl: &str) -> Value {
     let mut kv = json!({"id": "kv", "kind": "cache_kv", "flavor": flavor,
         "cmd_time": {"kind": "constant", "ns": 20_000},
         "script_time": {"kind": "constant", "ns": 50_000}, "strategy": strategy});
     if let Some(ns) = lag_ns {
         kv["replication"] =
-            json!({"kind": "async", "replicas": 1, "lag": {"kind": "constant", "ns": ns}});
+            json!({"kind": repl, "replicas": 1, "lag": {"kind": "constant", "ns": ns}});
     }
     kv
 }
@@ -99,6 +103,24 @@ fn memcached_decr_clamp_oversells_and_valkey_decr_does_not() {
     );
 }
 
+/// `on_zero: sold_out` reads Memcached's 0 as a refusal: the buyer of the last unit is turned away,
+/// so nothing oversells but one unit is never sold.
+#[test]
+fn memcached_decr_sold_out_undersells() {
+    let run = |strategy| {
+        summary(&kv_run(
+            kv_stock("memcached", strategy, None),
+            scenario(200, 20, 200),
+        ))
+    };
+    let so = run(json!({"kind":"kv_decr","on_zero":"sold_out"}));
+    assert_eq!(so.checks[0].status, CheckStatus::Pass); // no oversell
+    assert_eq!(so.checks[1].status, CheckStatus::Fail); // undersold
+    let ok = run(json!({"kind":"kv_decr","on_zero":"success"}));
+    assert_eq!(ok.checks[0].status, CheckStatus::Fail);
+    assert_eq!(ok.checks[1].status, CheckStatus::Pass);
+}
+
 #[test]
 fn failover_loses_acked_writes_and_oversells() {
     let r = kv_run(
@@ -108,6 +130,20 @@ fn failover_loses_acked_writes_and_oversells() {
     assert!(counter(&r, r#"failover_lost_writes_total{box="kv"}"#) > 0);
     assert_eq!(summary(&r).checks[0].status, CheckStatus::Fail);
     assert!(gauge_last(&r, r#"stock_drift{sku="sku-0"}"#).unwrap() != 0.0);
+}
+
+#[test]
+fn sync_replication_failover_loses_no_acked_write() {
+    let scen = || with_faults(scenario(2000, 500, 2000), vec![failover_at(500)]);
+    let lag = Some(100_000_000);
+    let asy = kv_run(kv_stock_repl("valkey", lua(), lag, "async"), scen());
+    let syn = kv_run(kv_stock_repl("valkey", lua(), lag, "sync"), scen());
+    assert!(counter(&asy, r#"failover_lost_writes_total{box="kv"}"#) > 0);
+    assert_eq!(counter(&syn, r#"failover_lost_writes_total{box="kv"}"#), 0);
+    assert_eq!(summary(&syn).checks[0].status, CheckStatus::Pass); // no oversell
+    // the ack wait is the price: the sync run's checkout latency is higher
+    let p50 = |r: &Run| summary(r).latency.p50_ns;
+    assert!(p50(&syn) > p50(&asy));
 }
 
 #[test]

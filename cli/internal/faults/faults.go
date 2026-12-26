@@ -17,6 +17,8 @@ import (
 	"github.com/chinmay29hub/failcraft/cli/internal/docker"
 	"github.com/chinmay29hub/failcraft/cli/internal/engine"
 	"github.com/chinmay29hub/failcraft/cli/internal/flashsale"
+	"github.com/chinmay29hub/failcraft/cli/internal/kube"
+	"github.com/chinmay29hub/failcraft/cli/internal/kube/render"
 )
 
 const (
@@ -27,18 +29,27 @@ const (
 
 // Fault is one thing to break during a run (A11). Role names a link role of the design.
 type Fault struct {
-	AtMS       uint64 `json:"at_ms"`
-	Role       string `json:"role"`                  // stock_store | payment_provider (P6a)
-	Kind       string `json:"kind"`                  // latency | down | pause | kill | restart | failover
-	DurationMS uint64 `json:"duration_ms,omitempty"` // required > 0 for latency/down/pause; kill: 0 → start again at Cleanup
-	LatencyMS  uint32 `json:"latency_ms,omitempty"`  // required > 0 for latency
-	JitterMS   uint32 `json:"jitter_ms,omitempty"`
+	AtMS       uint64  `json:"at_ms"`
+	Role       string  `json:"role"`                  // stock_store | payment_provider (P6a)
+	Kind       string  `json:"kind"`                  // latency | down | pause | kill | restart | failover
+	DurationMS uint64  `json:"duration_ms,omitempty"` // required > 0 for latency/down/pause; kill: 0 → start again at Cleanup
+	LatencyMS  uint32  `json:"latency_ms,omitempty"`  // required > 0 for latency
+	JitterMS   uint32  `json:"jitter_ms,omitempty"`
+	Replicas   *uint32 `json:"replicas,omitempty"` // scale: the count to set
+	LossPct    uint32  `json:"loss_pct,omitempty"` // loss: 1..100
+
+	chaos *flashsale.ChaosSpec // kind "chaos": a chaos box of the design
 }
 
 // Target is what a role's faults act on: the Toxiproxy proxies and the Compose services behind it.
 type Target struct {
 	Proxies, Services []string
+	Workloads         []string // Kubernetes workload names; the pods carry app.kubernetes.io/name=<workload>
 	ReplicatedValkey  string
+	PatroniNodes      []string // the nodes of the Patroni cluster behind CNPG; each has a replication proxy
+	ReplLagMS         uint32   // the design's replication lag, applied to the replication proxies for the run
+	ReplJitterMS      uint32
+	CNPG              string // a postgres box with replicas: a CloudNativePG Cluster of this name on Kubernetes, a Patroni cluster on Docker
 }
 
 // TargetsFor maps each real-mode role to the proxies and services of every link with that role. With ownStore
@@ -69,6 +80,11 @@ func TargetsFor(d flashsale.Design, ownStore bool) map[string]Target {
 			for _, box := range d.Boxes {
 				if box.ID == t.Services[0] && box.Kind == "cache_kv" && flashsale.ValkeyReplicas(box) > 0 {
 					t.ReplicatedValkey = box.ID
+				}
+				if box.ID == t.Services[0] && flashsale.PostgresReplicas(box) > 0 {
+					t.CNPG = box.ID
+					t.PatroniNodes = flashsale.PatroniNodes(box)
+					t.ReplLagMS, t.ReplJitterMS, _ = flashsale.ReplicationDelay(box)
 				}
 			}
 		}
@@ -149,7 +165,7 @@ func scenarioFault(entry json.RawMessage) (Fault, error) {
 			return Fault{}, err
 		}
 		f.DurationMS, f.LatencyMS, f.JitterMS = uint64(p.DurationMS), p.LatencyMS, p.JitterMS
-	case "down", "pause", "kill", "restart":
+	case "down", "pause", "kill", "restart", "partition":
 		var p struct {
 			Kind       string `json:"kind"`
 			DurationMS uint32 `json:"duration_ms"`
@@ -158,39 +174,63 @@ func scenarioFault(entry json.RawMessage) (Fault, error) {
 			return Fault{}, err
 		}
 		f.DurationMS = uint64(p.DurationMS)
-	case "failover":
+	case "failover", "deploy":
 		var p struct {
 			Kind string `json:"kind"`
 		}
 		if err := decodeStrict(raw.Kind, &p); err != nil {
 			return Fault{}, err
 		}
+	case "loss", "scale", "cordon": // Kubernetes only; Validate refuses them elsewhere
+		var p struct {
+			Kind       string  `json:"kind"`
+			DurationMS uint32  `json:"duration_ms"`
+			LossPct    uint32  `json:"loss_pct"`
+			Replicas   *uint32 `json:"replicas"`
+		}
+		if err := decodeStrict(raw.Kind, &p); err != nil {
+			return Fault{}, err
+		}
+		f.DurationMS, f.LossPct, f.Replicas = uint64(p.DurationMS), p.LossPct, p.Replicas
 	default:
-		return Fault{}, fmt.Errorf("kind %s is simulation only (real mode runs latency, down, pause, kill, restart, failover)", tag.Kind)
+		return Fault{}, fmt.Errorf("kind %s is simulation only (real mode runs latency, down, pause, kill, restart, failover, loss, scale, cordon, deploy)", tag.Kind)
 	}
 	return f, nil
 }
 
 // Validate checks every fault against the role targets of the design. Errors read "fault <i>: <reason>".
-func Validate(fs []Fault, targets map[string]Target) error {
+func Validate(fs []Fault, targets map[string]Target, caps Capabilities) error {
 	if len(fs) > maxFaults {
 		return fmt.Errorf("at most %d faults, got %d", maxFaults, len(fs))
 	}
 	for i, f := range fs {
-		if err := validate(f, targets); err != nil {
+		if err := validate(f, targets, caps); err != nil {
 			return fmt.Errorf("fault %d: %w", i, err)
 		}
 	}
 	return nil
 }
 
-func validate(f Fault, targets map[string]Target) error {
-	if t := targets[f.Role]; len(t.Proxies) == 0 && len(t.Services) == 0 {
+func validate(f Fault, targets map[string]Target, caps Capabilities) error {
+	t := targets[f.Role]
+	if len(t.Proxies) == 0 && len(t.Services) == 0 && len(t.Workloads) == 0 {
 		return fmt.Errorf("role %s has no real-mode target", f.Role)
 	}
 	switch f.Kind {
+	case "scale", "cordon", "deploy", "loss", "partition", "chaos":
+		if !caps.Kube {
+			return fmt.Errorf("kind %s needs --target k8s", f.Kind)
+		}
+	}
+	switch f.Kind {
+	case "pause", "loss", "partition", "chaos":
+		if caps.Kube && !caps.ChaosMesh {
+			return fmt.Errorf("kind %s on Kubernetes needs the chaos box with engine chaos_mesh", f.Kind)
+		}
+	}
+	switch f.Kind {
 	case "pause", "kill", "restart":
-		if len(targets[f.Role].Services) == 0 {
+		if len(t.Services) == 0 && len(t.Workloads) == 0 {
 			return fmt.Errorf("kind %s needs a container; the %s is your own Postgres (use latency or down)", f.Kind, f.Role)
 		}
 	}
@@ -203,16 +243,41 @@ func validate(f Fault, targets map[string]Target) error {
 		needDuration = true
 	case "down", "pause":
 		needDuration = true
+	case "loss":
+		if f.LossPct < 1 || f.LossPct > 100 {
+			return errors.New("loss needs loss_pct in 1..100")
+		}
+		needDuration = true
+	case "partition":
+		if len(targets["checkout"].Workloads) == 0 || f.Role == "checkout" {
+			return errors.New("partition needs a non-checkout role and a checkout workload")
+		}
+		needDuration = true
+	case "scale":
+		if f.Replicas == nil || *f.Replicas > 100 {
+			return errors.New("scale needs replicas in 0..100")
+		}
+		needDuration = true
+	case "cordon":
+		needDuration = true
+	case "deploy":
+		if f.Role != "checkout" {
+			return errors.New("deploy targets the role checkout only")
+		}
+	case "chaos":
+		if _, err := render.Chaos("x", "x", "x", "x", "x", *f.chaos); err != nil {
+			return err
+		}
 	case "kill", "restart":
 	case "failover":
-		if targets[f.Role].ReplicatedValkey == "" {
-			return fmt.Errorf("failover needs a cache_kv with async replication on role %s", f.Role)
+		if targets[f.Role].CNPG == "" && targets[f.Role].ReplicatedValkey == "" { // CNPG: CloudNativePG or Patroni
+			return fmt.Errorf("failover needs a replicated cache_kv or postgres on role %s", f.Role)
 		}
 		if f.DurationMS != 0 {
 			return errors.New("failover does not take a duration")
 		}
 	default:
-		return fmt.Errorf("unknown kind %s (use latency, down, pause, kill, restart or failover)", f.Kind)
+		return fmt.Errorf("unknown kind %s (use latency, down, pause, kill, restart, failover, loss, partition, scale, cordon or deploy)", f.Kind)
 	}
 	if needDuration && f.DurationMS == 0 {
 		return fmt.Errorf("%s needs duration_ms > 0", f.Kind)
@@ -232,10 +297,18 @@ type Executor struct {
 	Valkey  ValkeyFailover
 	SKUs    []string
 	Counter func(id string, n uint64)
+	// PGOrders counts the orders on the Patroni primary behind the store, reached through its HAProxy. It lets a
+	// failover count the commits it lost; nil: the failover only kills the leader.
+	PGOrders func(ctx context.Context) (int64, error)
+
+	Kube      *kube.Cluster // non-nil: faults act on Kubernetes pods, nodes and Chaos Mesh objects, not Docker
+	ChaosMesh bool
+	Sim       string // labels the Chaos Mesh objects
 }
 
 type ValkeyFailover interface {
 	Values(ctx context.Context, skus []string) (map[string]int64, error)
+	Fence(ctx context.Context) error
 	PromoteFirst(ctx context.Context, skus []string) (map[string]int64, error)
 }
 
@@ -244,6 +317,22 @@ type revertFn func(ctx context.Context) error
 // apply starts one fault. The returned revert is nil when nothing is to be undone at the end of the fault.
 func (x *Executor) apply(ctx context.Context, f Fault) (revert revertFn, revertKind string, err error) {
 	t := x.Targets[f.Role]
+	if x.Kube != nil {
+		switch f.Kind {
+		case "kill", "restart", "scale", "cordon", "deploy", "pause", "loss", "partition", "chaos":
+			return x.applyKube(ctx, f)
+		case "failover":
+			if t.CNPG != "" {
+				return x.failoverCNPG(ctx, t.CNPG)
+			}
+		}
+	}
+	if f.Kind == "failover" && t.CNPG != "" { // Docker: a replicated Postgres is a Patroni cluster
+		return x.failoverPatroni(ctx, t)
+	}
+	if (f.Kind == "latency" || f.Kind == "down") && x.Toxi == nil {
+		return nil, "", errors.New("this stack has no fault proxy to inject through")
+	}
 	switch f.Kind {
 	case "failover":
 		return x.failover(ctx, t)
@@ -311,6 +400,9 @@ func (x *Executor) failover(ctx context.Context, target Target) (revertFn, strin
 	// A scheduled failover may overlap the final request. Finish the cutover once it has started.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revertTimeout)
 	defer cancel()
+	if err := x.Valkey.Fence(ctx); err != nil {
+		return nil, "", err
+	}
 	before, err := x.Valkey.Values(ctx, x.SKUs)
 	if err != nil {
 		return nil, "", err
@@ -353,6 +445,9 @@ func (x *Executor) Run(ctx context.Context, t0 time.Time, fs []Fault) []engine.A
 		out = append(out, a)
 		mu.Unlock()
 	}
+	if err := x.applyReplicationLag(ctx); err != nil {
+		note(elapsed(), "replication_lag", "stock_store", err)
+	}
 	var wg sync.WaitGroup
 	for _, f := range fs {
 		wg.Go(func() {
@@ -381,8 +476,34 @@ func (x *Executor) Run(ctx context.Context, t0 time.Time, fs []Fault) []engine.A
 	return out
 }
 
+// applyReplicationLag delays each Patroni node's WAL stream by the design's replication lag, for the run (Cleanup's
+// Toxiproxy reset removes it). Without it the replicas are never behind and a failover loses nothing.
+func (x *Executor) applyReplicationLag(ctx context.Context) error {
+	if x.Toxi == nil || x.Kube != nil {
+		return nil
+	}
+	var errs []error
+	for _, t := range x.Targets {
+		if t.ReplLagMS == 0 {
+			continue
+		}
+		for _, n := range t.PatroniNodes {
+			_, err := x.Toxi.AddLatency(ctx, flashsale.PatroniReplProxy(n), t.ReplLagMS, t.ReplJitterMS)
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Cleanup puts the stack back: every proxy enabled and clean, every target service unpaused and running.
 func (x *Executor) Cleanup(ctx context.Context) error {
+	var errs []error
+	if x.Kube != nil {
+		errs = append(errs, x.cleanupKube(ctx))
+	}
+	if x.Toxi != nil {
+		errs = append(errs, x.Toxi.Reset(ctx))
+	}
 	var svcs []string
 	for _, t := range x.Targets {
 		for _, s := range t.Services {
@@ -392,7 +513,6 @@ func (x *Executor) Cleanup(ctx context.Context) error {
 		}
 	}
 	slices.Sort(svcs)
-	errs := []error{x.Toxi.Reset(ctx)}
 	for _, s := range svcs { // one by one: Compose fails on a container that is not paused, and stops there
 		if err := x.Docker.ComposeUnpause(ctx, x.Project, s); err != nil && !strings.Contains(err.Error(), "is not paused") {
 			errs = append(errs, err)

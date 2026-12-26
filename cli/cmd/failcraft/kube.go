@@ -143,10 +143,29 @@ func (a *app) kubePlan(ctx context.Context, d flashsale.Design, project, profile
 		names = append(names, ad.Name)
 		mem[ad.Name] = ad.MemMiB
 	}
+	mesh, err := flashsale.MeshOf(d)
+	if err != nil {
+		return nil, nil, nil, false, err
+	}
+	if mesh != nil {
+		for _, n := range render.MeshNotes(*mesh) {
+			_, _ = fmt.Fprintln(a.out, "! "+n)
+		}
+	}
 	facts := preflight.Gather(ctx, a.docker, svcs, project, 0)
-	report := preflight.EvaluateKube(preflight.KubeFacts{Docker: facts, CgroupVersion: facts.Info.CgroupVersion, Profile: profile}, svcs, imgs, mem)
+	report := preflight.EvaluateKube(preflight.KubeFacts{Docker: facts, CgroupVersion: facts.Info.CgroupVersion, Profile: profile, Mesh: mesh != nil}, svcs, imgs, mem)
 	report.Print(a.out)
 	return svcs, cat, names, report.Refused(), nil
+}
+
+// pgSelector finds the pod to forward to: the only one, or a CloudNativePG Cluster's current primary.
+func pgSelector(d flashsale.Design, pg string) string {
+	for _, b := range d.Boxes {
+		if b.ID == pg && flashsale.PostgresReplicas(b) > 0 {
+			return faults.PrimarySelector(pg)
+		}
+	}
+	return "app.kubernetes.io/name=" + pg
 }
 
 // needMiB is the memory the workloads request from the nodes: each pod requests its service's estimate.
@@ -180,6 +199,32 @@ func renderKubeDesign(ns, sim string, d flashsale.Design, svcs []stack.Service) 
 	}
 	if err != nil {
 		return nil, err
+	}
+	mesh, err := flashsale.MeshOf(d)
+	if err != nil {
+		return nil, err
+	}
+	if mesh != nil {
+		var hosts []string
+		for _, s := range svcs {
+			if s.Kind == "checkout" || s.Kind == "payment" {
+				hosts = append(hosts, s.Name)
+			}
+		}
+		policy, err := render.Mesh(ns, *mesh, hosts)
+		if err != nil {
+			return nil, err
+		}
+		ms = append(ms, policy...)
+	}
+	chaos, err := flashsale.ChaosOf(d)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range chaos { // fail at up, not mid-run, on a fault Chaos Mesh cannot do
+		if _, err := render.Chaos(ns, sim, "check", "check", "check", c); err != nil {
+			return nil, err
+		}
 	}
 	gateway, err := flashsale.GatewayOf(d)
 	if err != nil || gateway == nil {
@@ -315,6 +360,11 @@ func (a *app) upKube(ctx context.Context, sim string, f upFlags) error {
 		return exitError{code: 2, err: errors.New("the cluster cannot host this design")}
 	}
 
+	if len(d.IDsOfKind("service_mesh")) > 0 { // ambient: the namespace joins the mesh before its pods start
+		if err := c.LabelNamespace(ctx, render.MeshNamespaceLabels); err != nil {
+			return err
+		}
+	}
 	y, err := render.YAML(ms)
 	if err != nil {
 		return err
@@ -335,7 +385,7 @@ func (a *app) upKube(ctx context.Context, sim string, f upFlags) error {
 	if err := c.WaitReady(ctx, kubeReady, a.errOut, pg); err != nil {
 		return err
 	}
-	pods, err := c.ReadyPods(ctx, "app.kubernetes.io/name="+pg)
+	pods, err := c.ReadyPods(ctx, pgSelector(d, pg))
 	if err != nil {
 		return err
 	}
@@ -504,21 +554,17 @@ func (a *app) kubeStackDeps(ctx context.Context, st stack.State) (deps realrun.D
 	if pay != "" {
 		ep.Fakepay = c.ServiceProxyURL(pay, servicePort)
 	}
-	var fx *faults.Executor
+	// No Docker here: kill, restart, scale, cordon and deploy act through the API server, pause, loss and
+	// partition through Chaos Mesh, latency and down through Toxiproxy.
+	fx := &faults.Executor{Kube: c, Sim: st.Sim, Project: st.Project, Targets: faults.KubeTargets(d, false),
+		ChaosMesh: slices.Contains(st.Kube.Addons, "chaos-mesh")}
 	if slices.ContainsFunc(svcs, func(s stack.Service) bool { return s.Name == flashsale.ToxiproxyService }) {
-		// No Docker here: container faults (pause, kill, restart) are refused until they exist on Kubernetes.
-		targets := faults.TargetsFor(d, false)
-		for r, t := range targets {
-			t.Services = nil
-			targets[r] = t
-		}
-		fx = &faults.Executor{Toxi: &faults.Toxiproxy{Base: c.ServiceProxyURL(flashsale.ToxiproxyService, flashsale.ToxiproxyAPIPort), HTTP: c.HTTP},
-			Project: st.Project, Targets: targets}
+		fx.Toxi = &faults.Toxiproxy{Base: c.ServiceProxyURL(flashsale.ToxiproxyService, flashsale.ToxiproxyAPIPort), HTTP: c.HTTP}
 	}
 
 	stop := func() {}
 	connect := func(ctx context.Context) (*pgx.Conn, error) {
-		pods, err := c.ReadyPods(ctx, sel(pg))
+		pods, err := c.ReadyPods(ctx, pgSelector(d, pg))
 		if err != nil {
 			return nil, err
 		}

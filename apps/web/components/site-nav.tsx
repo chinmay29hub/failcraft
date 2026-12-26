@@ -52,7 +52,10 @@ const active = "aria-[current=page]:bg-gray-100";
 export function DesktopNav() {
   const isCurrent = useCurrent();
   return (
-    <nav aria-label="Primary" className="hidden items-center gap-1 md:flex">
+    <nav
+      aria-label="Primary"
+      className="hidden items-center gap-1 whitespace-nowrap min-[900px]:flex"
+    >
       {NAV_LINKS.map((l) => (
         <NavLink
           key={l.href}
@@ -71,7 +74,7 @@ export function MobileNav() {
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
-        <Button variant="ghost" size="icon" aria-label="Menu" className="md:hidden">
+        <Button variant="ghost" size="icon" aria-label="Menu" className="min-[900px]:hidden">
           <Menu />
         </Button>
       </Popover.Trigger>
@@ -90,7 +93,7 @@ export function MobileNav() {
                   link={l}
                   current={isCurrent(l.href)}
                   onClick={() => setOpen(false)}
-                  className={cn(item, active, "block px-3 py-2.5")}
+                  className={cn(item, active, "flex min-h-11 items-center px-3")}
                 />
               </li>
             ))}

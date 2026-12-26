@@ -1,10 +1,11 @@
 import { DocsDescription, DocsPage, DocsTitle } from "fumadocs-ui/layouts/docs/page";
 import Link from "next/link";
 import { DocsContainer } from "@/components/docs-container";
+import { JsonLd } from "@/components/json-ld";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { groupBoxes } from "@/lib/content/boxes";
-import { pageMetadata } from "@/lib/seo";
+import { breadcrumbLd, pageMetadata } from "@/lib/seo";
 import { allBoxes } from "@/lib/source";
 
 const DESCRIPTION =
@@ -16,6 +17,13 @@ export const generateMetadata = () =>
 export default function Page() {
   return (
     <DocsPage tableOfContent={{ enabled: false }} slots={{ container: DocsContainer }}>
+      <JsonLd
+        data={breadcrumbLd([
+          { name: "Failcraft", path: "/" },
+          { name: "Docs", path: "/docs/" },
+          { name: "Box reference", path: "/docs/boxes/" },
+        ])}
+      />
       <DocsTitle>Box reference</DocsTitle>
       <DocsDescription>{DESCRIPTION}</DocsDescription>
       {groupBoxes(allBoxes).map((g) => (

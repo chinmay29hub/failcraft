@@ -28,6 +28,8 @@ func upstreamConf(algorithm string, servers []string, resolver, zone, serverPara
 		algo = "    least_conn;\n"
 	case "p2c":
 		algo = "    random two least_conn;\n"
+	case "ring_hash":
+		algo = "    hash $http_x_failcraft_buyer consistent;\n"
 	default:
 		return "", fmt.Errorf("unknown load balancer algorithm %q", algorithm)
 	}

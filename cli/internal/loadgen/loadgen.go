@@ -43,6 +43,8 @@ type Result struct {
 	Ledger                         []engine.LedgerEntry
 	Planned, Sent, SkippedAfterEnd int
 	MaxLag                         time.Duration
+	// SKUByReq is the SKU of each request that was acknowledged with an order, for judging acknowledged orders the database lost.
+	SKUByReq map[uint64]string
 }
 
 var (
@@ -249,6 +251,12 @@ func (r *runner) send(p *engine.BuyerPlan, body []byte, session *gateSession, at
 	}
 	r.mu.Lock()
 	r.res.Ledger = append(r.res.Ledger, e)
+	if e.Outcome == engine.OutcomeOK && e.Order != nil {
+		if r.res.SKUByReq == nil {
+			r.res.SKUByReq = map[uint64]string{}
+		}
+		r.res.SKUByReq[req] = p.SKU
+	}
 	r.res.Sent++
 	r.mu.Unlock()
 	if r.obs != nil {
@@ -272,6 +280,7 @@ func (r *runner) post(p *engine.BuyerPlan, req uint64, attempt uint32, body []by
 	hr.Header.Set("X-Attempt", strconv.FormatUint(uint64(attempt), 10))
 	hr.Header.Set("Content-Type", "application/json")
 	hr.Header.Set("Failcraft-Bot-Score", strconv.FormatUint(uint64(p.BotScore), 10))
+	hr.Header.Set("X-Failcraft-Buyer", strconv.FormatUint(uint64(p.Buyer), 10)) // the key of consistent-hash balancers and per-client limits
 	hr.Header.Set("Failcraft-Actor", "human")
 	if p.Bot {
 		hr.Header.Set("Failcraft-Actor", "bot")

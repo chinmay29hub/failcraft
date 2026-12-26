@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -14,7 +15,21 @@ var errConflict = errors.New("optimistic version conflict")
 // unique_violation), conflict for errConflict, else internal.
 func codeOf(err error) string {
 	var pg *pgconn.PgError
+	var my *mysql.MySQLError
 	switch {
+	case errors.As(err, &my):
+		switch my.Number {
+		case 1213:
+			return "deadlock"
+		case 1205:
+			return "lock_wait_timeout"
+		case 1062:
+			return "unique_violation"
+		case 1040:
+			return "too_many_clients"
+		case 3024: // max_execution_time exceeded
+			return "timeout"
+		}
 	case errors.Is(err, errConflict):
 		return "conflict"
 	case errors.As(err, &pg):

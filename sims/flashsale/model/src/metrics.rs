@@ -1,7 +1,7 @@
 //! Metric handles, registered once in `init`. This is the only place metric IDs are formatted.
 
 use failcraft_engine_core::{CounterId, GaugeId, HistId, Metrics, metric_id};
-use failcraft_schema::{Broker, FaultKind, Ident, OutboxMode, Replication, Role};
+use failcraft_schema::{Broker, FaultKind, Ident, OutboxMode, Role};
 
 use crate::entities::Outcome;
 use crate::k8s::K8sHandles;
@@ -51,6 +51,8 @@ pub(crate) const THROTTLED: usize = 5;
 /// D9: a Cassandra CAS did not start within `cas_timeout_ms` (unknown outcome).
 pub(crate) const CAS_TIMEOUT: usize = 6;
 /// D12: a stock statement carried a fencing token below the row's highest.
+/// Stand-in index for the optional `hot_row` counter (Vitess's tablet hot-row gate).
+pub(crate) const HOT_ROW: usize = usize::MAX;
 pub(crate) const FENCING: usize = 7;
 pub(crate) const NO_ENDPOINTS: usize = 8;
 #[allow(dead_code)]
@@ -105,6 +107,8 @@ pub(crate) fn outcome_ix(o: Outcome) -> usize {
 pub(crate) struct CheckoutHandles {
     pub requests: [CounterId; 7],
     pub errors: [CounterId; ERROR_CODE_COUNT],
+    /// `errors_total{code="hot_row_protection"}`, registered only with a Vitess store.
+    pub hot_row: Option<CounterId>,
     pub retries: CounterId,
     pub queue_depth: GaugeId,
     pub pool_wait: HistId,
@@ -138,6 +142,8 @@ pub(crate) struct StoreHandles {
     pub replica_lag: Option<GaugeId>,
     /// D13/D21: `cache_kv` stores only.
     pub kv: Option<KvHandles>,
+    /// `failover_lost_writes_total{box}` of a replicated Postgres store a `failover` targets.
+    pub lost_writes: Option<CounterId>,
 }
 
 /// D13/D21 counters of a `cache_kv` store.
@@ -194,6 +200,8 @@ pub(crate) struct QueueHandles {
 pub(crate) struct WorkerHandles {
     pub requests: [CounterId; 4],
     pub errors: [CounterId; 13],
+    /// `errors_total{code="hot_row_protection"}`, registered only with a Vitess store.
+    pub hot_row: Option<CounterId>,
     pub crashes: CounterId,
     pub latency: HistId,
 }
@@ -268,6 +276,8 @@ pub(crate) struct Handles {
     pub buyer_latency: HistId,
     pub edges: Vec<EdgeHandles>,
     pub lb_forwarded: Vec<CounterId>,
+    /// `queue_depth{box=<lb>}`, only for an LB with `max_conn_per_backend`.
+    pub lb_queue: Vec<Option<GaugeId>>,
     pub checkouts: Vec<CheckoutHandles>,
     pub stores: Vec<StoreHandles>,
     pub payments: Vec<[CounterId; 9]>,
@@ -279,6 +289,9 @@ pub(crate) struct Handles {
     pub relays: Vec<RelayHandles>,
     /// D20: `expired_total{box=<expiry>}`, registered only with a `reservation_expiry` box.
     pub expiry: Option<CounterId>,
+    /// `retries_total` and `compensations_total` of each `order_saga` box: payment retries run,
+    /// and orders it cancelled (stock restored).
+    pub sagas: Vec<[CounterId; 2]>,
     /// D13/D20: `reconciled_total{box=<reconciler>,kind=stock|confirm|cancel|refund}`.
     pub reconcilers: Vec<[CounterId; 4]>,
     pub k8s: Option<K8sHandles>,
@@ -295,6 +308,15 @@ impl Handles {
                 .iter()
                 .map(|o| m.counter(&metric_id("requests_total", &[("box", b), ("outcome", o)])))
                 .collect::<Vec<_>>()
+        };
+        let vitess = topo.stores.iter().any(|s| crate::sql::hot_row_gate(&s.cfg));
+        let hot_row = |m: &mut Metrics, b: &str| {
+            vitess.then(|| {
+                m.counter(&metric_id(
+                    "errors_total",
+                    &[("box", b), ("code", "hot_row_protection")],
+                ))
+            })
         };
         let b = id(topo.buyers);
         let buyers = counters(m, b, &OUTCOMES);
@@ -408,6 +430,17 @@ impl Handles {
             .iter()
             .map(|lb| counters(m, id(lb.box_ix), &["forwarded"])[0])
             .collect();
+        let lb_queue = topo
+            .lbs
+            .iter()
+            .map(|lb| {
+                lb.max_conn.map(|_| {
+                    let g = m.gauge(&metric_id("queue_depth", &[("box", id(lb.box_ix))]));
+                    m.set_gauge(g, 0.0);
+                    g
+                })
+            })
+            .collect();
         let checkouts = topo
             .checkouts
             .iter()
@@ -419,6 +452,7 @@ impl Handles {
                 let queue_depth = m.gauge(&metric_id("queue_depth", &[("box", b)]));
                 m.set_gauge(queue_depth, 0.0);
                 CheckoutHandles {
+                    hot_row: hot_row(m, b),
                     requests: counters(
                         m,
                         b,
@@ -444,7 +478,8 @@ impl Handles {
         let stores = topo
             .stores
             .iter()
-            .map(|s| {
+            .enumerate()
+            .map(|(si, s)| {
                 let b = id(s.box_ix);
                 let mut gauge = |name: &str| {
                     let g = m.gauge(&metric_id(name, &[("box", b)]));
@@ -456,7 +491,11 @@ impl Handles {
                     gauge("db_connections"),
                     gauge("cpu_busy"),
                 );
-                let replica_lag = matches!(s.cfg.replication(), Replication::Async { .. })
+                let replica_lag = s
+                    .cfg
+                    .replication()
+                    .parts()
+                    .is_some()
                     .then(|| gauge("replica_lag_ns"));
                 let kv = matches!(s.cfg, StoreCfg::CacheKv(_)).then(|| {
                     let [reserved, sold_out] = counters(m, b, &["reserved", "sold_out"])[..] else {
@@ -469,6 +508,13 @@ impl Handles {
                             .counter(&metric_id("failover_lost_writes_total", &[("box", b)])),
                     }
                 });
+                let lost_writes = (matches!(s.cfg, StoreCfg::Postgres(_))
+                    && s.cfg.replication().parts().is_some()
+                    && topo
+                        .faults
+                        .iter()
+                        .any(|f| f.fault.kind == FaultKind::Failover {} && f.stores.contains(&si)))
+                .then(|| m.counter(&metric_id("failover_lost_writes_total", &[("box", b)])));
                 StoreHandles {
                     commit: m.counter(&metric_id(
                         "requests_total",
@@ -494,6 +540,7 @@ impl Handles {
                     batch_size: m.histogram(&metric_id("batch_size", &[("box", b)])),
                     replica_lag,
                     kv,
+                    lost_writes,
                 }
             })
             .collect();
@@ -561,6 +608,7 @@ impl Handles {
                     m.counter(&metric_id("errors_total", &[("box", b), ("code", code)]))
                 });
                 WorkerHandles {
+                    hot_row: hot_row(m, b),
                     requests: counters(m, b, &WORKER_OUTCOMES)
                         .try_into()
                         .expect("4 worker outcomes"),
@@ -593,6 +641,14 @@ impl Handles {
             .expiry
             .as_ref()
             .map(|e| m.counter(&metric_id("expired_total", &[("box", id(e.box_ix))])));
+        let sagas = topo
+            .sagas
+            .iter()
+            .map(|g| {
+                let l = [("box", id(g.box_ix))];
+                ["retries_total", "compensations_total"].map(|n| m.counter(&metric_id(n, &l)))
+            })
+            .collect();
         let reconcilers = topo
             .reconcilers
             .iter()
@@ -617,6 +673,7 @@ impl Handles {
                     FaultKind::Pause { .. } => "pause",
                     FaultKind::Kill { .. } => "kill",
                     FaultKind::Restart { .. } => "restart",
+                    FaultKind::Partition { .. } => "partition",
                     FaultKind::Failover {} => return None,
                 };
                 let role = match f.fault.target {
@@ -663,6 +720,7 @@ impl Handles {
             buyer_latency,
             edges,
             lb_forwarded,
+            lb_queue,
             checkouts,
             stores,
             payments,
@@ -672,6 +730,7 @@ impl Handles {
             workers,
             relays,
             expiry,
+            sagas,
             reconcilers,
             k8s,
             faults,

@@ -468,12 +468,19 @@ impl FlashSale {
             AbortReason::TooManyClients => Some(metrics::TOO_MANY_CLIENTS),
             AbortReason::Throttled => Some(metrics::THROTTLED),
             AbortReason::CasTimeout => Some(metrics::CAS_TIMEOUT),
+            AbortReason::HotRowProtection => Some(metrics::HOT_ROW),
             AbortReason::Fencing => Some(metrics::FENCING),
             AbortReason::ConnectionReset => Some(metrics::RESET),
             AbortReason::Unavailable | AbortReason::ConnectionLost => Some(metrics::UNAVAILABLE),
             _ => None,
         } {
-            ctx.metrics.inc(self.hd().workers[w].errors[code], 1);
+            let h = &self.hd().workers[w];
+            let c = if code == metrics::HOT_ROW {
+                h.hot_row.expect("hot_row registered with a Vitess store")
+            } else {
+                h.errors[code]
+            };
+            ctx.metrics.inc(c, 1);
         }
         let max = self.topo.workers[w].cfg.retry.max_attempts;
         let backoff = self.topo.workers[w].cfg.retry.backoff.clone();

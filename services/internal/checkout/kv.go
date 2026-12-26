@@ -14,13 +14,21 @@ import (
 	"github.com/chinmay29hub/failcraft/services/internal/mq"
 	"github.com/chinmay29hub/failcraft/services/internal/stock"
 	"github.com/chinmay29hub/failcraft/services/internal/svc"
-	"github.com/chinmay29hub/failcraft/services/internal/vstock"
 )
+
+// StockKV is the key-value stock store of a checkout: *vstock.Client (Valkey, Redis), *MemcachedStock or *DynamoStock.
+type StockKV interface {
+	Reserve(ctx context.Context, sku string, qty int64) (bool, error)
+	ReleaseOnce(ctx context.Context, sku string, qty int64, operation string) error
+	Get(ctx context.Context, sku string) (int64, error)
+	Inflight() int64
+	Close()
+}
 
 // KV keeps one Valkey claim while the order store or queue accepts responsibility for it.
 type KV struct {
 	*Store
-	client  *vstock.Client
+	client  StockKV
 	queue   *QueueLink
 	outbox  bool
 	timeout time.Duration
@@ -39,7 +47,7 @@ func unconfirmedClaim(code string) bool {
 }
 
 func newKV(cfg Config, store *Store, deps StockDeps) (*KV, error) {
-	if cfg.Store.Kind != "cache_kv" || deps.Valkey == nil || deps.Retry == nil || deps.Land == nil {
+	if (cfg.Store.Kind != "cache_kv" && cfg.Store.Kind != "nosql") || deps.Valkey == nil || deps.Retry == nil || deps.Land == nil {
 		return nil, errors.New("cache_kv checkout requires Valkey and checkout retry dependencies")
 	}
 	if cfg.Queue != nil && deps.Publish == nil {

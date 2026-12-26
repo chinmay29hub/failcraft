@@ -224,7 +224,8 @@ test("checkEngine reports the three outcomes", async () => {
   };
   expect(await make({ client: boom }).checkEngine()).toEqual({
     ok: false,
-    reason: "Engine failed to start: engine client is only available in the browser",
+    reason:
+      "Engine failed to start: engine client is only available in the browser. Reload the page to try again.",
   });
 });
 

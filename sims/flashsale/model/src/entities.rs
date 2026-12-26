@@ -309,6 +309,8 @@ pub struct Txn {
     pub deduped: bool,
     /// D19: running the `InsertOutbox` step after `InsertOrder`/`PutOrder`.
     pub outbox: bool,
+    /// Aerospike partition: it writes the side-1 copy of its row.
+    pub shadow: bool,
 }
 
 /// What a txn's current statement waits for besides a CPU core.

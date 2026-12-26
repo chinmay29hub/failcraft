@@ -32,6 +32,7 @@ sources:
 
 ## Settings
 
+- `tech` (optional, default `default`; `redpanda` only with a `kafka` broker): the real software for real mode. Redpanda speaks Kafka's protocol, so the model ignores it.
 - `broker`: broker flavour and delivery settings:
   - `kafka`: `partitions` (u32, 1 to 1024 partitions), `key` (`sku` hashes by SKU id onto one partition, or `order` spreads by order id), `rebalance` (`classic` stop-the-world or `consumer` KIP-848 incremental), `rebalance_ms` (u32, ms pause during rebalance), `commit` (`after_process` or `before_process` offset commit), and `consumer` (`group` blocks a partition on poison messages, or `share` locks each message for 30 s and sends to DLQ after 5 deliveries)
   - `rabbitmq`: `prefetch` (u32, max unacked messages per consumer), `delivery_limit` (u32, deliveries before dead-lettering or dropping), `dead_letter` (bool, dead-letter at `delivery_limit` when true, else drop), and `memory_alarm_msgs` (u32, ready messages that block publishers until drained)

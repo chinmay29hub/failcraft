@@ -47,9 +47,38 @@ export interface RunRecord {
 /** A run without its buckets: what listings return. */
 export type RunMeta = Omit<RunRecord, "buckets">;
 
+/** Two runs with the same key are the same design and seed run again. */
+const runKey = (r: RunMeta): string =>
+  [r.sim, r.name, modeOf(r), r.summary.seed, r.summary.result_hash, r.summary.output_hash].join(
+    "|",
+  );
+
+/** Keeps the first (newest, in a newest-first list) of each run key. */
+export function dedupeRuns<T extends RunMeta>(runs: T[]): T[] {
+  const seen = new Set<string>();
+  return runs.filter((r) => !seen.has(runKey(r)) && seen.add(runKey(r)));
+}
+
 /** A run's origin; runs saved before `mode` was stored read it from their engine. */
 export const modeOf = (r: Pick<RunRecord, "mode" | "doc">): RunMode =>
   r.mode ?? (r.doc.request.engine === "flow" ? "flow" : "exact");
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+
+/** Listings skip rows damaged by an old build or a manual edit instead of crashing on them. */
+const readableRun = (r: unknown): r is RunMeta =>
+  isObj(r) &&
+  typeof r.id === "string" &&
+  typeof r.name === "string" &&
+  typeof r.createdAt === "number" &&
+  isObj(r.summary) &&
+  isObj(r.doc) &&
+  isObj(r.doc.request);
+
+const readableDesign = (r: unknown): r is DesignRecord =>
+  isObj(r) && typeof r.id === "string" && typeof r.name === "string" && isObj(r.doc);
+
+const asBuckets = (b: unknown): BucketSnapshot[] => (Array.isArray(b) ? b : []);
 
 const runsChanged = new EventTarget();
 
@@ -142,14 +171,12 @@ const designsOf = (d: Db, sim: string) =>
 
 /** Newest first. */
 export async function recentDesigns(sim: string, limit = 10): Promise<DesignRecord[]> {
-  return designsOf(await db(), sim)
-    .limit(limit)
-    .toArray();
+  return (await designsOf(await db(), sim).toArray()).filter(readableDesign).slice(0, limit);
 }
 
 /** Every design of a sim, newest first. */
 export async function listDesigns(sim: string): Promise<DesignRecord[]> {
-  return designsOf(await db(), sim).toArray();
+  return (await designsOf(await db(), sim).toArray()).filter(readableDesign);
 }
 
 /** Sets the record's and its doc's name and bumps `updatedAt`. */
@@ -177,8 +204,13 @@ export async function saveRun(r: RunRecord): Promise<void> {
       .reverse()
       .offset(MAX_RUNS - 1)
       .primaryKeys();
-    await d.runs.bulkDelete(old);
-    await d.runBuckets.bulkDelete(old);
+    const same = (
+      await d.runs.where("[sim+createdAt]").between([r.sim, -Infinity], [r.sim, Infinity]).toArray()
+    )
+      .filter((x) => x.id !== r.id && readableRun(x) && runKey(x) === runKey(meta))
+      .map((x) => x.id);
+    await d.runs.bulkDelete([...old, ...same]);
+    await d.runBuckets.bulkDelete([...old, ...same]);
     await d.runs.put(meta);
     await d.runBuckets.put({ id: r.id, buckets });
   });
@@ -190,18 +222,19 @@ export async function getRun(id: string): Promise<RunRecord | undefined> {
   const d = await db();
   return d.transaction("r", d.runs, d.runBuckets, async () => {
     const meta = await d.runs.get(id);
-    if (!meta) return undefined;
-    return { ...meta, buckets: (await d.runBuckets.get(id))?.buckets ?? [] };
+    if (!readableRun(meta)) return undefined;
+    return { ...meta, buckets: asBuckets((await d.runBuckets.get(id))?.buckets) };
   });
 }
 
 /** Newest first, without buckets. */
 export async function listRuns(sim: string): Promise<RunMeta[]> {
-  return (await db()).runs
+  const rows = await (await db()).runs
     .where("[sim+createdAt]")
     .between([sim, -Infinity], [sim, Infinity])
     .reverse()
     .toArray();
+  return rows.filter(readableRun);
 }
 
 export async function deleteRun(id: string): Promise<void> {

@@ -13,9 +13,10 @@ const buttonVariants = cva(
         ghost: "text-gray-900 hover:bg-gray-100 hover:text-gray-1000",
       },
       size: {
-        default: "h-10 px-3.5",
-        sm: "h-8 px-3",
-        icon: "size-10",
+        default: "h-10 px-3.5 max-sm:min-h-11",
+        sm: "h-8 px-3 max-sm:min-h-11",
+        lg: "h-12 px-6 text-base",
+        icon: "size-10 max-sm:size-11",
       },
     },
     defaultVariants: { variant: "default", size: "default" },

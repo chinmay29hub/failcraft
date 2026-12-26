@@ -12,6 +12,11 @@ describe("fragment", () => {
     expect(parseFragment("preset=a&design=b&run=c")).toEqual({ kind: "run", id: "c" });
     expect(parseFragment("#preset=a&design=b")).toEqual({ kind: "design", id: "b" });
     expect(parseFragment("#preset=a")).toEqual({ kind: "preset", id: "a" });
+    expect(parseFragment("#preset=a&autorun=1")).toEqual({
+      kind: "preset",
+      id: "a",
+      autorun: true,
+    });
   });
   test("parseFragment reads scenario only with preset", () => {
     expect(parseFragment("#preset=a&scenario=s")).toEqual({
@@ -47,4 +52,18 @@ describe("fragment", () => {
     expect(parseFragment(new URL(href, "https://x").hash)).toEqual(state);
     expect(fragmentFor(state)).toBe(href.slice(href.indexOf("#")));
   });
+});
+
+test("tab deep links", async () => {
+  const { parseTab, withTab, parseFragment } = await import("@/lib/workspace/fragment");
+  expect(parseTab("#tab=compare")).toBe("compare");
+  expect(parseTab("#preset=01-naive-rmw&tab=runs")).toBe("runs");
+  expect(parseTab("#tab=nope")).toBeNull();
+  expect(parseFragment("#preset=01-naive-rmw&tab=runs")).toEqual({
+    kind: "preset",
+    id: "01-naive-rmw",
+  });
+  expect(withTab("#preset=a", "report")).toBe("#preset=a&tab=report");
+  expect(withTab("#preset=a&tab=report", "workspace")).toBe("#preset=a");
+  expect(withTab("", "workspace")).toBe("");
 });

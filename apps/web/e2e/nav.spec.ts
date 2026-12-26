@@ -4,8 +4,8 @@ import { boxes, stories } from "./content";
 
 test("top bar links reach real pages", async ({ page }) => {
   for (const [name, h1] of [
-    ["Scenarios", "Scenario library"],
-    ["Docs", "Failcraft docs"],
+    ["Run a scenario", "Scenario library"],
+    ["Learn", "Failcraft docs"],
   ]) {
     await page.goto("/");
     await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name }).click();
@@ -24,7 +24,7 @@ test("top bar links reach real pages", async ({ page }) => {
 test("the current section is marked", async ({ page }) => {
   await page.goto(`/stories/${stories()[0].slug}/`);
   await expect(
-    page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Scenarios" }),
+    page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Run a scenario" }),
   ).toHaveAttribute("aria-current", "page");
 });
 
@@ -40,7 +40,7 @@ test.describe("phone width", () => {
     await page.goto("/");
     await expect(page.getByRole("navigation", { name: "Primary" })).toBeHidden();
     await page.getByRole("button", { name: "Menu" }).click();
-    await page.getByRole("dialog").getByRole("link", { name: "Docs" }).click();
+    await page.getByRole("dialog").getByRole("link", { name: "Learn" }).click();
     await expect(page).toHaveURL(/\/docs\/$/);
     await expect(page.getByRole("dialog")).toHaveCount(0);
   });

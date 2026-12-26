@@ -22,16 +22,27 @@ type JobEndpoint struct {
 type AsyncStores struct {
 	Layout         flashsale.Layout
 	Buckets        int
-	Valkey         *flashsale.Valkey
+	Valkey         *flashsale.Valkey // Valkey or Redis
+	KV             flashsale.StockKV // Memcached or DynamoDB Local
 	ValkeyLagMS    uint32
 	ValkeyJitterMS uint32
 	Rabbit         *flashsale.RabbitAdmin
+	Broker         flashsale.QueueGauges // Kafka, NATS, Redis Streams or SQS; nil with RabbitMQ
 	Queue          string
 	QueueBox       string
 	DeadLetter     bool
 	RelayBox       string
 	Pooler         *flashsale.PgBouncerAdmin
 	PoolerBox      string
+	CDC            *CDC // a Debezium relay instead of the polling one
+}
+
+// kv is the stock store a run resets and reads, nil without one.
+func (s *AsyncStores) kv() flashsale.StockKV {
+	if s.Valkey != nil {
+		return s.Valkey
+	}
+	return s.KV
 }
 
 type asyncScenario struct {
@@ -56,6 +67,9 @@ func (d *Deps) resetStack(ctx context.Context, scenario json.RawMessage, seed st
 		}
 	}
 	if d.Async != nil {
+		if err := d.Async.stopCDC(ctx); err != nil {
+			return fmt.Errorf("reset: stop the cdc relay: %w", err)
+		}
 		numericSeed, err := strconv.ParseUint(seed, 16, 64)
 		if err != nil {
 			return fmt.Errorf("reset: seed: %w", err)
@@ -72,14 +86,21 @@ func (d *Deps) resetStack(ctx context.Context, scenario json.RawMessage, seed st
 		if err := flashsale.ResetForLayout(ctx, d.DB, scenario, d.Async.Layout, d.Async.Buckets); err != nil {
 			return err
 		}
-		if d.Async.Valkey != nil {
+		if kv := d.Async.kv(); kv != nil {
 			skus := make(map[string]int64, len(values.SKUs))
 			for _, sku := range values.SKUs {
 				skus[sku.ID] = sku.Stock
 			}
-			if err := d.Async.Valkey.Reset(ctx, skus, d.Async.ValkeyLagMS, d.Async.ValkeyJitterMS); err != nil {
+			if err := kv.Reset(ctx, skus, d.Async.ValkeyLagMS, d.Async.ValkeyJitterMS); err != nil {
 				return err
 			}
+		}
+		if err := d.Async.restartCDC(ctx, d.DB); err != nil {
+			return fmt.Errorf("reset: restart the cdc relay: %w", err)
+		}
+	} else if d.MySQL != nil {
+		if err := d.MySQL.Reset(ctx, scenario); err != nil {
+			return err
 		}
 	} else if err := flashsale.ResetForRun(ctx, d.DB, scenario); err != nil {
 		return err
@@ -171,7 +192,8 @@ func (d Deps) startJobs(ctx context.Context) error {
 }
 
 func (d Deps) waitForJobs(ctx context.Context, limit time.Duration) error {
-	if len(d.Endpoints.Jobs) == 0 {
+	cdc := d.Async != nil && d.Async.CDC != nil
+	if len(d.Endpoints.Jobs) == 0 && !cdc {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
@@ -196,6 +218,15 @@ func (d Deps) waitForJobs(ctx context.Context, limit time.Duration) error {
 				busy = fmt.Sprintf("%s=%d", job.Name, state.Pending)
 			}
 		}
+		if cdc {
+			n, err := cdcPending(ctx, d.DB)
+			if err != nil {
+				return fmt.Errorf("read cdc outbox: %w", err)
+			}
+			if n != 0 && busy == "" {
+				busy = fmt.Sprintf("%s=%d", d.Async.CDC.Box, n)
+			}
+		}
 		if quiet && busy == "" {
 			return nil
 		}
@@ -210,16 +241,19 @@ func (d Deps) waitForJobs(ctx context.Context, limit time.Duration) error {
 }
 
 func (d Deps) queryStockSnapshot(ctx context.Context, raw json.RawMessage, t0 time.Time, offset time.Duration) (engine.DbSnapshot, error) {
+	if d.MySQL != nil {
+		return d.MySQL.Snapshot(ctx, t0, offset)
+	}
 	if d.Async == nil {
 		return flashsale.Snapshot(ctx, d.DB, t0, offset)
 	}
 	var cache map[string]int64
-	if d.Async.Valkey != nil {
+	if kv := d.Async.kv(); kv != nil {
 		skus, err := scenarioSKUs(raw)
 		if err != nil {
 			return engine.DbSnapshot{}, err
 		}
-		cache, err = d.Async.Valkey.SnapshotValues(ctx, skus)
+		cache, err = kv.SnapshotValues(ctx, skus)
 		if err != nil {
 			return engine.DbSnapshot{}, fmt.Errorf("snapshot stock cache: %w", err)
 		}
@@ -242,8 +276,8 @@ func scenarioSKUs(raw json.RawMessage) ([]string, error) {
 func (s *AsyncStores) gauges(ctx context.Context, conn *pgx.Conn, values map[string]float64, skus []string, lastDead *int, add func(string, uint64)) error {
 	var levels map[string]int64
 	var err error
-	if s.Valkey != nil {
-		levels, err = s.Valkey.Values(ctx, skus)
+	if kv := s.kv(); kv != nil {
+		levels, err = kv.Values(ctx, skus)
 	} else if s.Layout == flashsale.LayoutUnits || s.Layout == flashsale.LayoutBuckets {
 		levels, err = flashsale.StockLevels(ctx, conn, s.Layout)
 	}
@@ -253,9 +287,14 @@ func (s *AsyncStores) gauges(ctx context.Context, conn *pgx.Conn, values map[str
 	for sku, available := range levels {
 		value := float64(available)
 		values[flashsale.MetricID("stock_remaining", "sku", sku)] = value
-		if s.Valkey != nil {
+		if s.kv() != nil {
 			truth := values[flashsale.MetricID("stock_true", "sku", sku)]
 			values[flashsale.MetricID("stock_drift", "sku", sku)] = value - truth
+		}
+	}
+	if s.CDC != nil {
+		if err := s.walGauge(ctx, conn, values); err != nil {
+			return err
 		}
 	}
 	if s.RelayBox != "" {
@@ -265,15 +304,19 @@ func (s *AsyncStores) gauges(ctx context.Context, conn *pgx.Conn, values map[str
 		}
 		values[flashsale.MetricID("outbox_pending", "box", s.RelayBox)] = float64(pending)
 	}
-	if s.Rabbit != nil {
-		ready, inflight, err := s.Rabbit.Queue(ctx, s.Queue)
+	gauges := s.Broker
+	if gauges == nil && s.Rabbit != nil {
+		gauges = s.Rabbit
+	}
+	if gauges != nil {
+		ready, inflight, err := gauges.Queue(ctx, s.Queue)
 		if err != nil {
 			return err
 		}
 		values[flashsale.MetricID("queue_depth", "box", s.QueueBox)] = float64(ready)
 		values[flashsale.MetricID("inflight", "box", s.QueueBox)] = float64(inflight)
 		if s.DeadLetter {
-			dead, _, err := s.Rabbit.Queue(ctx, s.Queue+".dlq")
+			dead, _, err := gauges.Queue(ctx, s.Queue+".dlq")
 			if err != nil {
 				return err
 			}

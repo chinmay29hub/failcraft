@@ -3,7 +3,7 @@ import { validateDesign } from "../src";
 import vectors from "./validation-vectors.json";
 
 test("validateDesign agrees with every vector", () => {
-  expect(vectors.cases.length).toBe(44);
+  expect(vectors.cases.length).toBe(54);
   for (const c of vectors.cases) {
     const issues = validateDesign(c.design as never);
     expect(issues.length === 0, c.name).toBe(c.ok);

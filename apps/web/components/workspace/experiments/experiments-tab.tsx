@@ -2,7 +2,7 @@
 
 import type { RunRequest } from "@failcraft/schema-ts";
 import { SWEEP_METRICS, sweepFields } from "@failcraft/sim-flashsale-ui";
-import { OctagonX, TriangleAlert } from "lucide-react";
+import { Check, OctagonX, TriangleAlert } from "lucide-react";
 import { type RefObject, useEffect, useMemo, useState } from "react";
 import { type StoreApi, useStore } from "zustand";
 import { Button } from "@/components/ui/button";
@@ -10,7 +10,13 @@ import { Card } from "@/components/ui/card";
 import { useWorkspace, useWorkspaceStore } from "@/components/workspace/workspace-provider";
 import { newEngineClient } from "@/lib/engine";
 import { createExperimentStore, type ExperimentState } from "@/lib/experiments/store";
-import { buildPoints, defaultDraft, parseAxis, SweepError } from "@/lib/experiments/sweep";
+import {
+  buildPoints,
+  defaultDraft,
+  parseAxis,
+  pickField,
+  SweepError,
+} from "@/lib/experiments/sweep";
 import { sameInputs, toRunRequest } from "@/lib/workspace/doc";
 import type { EngineStatus } from "@/lib/workspace/run-controller";
 import { AxisEditor } from "./axis-editor";
@@ -119,8 +125,7 @@ export function ExperimentsTab({
             variant="outline"
             disabled={drafts.length >= 2 || fields.length === 0}
             onClick={() => {
-              const used = new Set(drafts.map((d) => d.fieldId));
-              const next = fields.find((f) => !used.has(f.id));
+              const next = pickField(fields, new Set(drafts.map((d) => d.fieldId)));
               if (next) store.getState().addAxis(next);
             }}
           >
@@ -148,9 +153,14 @@ export function ExperimentsTab({
                   variant="outline"
                   size="sm"
                   aria-pressed={on}
-                  className={on ? "bg-gray-200 text-gray-1000" : "text-gray-900"}
+                  className={
+                    on
+                      ? "bg-accent-bg text-gray-1000 shadow-[0_0_0_1px_var(--accent-line)]"
+                      : "text-gray-900"
+                  }
                   onClick={() => store.getState().toggleMetric(m.id)}
                 >
+                  {on && <Check aria-hidden="true" />}
                   {m.label}
                 </Button>
               );
@@ -233,9 +243,16 @@ export default function ExperimentsPanel({
   holder,
   ...props
 }: Props & { holder: RefObject<StoreApi<ExperimentState> | null> }) {
+  const request = useWorkspace((s) => s.doc.request);
   holder.current ??= createExperimentStore({
     newClient: newEngineClient,
     hardwareConcurrency: () => navigator.hardwareConcurrency,
   });
-  return <ExperimentsTab store={holder.current} {...props} />;
+  const store = holder.current;
+  // Start on a parameter that matters instead of an empty form.
+  useEffect(() => {
+    const first = pickField(sweepFields(request));
+    if (first && store.getState().drafts.length === 0) store.getState().addAxis(first);
+  }, [request, store]);
+  return <ExperimentsTab store={store} {...props} />;
 }

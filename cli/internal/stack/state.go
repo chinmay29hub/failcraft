@@ -23,6 +23,7 @@ type State struct {
 	Design                 json.RawMessage
 	Secrets                Secrets
 	Observability          bool
+	OwnMySQL               string     `json:",omitempty"` // the --mysql DSN as given (it holds the password)
 	OwnPostgres            string     `json:",omitempty"` // the --postgres DSN as given (it holds the password); "" = the Docker postgres container
 	Target                 string     `json:",omitempty"` // "" or "docker" = Compose; "k8s" = failcraft's kind cluster
 	Kube                   *KubeState `json:",omitempty"` // set when Target is "k8s"

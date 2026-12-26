@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 
 use failcraft_schema::{
     Arrival, BotFilterConfig, BoxConfig, CacheKvConfig, CdnConfig, CheckoutConfig,
-    ConnectionPoolerConfig, DistributedSqlConfig, DsqlFlavor, EngineKind, Fault, FaultKind,
+    ConnectionPoolerConfig, Dist, DistributedSqlConfig, DsqlFlavor, EngineKind, Fault, FaultKind,
     FlashSaleParams, Ident, Isolation, KvFlavor, LbAlgorithm, LotteryConfig, MysqlConfig,
-    NosqlConfig, NosqlFlavor, OutboxRelayConfig, PaymentConfig, PerUserLimitCheck, PoolerFlavor,
-    PostgresConfig, QueueStreamConfig, RateLimiterConfig, ReconcilerConfig, Replication,
-    ReservationExpiryConfig, Role, RoomMode, StockCheck, StockStrategy, WaitingRoomConfig,
-    WorkerConfig,
+    NosqlConfig, NosqlFlavor, OnZero, OrderSagaConfig, OutboxRelayConfig, PaymentConfig,
+    PerUserLimitCheck, PoolerFlavor, PostgresConfig, QueueStreamConfig, RateLimiterConfig,
+    ReconcilerConfig, Replication, ReservationExpiryConfig, RetryPolicy, Role, RoomMode,
+    StockCheck, StockStrategy, WaitingRoomConfig, WorkerConfig, no_retry,
 };
 
 use crate::capabilities::capability;
@@ -48,6 +48,7 @@ pub(crate) enum Kind {
     OutboxRelay,
     Reconciler,
     ReservationExpiry,
+    OrderSaga,
     Cluster,
     Deployment,
     Autoscaler,
@@ -81,6 +82,7 @@ impl Kind {
             Kind::OutboxRelay => "outbox_relay",
             Kind::Reconciler => "reconciler",
             Kind::ReservationExpiry => "reservation_expiry",
+            Kind::OrderSaga => "order_saga",
             Kind::Cluster => "cluster",
             Kind::Deployment => "deployment",
             Kind::Autoscaler => "autoscaler",
@@ -113,6 +115,7 @@ impl Kind {
             BoxConfig::OutboxRelay(_) => Kind::OutboxRelay,
             BoxConfig::Reconciler(_) => Kind::Reconciler,
             BoxConfig::ReservationExpiry(_) => Kind::ReservationExpiry,
+            BoxConfig::OrderSaga(_) => Kind::OrderSaga,
             BoxConfig::Cluster(_) => Kind::Cluster,
             BoxConfig::Deployment(_) => Kind::Deployment,
             BoxConfig::Autoscaler(_) => Kind::Autoscaler,
@@ -146,6 +149,7 @@ fn role_name(r: Role) -> &'static str {
         Role::Probes => "probes",
         Role::Sidecar => "sidecar",
         Role::RatelimitBackend => "ratelimit_backend",
+        Role::Saga => "saga",
     }
 }
 
@@ -167,7 +171,7 @@ fn strategy_tag(s: &StockStrategy) -> &'static str {
         StockStrategy::RowPerUnit { .. } => "row_per_unit",
         StockStrategy::Bucketed { .. } => "bucketed",
         StockStrategy::LuaReservation {} => "lua_reservation",
-        StockStrategy::KvDecr {} => "kv_decr",
+        StockStrategy::KvDecr { .. } => "kv_decr",
         StockStrategy::RedisLock { .. } => "redis_lock",
         StockStrategy::AdvisoryLock { .. } => "advisory_lock",
     }
@@ -241,6 +245,8 @@ const ROLE_TABLE: &[(Kind, Role, &[Kind])] = &[
     (Kind::ServiceMesh, Role::Sidecar, &[Kind::Deployment]),
     (Kind::Checkout, Role::StockStore, STOCK),
     (Kind::Checkout, Role::PaymentProvider, &[Kind::Payment]),
+    (Kind::Checkout, Role::Saga, &[Kind::OrderSaga]),
+    (Kind::OrderSaga, Role::PaymentProvider, &[Kind::Payment]),
     (Kind::Checkout, Role::OrderStore, DB),
     (Kind::Checkout, Role::QueueProducer, &[Kind::QueueStream]),
     (Kind::Checkout, Role::LockBackend, &[Kind::CacheKv]),
@@ -269,6 +275,30 @@ pub enum StoreCfg {
 }
 
 static NO_REPLICATION: Replication = Replication::None {};
+
+/// Aurora's reader lag (research: "replica lag <100ms"); one reader, always on.
+static AURORA_READER: Replication = Replication::Async {
+    replicas: 1,
+    lag: Dist::Uniform {
+        min_ns: 0,
+        max_ns: AURORA_LAG_MAX_NS,
+    },
+};
+pub(crate) const AURORA_LAG_MAX_NS: u64 = 100_000_000;
+/// Aurora failover: the writer is unavailable for a draw from this range (research: 30-60 s).
+pub(crate) const AURORA_FAILOVER_MS: (u64, u64) = (30_000, 60_000);
+/// Patroni / CloudNativePG failover: the primary is unavailable for a draw from this range
+/// (leader-key TTL expiry, election, promotion, connection re-route: roughly 10-30 s).
+pub(crate) const PG_FAILOVER_MS: (u64, u64) = (10_000, 30_000);
+
+/// The outage window of a failover on `c`, `None` for a kv (instant promotion).
+pub(crate) fn failover_window_ms(c: &BoxConfig) -> Option<(u64, u64)> {
+    match c {
+        BoxConfig::DistributedSql(_) => Some(AURORA_FAILOVER_MS),
+        BoxConfig::Postgres(_) => Some(PG_FAILOVER_MS),
+        _ => None,
+    }
+}
 
 impl StoreCfg {
     fn of(c: &BoxConfig) -> Option<StoreCfg> {
@@ -326,10 +356,16 @@ impl StoreCfg {
             StoreCfg::DistributedSql(c) => Some(match c.flavor {
                 DsqlFlavor::Yugabyte { .. } => "yugabyte",
                 DsqlFlavor::Tidb { .. } => "tidb",
+                DsqlFlavor::Vitess {} => "vitess",
+                DsqlFlavor::Cockroachdb {} => "cockroachdb",
+                DsqlFlavor::Aurora {} => "aurora",
+                DsqlFlavor::AuroraDsql {} => "aurora_dsql",
+                DsqlFlavor::Spanner { .. } => "spanner",
             }),
             StoreCfg::Nosql(c) => Some(match c.flavor {
                 NosqlFlavor::Dynamodb { .. } => "dynamodb",
                 NosqlFlavor::CassandraLwt { .. } => "cassandra_lwt",
+                NosqlFlavor::AerospikeAp {} => "aerospike_ap",
             }),
             StoreCfg::CacheKv(c) => Some(match c.flavor {
                 KvFlavor::Valkey => "valkey",
@@ -354,6 +390,10 @@ impl StoreCfg {
             StoreCfg::Postgres(c) => &c.replication,
             StoreCfg::Mysql(c) => &c.replication,
             StoreCfg::CacheKv(c) => &c.replication,
+            StoreCfg::DistributedSql(DistributedSqlConfig {
+                flavor: DsqlFlavor::Aurora {},
+                ..
+            }) => &AURORA_READER,
             StoreCfg::DistributedSql(_) | StoreCfg::Nosql(_) => &NO_REPLICATION,
         }
     }
@@ -390,7 +430,12 @@ pub struct CheckoutTopo {
     pub cfg: CheckoutConfig,
     /// The resolved stock store.
     pub store: usize,
+    /// The payment box: linked directly, or through the order saga.
     pub payment: Option<usize>,
+    /// Index into `Topology::sagas` of the order saga that pays for this checkout.
+    pub saga: Option<usize>,
+    /// The payment retry policy in force: the saga's, else `cfg.payment_retry`.
+    pub payment_retry: RetryPolicy,
     /// The SQL/NoSQL store its pool connects to: the order store, or the stock store when it
     /// is not a kv. `None` for kv stock with only a queue.
     pub db: Option<usize>,
@@ -400,9 +445,17 @@ pub struct CheckoutTopo {
 }
 
 #[derive(Clone, Debug)]
+pub struct SagaTopo {
+    pub box_ix: usize,
+    pub cfg: OrderSagaConfig,
+}
+
+#[derive(Clone, Debug)]
 pub struct LbTopo {
     pub box_ix: usize,
     pub algorithm: LbAlgorithm,
+    /// `max_conn_per_backend`: in-flight cap per target; excess requests queue at the LB.
+    pub max_conn: Option<u32>,
     /// Link declaration order; a checkout contributes each replica, a nested LB one target.
     pub targets: Vec<Target>,
 }
@@ -505,6 +558,7 @@ pub struct Topology {
     /// Equals `stock_store` unless the stock store is a kv.
     pub order_store: usize,
     pub payments: Vec<(usize, PaymentConfig)>,
+    pub sagas: Vec<SagaTopo>,
     pub lbs: Vec<LbTopo>,
     pub poolers: Vec<PoolerTopo>,
     pub queues: Vec<QueueTopo>,
@@ -708,11 +762,15 @@ fn fronts(f: PoolerFlavor, up: &BoxConfig) -> bool {
         (PoolerFlavor::Pgbouncer, BoxConfig::Postgres(_))
         | (PoolerFlavor::Proxysql, BoxConfig::Mysql(_))
         | (PoolerFlavor::RdsProxy, BoxConfig::Postgres(_) | BoxConfig::Mysql(_)) => true,
-        (PoolerFlavor::Pgbouncer, BoxConfig::DistributedSql(c)) => {
-            matches!(c.flavor, DsqlFlavor::Yugabyte { .. })
-        }
+        (PoolerFlavor::Pgbouncer, BoxConfig::DistributedSql(c)) => matches!(
+            c.flavor,
+            DsqlFlavor::Yugabyte { .. } | DsqlFlavor::Cockroachdb {} | DsqlFlavor::Aurora {}
+        ),
         (PoolerFlavor::Proxysql, BoxConfig::DistributedSql(c)) => {
-            matches!(c.flavor, DsqlFlavor::Tidb { .. })
+            matches!(c.flavor, DsqlFlavor::Tidb { .. } | DsqlFlavor::Vitess {})
+        }
+        (PoolerFlavor::RdsProxy, BoxConfig::DistributedSql(c)) => {
+            matches!(c.flavor, DsqlFlavor::Aurora {})
         }
         _ => false,
     }
@@ -726,6 +784,7 @@ pub(crate) enum FaultTag {
     Kill,
     Restart,
     Failover,
+    Partition,
 }
 
 impl FaultTag {
@@ -737,6 +796,7 @@ impl FaultTag {
             FaultKind::Kill { .. } => FaultTag::Kill,
             FaultKind::Restart { .. } => FaultTag::Restart,
             FaultKind::Failover {} => FaultTag::Failover,
+            FaultKind::Partition { .. } => FaultTag::Partition,
         }
     }
     fn name(self) -> &'static str {
@@ -747,11 +807,12 @@ impl FaultTag {
             FaultTag::Kill => "kill",
             FaultTag::Restart => "restart",
             FaultTag::Failover => "failover",
+            FaultTag::Partition => "partition",
         }
     }
 }
 
-use FaultTag::{Down, Failover, Kill, Latency, Pause, Restart};
+use FaultTag::{Down, Failover, Kill, Latency, Partition, Pause, Restart};
 const STORE_FAULTS: &[FaultTag] = &[Latency, Down, Pause, Kill, Restart];
 const KV_STOCK_FAULTS: &[FaultTag] = &[Latency, Down, Pause, Kill, Restart, Failover];
 
@@ -768,6 +829,14 @@ pub(crate) const FAULT_TABLE: &[(Role, &[Kind], &[FaultTag])] = &[
         STORE_FAULTS,
     ),
     (Role::StockStore, &[Kind::CacheKv], KV_STOCK_FAULTS),
+    // Aurora, and Postgres with replicas (checked in `validate`): the primary fails over
+    (
+        Role::StockStore,
+        &[Kind::DistributedSql, Kind::Postgres],
+        &[Failover],
+    ),
+    // Aerospike only (checked in `validate`): the AP cluster splits
+    (Role::StockStore, &[Kind::Nosql], &[Partition]),
     (Role::OrderStore, DB, STORE_FAULTS),
     (Role::PaymentProvider, &[Kind::Payment], STORE_FAULTS),
     (Role::RatelimitBackend, &[Kind::CacheKv], STORE_FAULTS),
@@ -941,6 +1010,15 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
         }
         if out(i, Role::PaymentProvider).len() > 1 {
             return Err(format!("{}: at most one payment_provider link", id(i)));
+        }
+        if out(i, Role::Saga).len() > 1 {
+            return Err(format!("{}: at most one saga link", id(i)));
+        }
+        if has(i, Role::Saga) && has(i, Role::PaymentProvider) {
+            return Err(format!(
+                "{}: a saga link and a payment_provider link both pay; pick one",
+                id(i)
+            ));
         }
     }
 
@@ -1150,6 +1228,33 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
         }
     }
 
+    // 9b. Order sagas (the saga's retry policy replaces the checkout's `payment_retry`).
+    for i in of_kind(Kind::OrderSaga) {
+        if out(i, Role::PaymentProvider).len() != 1 {
+            return Err(format!(
+                "{}: needs exactly one payment_provider link",
+                id(i)
+            ));
+        }
+        let owners: Vec<usize> = (0..n)
+            .filter(|&c| out(c, Role::Saga).contains(&i))
+            .collect();
+        if owners.is_empty() {
+            return Err(format!("{}: needs a checkout saga link", id(i)));
+        }
+        for c in owners {
+            if let BoxConfig::Checkout(co) = &boxes[c].config
+                && co.payment_retry != no_retry()
+            {
+                return Err(format!(
+                    "{}: payment_retry must stay at its default; {} sets the retry policy",
+                    id(c),
+                    id(i)
+                ));
+            }
+        }
+    }
+
     // 10. Reservation expiry.
     for i in of_kind(Kind::ReservationExpiry) {
         if !has(i, Role::OrderStore) || !has(i, Role::StockStore) {
@@ -1179,6 +1284,18 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
                 "{}: strategy {tag} not supported by {}",
                 id(i),
                 cap.name()
+            ));
+        }
+        if matches!(
+            cfg.strategy(),
+            StockStrategy::KvDecr {
+                on_zero: OnZero::SoldOut
+            }
+        ) && cfg.flavor_name() != Some("memcached")
+        {
+            return Err(format!(
+                "{}: on_zero sold_out applies to memcached only (valkey and redis go negative)",
+                id(i)
             ));
         }
         let iso = cfg.isolation();
@@ -1310,14 +1427,39 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
                     role_name(f.target)
                 ));
             }
-            if tag == FaultTag::Failover
+            if tag == FaultTag::Partition
                 && !matches!(
                     &boxes[t].config,
-                    BoxConfig::CacheKv(c) if matches!(c.replication, Replication::Async { .. })
+                    BoxConfig::Nosql(NosqlConfig {
+                        flavor: NosqlFlavor::AerospikeAp {},
+                        ..
+                    })
                 )
             {
                 return Err(format!(
-                    "scenario: failover of {} needs replication async",
+                    "scenario: partition of {} needs an aerospike_ap store",
+                    id(t)
+                ));
+            }
+            if tag == FaultTag::Failover
+                && !matches!(
+                    &boxes[t].config,
+                    BoxConfig::CacheKv(c) if c.replication.parts().is_some()
+                )
+                && !matches!(
+                    &boxes[t].config,
+                    BoxConfig::Postgres(c) if c.replication.parts().is_some()
+                )
+                && !matches!(
+                    &boxes[t].config,
+                    BoxConfig::DistributedSql(DistributedSqlConfig {
+                        flavor: DsqlFlavor::Aurora {},
+                        ..
+                    })
+                )
+            {
+                return Err(format!(
+                    "scenario: failover of {} needs a replicated cache_kv, a replicated postgres or an aurora store",
                     id(t)
                 ));
             }
@@ -1342,7 +1484,9 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
                 }
                 start + u64::from(duration_ms)
             }
-            FaultKind::Down { duration_ms } | FaultKind::Pause { duration_ms } => {
+            FaultKind::Down { duration_ms }
+            | FaultKind::Partition { duration_ms }
+            | FaultKind::Pause { duration_ms } => {
                 if duration_ms == 0 {
                     return Err(format!("fault {i}: {} needs duration_ms > 0", tag.name()));
                 }
@@ -1375,7 +1519,8 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
                         "fault {i}: at_ms and duration_ms must be ≤ {MAX_FAULT_MS}"
                     ));
                 }
-                start
+                // an SQL primary's outage lasts up to the window's end
+                start + failover_window_ms(&boxes[targets[0]].config).map_or(0, |w| w.1)
             }
         };
         for (prev_ix, (prev_role, prev_targets, prev_s, prev_e)) in fault_windows.iter().enumerate()
@@ -1485,6 +1630,7 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
         stock_store: st(stock),
         order_store: st(order),
         payments: vec![],
+        sagas: vec![],
         lbs: vec![],
         poolers: vec![],
         queues: vec![],
@@ -1499,26 +1645,45 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
     };
     for (i, b) in boxes.iter().enumerate() {
         match &b.config {
-            BoxConfig::Checkout(cfg) => topo.checkouts.push(CheckoutTopo {
+            BoxConfig::Checkout(cfg) => {
+                let saga = first(i, Role::Saga);
+                topo.checkouts.push(CheckoutTopo {
+                    box_ix: i,
+                    cfg: cfg.clone(),
+                    store: st(stock),
+                    payment: first(i, Role::PaymentProvider)
+                        .or_else(|| saga.and_then(|s| first(s, Role::PaymentProvider)))
+                        .map(slot_of),
+                    saga: saga.map(|s| of_kind(Kind::OrderSaga).position(|x| x == s).unwrap()),
+                    payment_retry: match &boxes[saga.unwrap_or(i)].config {
+                        BoxConfig::OrderSaga(c) => c.retry.clone(),
+                        _ => cfg.payment_retry.clone(),
+                    },
+                    db: checkout_db(i).map(st),
+                    pooler: [
+                        first(i, Role::OrderStore),
+                        first(i, Role::StockStore).filter(|_| !kv_stock),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .find_map(pooler_of),
+                    queue: first(i, Role::QueueProducer).map(slot_of),
+                    lock_backend: first(i, Role::LockBackend).map(st),
+                });
+            }
+            BoxConfig::OrderSaga(cfg) => topo.sagas.push(SagaTopo {
                 box_ix: i,
                 cfg: cfg.clone(),
-                store: st(stock),
-                payment: first(i, Role::PaymentProvider).map(slot_of),
-                db: checkout_db(i).map(st),
-                pooler: [
-                    first(i, Role::OrderStore),
-                    first(i, Role::StockStore).filter(|_| !kv_stock),
-                ]
-                .into_iter()
-                .flatten()
-                .find_map(pooler_of),
-                queue: first(i, Role::QueueProducer).map(slot_of),
-                lock_backend: first(i, Role::LockBackend).map(st),
             }),
             BoxConfig::Payment(c) => topo.payments.push((i, c.clone())),
-            BoxConfig::LoadBalancer { algorithm } => topo.lbs.push(LbTopo {
+            BoxConfig::LoadBalancer {
+                algorithm,
+                max_conn_per_backend,
+                ..
+            } => topo.lbs.push(LbTopo {
                 box_ix: i,
                 algorithm: *algorithm,
+                max_conn: *max_conn_per_backend,
                 targets: http[i].iter().flat_map(|&t| target(t)).collect(),
             }),
             BoxConfig::ConnectionPooler(cfg) => topo.poolers.push(PoolerTopo {
@@ -1580,12 +1745,27 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
                 .iter()
                 .filter_map(|&i| store_ix[resolve(i)])
                 .collect();
+            // the flow engine has no failover draw: an SQL failover is an outage of the mean of
+            // its window (`AURORA_FAILOVER_MS`, `PG_FAILOVER_MS`)
+            let window = targets
+                .iter()
+                .find_map(|&i| failover_window_ms(&boxes[i].config));
+            let kind = match window {
+                Some((lo, hi))
+                    if engine == EngineKind::Flow && f.kind == FaultKind::Failover {} =>
+                {
+                    FaultKind::Down {
+                        duration_ms: ((lo + hi) / 2) as u32,
+                    }
+                }
+                _ => f.kind.clone(),
+            };
             FaultTopo {
                 fault: f.clone(),
                 targets,
                 at_ns: u64::from(f.at_ms) * 1_000_000,
                 stores,
-                kind: f.kind.clone(),
+                kind,
             }
         })
         .collect();

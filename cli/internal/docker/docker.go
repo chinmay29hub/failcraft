@@ -279,6 +279,11 @@ func (c Client) ComposeKill(ctx context.Context, project string, services ...str
 	return c.compose(ctx, project, "kill", append([]string{"-s", "SIGKILL"}, services...)...)
 }
 
+// ComposeRemove stops and removes the named services' containers and their anonymous volumes; ComposeUp makes a fresh one.
+func (c Client) ComposeRemove(ctx context.Context, project string, services ...string) error {
+	return c.compose(ctx, project, "rm", append([]string{"-f", "-s", "-v"}, services...)...)
+}
+
 // ComposeStart starts the named services' existing containers again.
 func (c Client) ComposeStart(ctx context.Context, project string, services ...string) error {
 	return c.compose(ctx, project, "start", services...)

@@ -55,3 +55,34 @@ func TestCPUAutoscalerWithoutRequestKeepsFixedReplicas(t *testing.T) {
 		t.Fatalf("fixed deployment replicas: %v", dep.Spec.Replicas)
 	}
 }
+
+func TestQueueLagRendersKEDAScaledObject(t *testing.T) {
+	d := preset(t, "8")
+	dep := preset(t, "11")
+	d["boxes"] = append(d["boxes"].([]any), box(dep, "dep"), map[string]any{
+		"id": "scale", "kind": "autoscaler", "min_replicas": 0, "max_replicas": 4, "scale_down_window_ms": 300000,
+		"metric": map[string]any{"kind": "queue_lag", "lag_threshold": 10, "activation_lag_threshold": 1,
+			"allow_idle_consumers": false, "polling_interval_ms": 1500, "cooldown_ms": 30000},
+	})
+	box(d, "dep")["id"] = "wdep"
+	d["links"] = append(d["links"].([]any),
+		map[string]any{"from": "wdep", "to": "worker", "role": "manages"},
+		map[string]any{"from": "scale", "to": "wdep", "role": "scales"})
+	ms := mustRender(t, d)
+	dp := find[*appsv1.Deployment](t, ms, "Deployment", "worker")
+	so := find[map[string]any](t, ms, "ScaledObject", "worker")
+	spec := so["spec"].(map[string]any)
+	trig := spec["triggers"].([]any)[0].(map[string]any)
+	md := trig["metadata"].(map[string]any)
+	if dp.Spec.Replicas != nil || so["apiVersion"] != "keda.sh/v1alpha1" || spec["minReplicaCount"] != int64(0) ||
+		spec["maxReplicaCount"] != int64(4) || spec["pollingInterval"] != int64(2) || spec["cooldownPeriod"] != int64(30) ||
+		spec["scaleTargetRef"].(map[string]any)["name"] != "worker" || trig["type"] != "rabbitmq" ||
+		md["queueName"] != "orders" || md["value"] != "10" || md["activationValue"] != "1" || md["hostFromEnv"] != "FAILCRAFT_AMQP" {
+		t.Fatalf("scaled object %v, deployment replicas %v", so, dp.Spec.Replicas)
+	}
+	for _, m := range ms {
+		if m.Kind == "HorizontalPodAutoscaler" && m.Name == "worker" {
+			t.Fatal("KEDA worker also got an HPA")
+		}
+	}
+}

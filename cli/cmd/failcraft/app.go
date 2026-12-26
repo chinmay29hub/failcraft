@@ -24,12 +24,18 @@ type app struct {
 	interactive bool
 	docker      docker.Client
 	// migrate prepares the stock database of a fresh stack; tests replace it.
-	migrate func(ctx context.Context, superDSN, appPassword string) error
+	migrate      func(ctx context.Context, superDSN, appPassword string) error
+	migrateMySQL func(ctx context.Context, tech, rootDSN, appPassword string) error
+	migrateDist  func(ctx context.Context, tech, adminDSN, appPassword string) error
 	// lookup resolves --postgres hosts; inspectOwn, migrateOwn and purgeOwn reach an own instance. Tests replace them.
 	lookup     flashsale.Lookup
 	inspectOwn func(ctx context.Context, o flashsale.OwnPostgres) (flashsale.OwnFacts, error)
 	migrateOwn func(ctx context.Context, o flashsale.OwnPostgres) error
 	purgeOwn   func(ctx context.Context, o flashsale.OwnPostgres) error
+	// the same for --mysql
+	inspectOwnMySQL func(ctx context.Context, o flashsale.OwnMySQL) (flashsale.OwnMySQLFacts, error)
+	migrateOwnMySQL func(ctx context.Context, o flashsale.OwnMySQL) error
+	purgeOwnMySQL   func(ctx context.Context, o flashsale.OwnMySQL) error
 	// engine returns the WASI engine, compiled on first use; nil means the default (embedded) one.
 	engine func(context.Context) (*engine.Engine, error)
 	// kube reaches failcraft's kind cluster on the Kubernetes target; nil fields mean the real thing.
@@ -55,17 +61,23 @@ func (a *app) eng(ctx context.Context) (*engine.Engine, error) {
 func newApp() *app {
 	fi, err := os.Stdin.Stat()
 	return &app{
-		in:          os.Stdin,
-		out:         os.Stdout,
-		errOut:      os.Stderr,
-		interactive: err == nil && fi.Mode()&os.ModeCharDevice != 0,
-		docker:      docker.Client{Exec: docker.SystemExec},
-		migrate:     flashsale.Migrate,
-		lookup:      flashsale.SystemLookup,
-		inspectOwn:  flashsale.InspectOwn,
-		migrateOwn:  flashsale.MigrateOwn,
-		purgeOwn:    flashsale.PurgeOwn,
-		engine:      func(context.Context) (*engine.Engine, error) { return defaultEngine() },
+		in:           os.Stdin,
+		out:          os.Stdout,
+		errOut:       os.Stderr,
+		interactive:  err == nil && fi.Mode()&os.ModeCharDevice != 0,
+		docker:       docker.Client{Exec: docker.SystemExec},
+		migrate:      flashsale.Migrate,
+		migrateMySQL: flashsale.MigrateMySQLTech,
+		migrateDist:  flashsale.MigrateDistributedPG,
+		lookup:       flashsale.SystemLookup,
+		inspectOwn:   flashsale.InspectOwn,
+		migrateOwn:   flashsale.MigrateOwn,
+		purgeOwn:     flashsale.PurgeOwn,
+
+		inspectOwnMySQL: flashsale.InspectOwnMySQL,
+		migrateOwnMySQL: flashsale.MigrateOwnMySQL,
+		purgeOwnMySQL:   flashsale.PurgeOwnMySQL,
+		engine:          func(context.Context) (*engine.Engine, error) { return defaultEngine() },
 	}
 }
 
