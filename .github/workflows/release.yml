@@ -1,0 +1,124 @@
+# Release pipeline. Manual by design: you publish a GitHub release (Releases > Draft a new release,
+# new tag like v0.1.0, "Publish release") and this workflow builds and attaches everything to it.
+# Pushes to main never release anything. Cosign signs with this workflow's identity at refs/tags/v*,
+# which is what install.sh verifies, so it only runs for a published release.
+name: release
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  check-tag:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.t.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.ref_name }}
+          persist-credentials: false
+      - id: t
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          v=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
+          [ "$TAG" = "v$v" ] || { echo "tag $TAG does not match engine version v$v in Cargo.toml" >&2; exit 1; }
+          test -d "testdata/goldens/released/$v" || { echo "engine $v has no frozen goldens: run make freeze-goldens" >&2; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  services-image:
+    needs: check-tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    outputs:
+      ref: ${{ steps.ref.outputs.ref }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.check-tag.outputs.tag }}
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Lowercase the owner (GHCR requires it)
+        run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: services
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ghcr.io/${{ env.OWNER }}/failcraft-services:${{ needs.check-tag.outputs.tag }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.licenses=Apache-2.0
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - id: ref
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          ref="ghcr.io/${OWNER}/failcraft-services@${DIGEST}"
+          cosign sign --yes "$ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+  goreleaser:
+    needs: [check-tag, services-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.check-tag.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: engine version is frozen
+        run: test -d "testdata/goldens/released/$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)"
+      - uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
+        with:
+          toolchain: "1.99.1"
+          targets: wasm32-unknown-unknown, wasm32-wasip1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install wasm-bindgen-cli (version from Cargo.lock)
+        run: |
+          v=$(awk '/^name = "wasm-bindgen"$/ {f=1; next} f && /^version = / {gsub(/"/,"",$3); print $3; exit}' Cargo.lock)
+          cargo install wasm-bindgen-cli --locked --version "$v"
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: cli/go.sum
+      - run: make cli-assets
+      - name: Pack engine archive assets
+        env:
+          TAG: ${{ needs.check-tag.outputs.tag }}
+        run: node scripts/engine-archive.mjs pack dist-engine --base "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/"
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
+        with:
+          version: v2.20.3
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          FAILCRAFT_SERVICES_REF: ${{ needs.services-image.outputs.ref }}

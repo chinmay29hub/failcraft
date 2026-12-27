@@ -1,0 +1,42 @@
+---
+kind: bot_filter
+title: "Bot filter / WAF"
+category: edge
+summary: "Scores requests and denies, tarpits or challenges suspected bots, trading catch rate against false positives."
+real_default: "CrowdSec 1.8"
+real_alternatives: ["ModSecurity + OWASP CRS 4.25 LTS", "Coraza via HAProxy", "Anubis (proof of work)"]
+model_only: false
+available_from: "P2c"
+sources:
+  - title: "Research: edge and traffic layer"
+    url: "research/2026-11-29-tech-edge.md"
+  - title: "ModSecurity (OWASP)"
+    url: "https://github.com/owasp-modsecurity/ModSecurity"
+---
+
+## What it models
+
+- Bot-score thresholds. Reference bands from vendors: Cloudflare scores 1 to 99, Akamai 0 to 100, with action bands (deny, tarpit, slow, challenge).
+- False positives: real buyers blocked or challenged.
+- Challenge-induced abandonment: buyers who give up when challenged.
+- Tarpit: slowing suspected bots rather than rejecting them.
+
+## Settings
+
+- `tech` (optional, `crowdsec` default or `modsecurity`): the real filter for real mode; the model ignores it.
+- `inspect_time` (Dist, ns): per-request inspection latency.
+- `detect_prob` (f64, `0..=1`): probability a bot identity is flagged.
+- `false_positive_prob` (f64, `0..=1`): probability a human identity is falsely flagged.
+- `action` (tagged union on `kind`): `deny`, `challenge` (`abandon_prob` f64, `solve_time` Dist ns), or `tarpit` (`delay_ms` u32 ms).
+
+## Failure modes
+
+- Threshold too aggressive: humans challenged, abandonment rises, conversions fall.
+- Threshold too lenient: bots pass, the fairness and per-user-limit checks fail.
+- Filtering after the draw instead of before it wastes lottery entries on bots (see the lottery box).
+
+## Real mode
+
+Default: **CrowdSec 1.8** (MIT; IP reputation, WAF and bot challenge). Alternatives: ModSecurity with OWASP CRS 4.25 LTS (ModSecurity is not end of life; it moved to OWASP, v3.0.17 as of 2026-09), Coraza via HAProxy, Anubis. Included in the lean compose edge estimate (about 0.6 to 0.9 GB with Varnish, OpenResty and Redis; estimate, measure with `docker stats`).
+
+## Sources

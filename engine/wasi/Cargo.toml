@@ -1,0 +1,10 @@
+[package]
+name = "failcraft-engine-wasi"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+failcraft-registry = { path = "../registry" }
+failcraft-schema = { path = "../../schema" }
+serde_json.workspace = true

@@ -1,0 +1,54 @@
+---
+kind: autoscaler
+title: "Autoscaler"
+category: kubernetes
+summary: "Applies the exact Horizontal Pod Autoscaler rules, or KEDA on queue lag, including the lead time before new capacity serves traffic."
+real_default: "HPA + metrics-server"
+real_alternatives: ["KEDA", "VPA (model only)", "Cluster Autoscaler (model only)", "Karpenter (model only)"]
+model_only: false
+available_from: "P2d"
+sources:
+  - title: "Kubernetes: Horizontal Pod Autoscaling"
+    url: "https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/"
+  - title: "KEDA Apache Kafka scaler"
+    url: "https://keda.sh/docs/2.21/scalers/apache-kafka/"
+  - title: "Research: compute, orchestration, resilience"
+    url: "research/2026-11-29-tech-compute.md"
+  - title: "Shopify blueprint (Logz.io)"
+    url: "https://logz.io/blog/scaling-platform-engineering-shopify-blueprint/"
+---
+
+## What it models
+
+HPA, modelled exactly:
+
+- A 15 s control loop and 10% tolerance.
+- Scale-up with no stabilisation, at most the larger of +100% or +4 pods per 15 s.
+- Scale-down uses the maximum recommendation over a 300 s window.
+- Unready pods count as 0% on scale-up.
+- No resource requests means HPA is inert.
+- The Resource metric sums all containers (sidecars dilute it); ContainerResource does not.
+- metrics-server scrapes every 15 s.
+
+KEDA on Kafka lag: replicas capped at the partition count unless `allowIdleConsumers`; `lagThreshold` 10; cold start when scaling from zero.
+
+Capacity lead time is metric age (at least 15 s) plus loop wait (up to 15 s) plus pod startup (scheduling, image pull, app init or JIT warm-up, readiness).
+
+## Settings
+
+- `min_replicas`: minimum desired pod replicas (default `4`, u32, replicas)
+- `max_replicas`: maximum desired pod replicas (default `40`, u32, replicas)
+- `metric`: scaling target (`cpu` with `target_pct` default `70` and `source` `resource` or `container_resource`; or `queue_lag` KEDA scaler with `lag_threshold`, `allow_idle_consumers`, `polling_interval_ms`, and `cooldown_ms`)
+- `scale_down_window_ms`: stabilisation window for scale-down recommendations (default `300000`, u32, ms)
+
+## Failure modes
+
+- A spike is over before new pods are ready; autoscaling does not help a flash sale. Shopify reportedly disables default autoscaling for BFCM and over-provisions instead (secondary source only, Logz.io; unverified).
+- Sidecar CPU dilutes the Resource metric, delaying scale-up.
+- Scaling out hammers a downstream store with connections.
+
+## Real mode
+
+Default: HPA plus metrics-server (about 50 MB). Alternative: KEDA (CNCF graduated; about 0.2 to 0.3 GB, estimate). VPA, Cluster Autoscaler and Karpenter are model only. Kubernetes target only; elsewhere model only.
+
+## Sources

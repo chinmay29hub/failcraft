@@ -1,0 +1,63 @@
+---
+title: Run locally
+description: Real mode runs a design on real software on your machine. It is in development.
+---
+
+<Callout title="In development">
+  The `failcraft` command line tool is not released yet. This page describes what real mode will do.
+</Callout>
+
+## What real mode will do
+
+1. Check that Docker is available, then show which services your design needs, how much will be downloaded the first time, and the RAM needed compared with the RAM free. It asks you to confirm.
+2. Start only the services the design needs, wait until they are healthy, and open a local UI on your machine.
+3. Run the scenario. Real traffic hits real services, and the UI shows live metrics, events and correctness checks from real data.
+4. Compare the real run with the modelled prediction to see how accurate the model was.
+5. Optionally calibrate the model with what was measured, then export the run file and open it on the live site to share it.
+6. Stop everything when you are done. Stopping can also delete the data, and a separate step removes the downloaded images.
+
+Command names may change before release.
+
+## Targets
+
+- **Docker** (the default).
+- **Your own local instances,** through connection strings.
+- **Local Kubernetes:** Failcraft creates a kind cluster or uses an existing local cluster.
+
+Not every technology runs on every target. See the [real-mode catalogue](/docs/real-catalogue).
+
+## Safety
+
+- Local targets only. Failcraft never runs against production or UAT systems.
+- Own instances must be on localhost or a private address. Failcraft creates its own schema or database and never touches other data.
+- It shows what it will create and asks you to confirm before creating anything.
+- Cleanup with purge deletes the data Failcraft created.
+- No telemetry and no accounts.
+
+## Open a real run on the site
+
+Run `failcraft export latest`. In the workspace, open **Runs**, choose **Import file**, and select the exported `.failcraft-run.json.gz` file. Imported real runs are labelled *measured (real)* and can be compared with modelled runs in **Compare**.
+
+## Calibrate
+
+`failcraft calibrate` measures the stack that is up, including a stack that uses your own Postgres instance.
+
+```bash
+failcraft calibrate
+failcraft calibrate --quick
+failcraft run --profile <id>
+```
+
+Use `--quick` for fewer samples. The command prints the saved profile’s ID and file path. Import that file in the workspace’s **Calibration** tab and choose **Apply to design** to use its Postgres settings in the model.
+
+## Run the site from source
+
+```bash
+git clone https://github.com/chinmay29hub/failcraft
+cd failcraft
+make setup
+make engine-assets
+pnpm --filter @failcraft/web dev
+```
+
+See [CONTRIBUTING.md](https://github.com/chinmay29hub/failcraft/blob/main/CONTRIBUTING.md) for the full setup.

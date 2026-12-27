@@ -1,0 +1,49 @@
+---
+title: Concepts
+description: The words Failcraft uses, where its numbers come from, and how results are checked.
+---
+
+## Core concepts
+
+| Concept                | Meaning                                                                                                                                                  |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Simulation**         | A world with its own domain and smart boxes, e.g. FlashSale Lab.                                                                                         |
+| **Smart box**          | A component on the diagram (Postgres, Kafka, waiting room…). It has an exact model, a flow model, UI metadata and, if possible, a real-mode counterpart. |
+| **Design**             | A diagram: boxes, connections and box settings. Starts from a preset and can be edited.                                                                  |
+| **Scenario**           | The situation: stock, buyers, arrival pattern, buyer behaviour, fault timeline.                                                                          |
+| **Run**                | One execution of design + scenario + seed, in one mode: exact, flow or real.                                                                             |
+| **Seed**               | Fixes all randomness, so runs replay exactly.                                                                                                            |
+| **Profile**            | Calibration numbers (service times, capacities) used by the models. They come from defaults or from calibration against real runs.                       |
+| **Correctness checks** | Invariants evaluated after (and during) every run.                                                                                                       |
+| **Story**              | A documented real incident tied to a preset and scenario, with sources.                                                                                  |
+
+## Where numbers come from
+
+Every number shows where it came from. Failcraft never presents a modelled number as a real benchmark.
+
+- **Exact (modelled):** the exact engine tracks every request, for up to about 1M buyers per run.
+- **Estimated (flow):** the flow engine handles giant scale, such as peak-sale traffic. Its results are estimates with stated uncertainty.
+- **Measured (real):** real mode runs the design on real software on your machine and measures it.
+
+## Correctness checks
+
+Checks are computed from ground truth in the model. In real mode they are computed from the request ledger plus final database state.
+
+| Check                      | Definition                                                                                                                                                            |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Oversold                   | Units in confirmed orders minus available stock (initial + replenished), floored at 0, per SKU                                                                        |
+| Undersold (false sold-out) | "Sold out" rejections issued while stock was actually available. In real mode, estimated as min(units unsold at end, sold-out rejections) and labelled as an estimate |
+| Duplicate orders           | More than one confirmed order for one idempotency key / purchase intent                                                                                               |
+| Per-user limit             | Buyers holding more than the limit                                                                                                                                    |
+| Payment ↔ order match         | Captured payments with no order; confirmed orders with no successful payment; double captures                                                                         |
+| Fairness                   | Share of successful buyers whose first-arrival rank fell within the first _stock_ unique arrivals                                                                     |
+
+Each failing check keeps the IDs of the minimal events that caused it. In the exact engine these are exact. Flow-engine checks are estimates.
+
+## Determinism
+
+The same design, scenario, seed and engine version give identical results in every browser and in the command line tool.
+
+## Design presets
+
+A design preset is a ready-made starting design, ordered from worst to best. Each one teaches a specific failure or fix, and you can edit it once it is open. See the [presets](/scenarios/#presets) in the scenario library.

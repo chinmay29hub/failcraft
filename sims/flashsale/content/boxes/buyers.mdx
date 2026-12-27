@@ -1,0 +1,52 @@
+---
+kind: buyers
+title: "Buyers"
+category: traffic
+summary: "The anchor box for demand: arrival pattern, double-clicks, think time and client retries that hit the design."
+real_default: "Failcraft traffic generator"
+real_alternatives: []
+model_only: false
+available_from: "P2a"
+sources:
+  - title: "AWS Builders' Library: timeouts, retries and backoff with jitter"
+    url: "https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/"
+---
+
+## What it models
+
+- Arrivals from a pattern (spike, uniform, waves). Arrival rank follows arrival order, ties broken by buyer id.
+- Optional double-click: a second request with the **same idempotency key** after a delay.
+- Think time, drawn from a distribution.
+- Client-side retries on errors and timeouts. "Sold out" stops the buyer and is never retried.
+- Buyer draws never depend on the design (common random numbers), so two designs see identical demand.
+
+Later phases add refresh storms, abandonment and client clock skew (Flipkart x Xiaomi 2014, per the spec).
+
+## Settings
+
+The buyers box carries no fields of its own. Traffic lives in the scenario, in `BuyersSpec`:
+
+- `count` (u32, at most 5,000,000)
+- `arrival`: `spike{window_ms}`, `uniform{window_ms}` or `waves{count, window_ms, gap_ms}` (integer ms)
+- `double_click_prob` (f64, 0 to 1)
+- `double_click_delay` (Dist, ns)
+- `think_time` (Dist, ns)
+- `retry` (RetryPolicy: `max_attempts` and `backoff`, one of `none`, `fixed{ms}`, `exponential{base_ms, cap_ms}`, `full_jitter{base_ms, cap_ms}`, or `decorrelated_jitter{base_ms, cap_ms}`)
+- `refresh` (optional `Refresh`): `{ after_ms, max }` (ms, count `<= 10`) periodic manual refresh retries while waiting.
+- `patience_ms` (optional u32, ms, `> 0`): abandon deadline measured from `first_send`.
+
+When `scenario.sale` is set (`{ start_ms, clock_skew_max_ms }`), clients hold until `start_ms - skew`, where `skew` is bounded by `clock_skew_max_ms` (ms).
+
+Exactly one buyers box is allowed per design.
+
+## Failure modes
+
+- Retries multiply across layers: five layers of three attempts each give 3^5 = 243x load at the bottom layer (AWS Builders' Library). Watch `retries_total` and checkout queue depth.
+- Double-clicks with idempotency off produce duplicate orders (the `duplicate_orders` check fails).
+- Retries with no backoff, or backoff without jitter, can synchronise into waves; jitter exists to spread them (AWS Builders' Library).
+
+## Real mode
+
+Default: the Failcraft traffic generator (Go). It takes the buyer schedule from the engine with the same seed, schedules open-model (latency measured from the intended send time, avoiding coordinated omission), keeps a per-request ledger and HDR histograms, and runs outside the cluster under test. It fails the run rather than silently dropping requests. No alternatives are shipped.
+
+## Sources

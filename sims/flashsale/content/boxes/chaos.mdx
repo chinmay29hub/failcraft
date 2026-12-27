@@ -1,0 +1,43 @@
+---
+kind: chaos
+title: "Chaos / fault injection"
+category: kubernetes
+summary: "Injects pod kills, network latency, loss, resets and partitions at scheduled times against roles in the design."
+real_default: "Toxiproxy"
+real_alternatives: ["Chaos Mesh 2.8 (Kubernetes only)", "Chaos Toolkit (later)"]
+model_only: false
+available_from: "P2d"
+sources:
+  - title: "Research: compute, orchestration, resilience"
+    url: "research/2026-11-29-tech-compute.md"
+  - title: "Research notes: platform tooling"
+    url: "research/2026-11-29-research-notes.md"
+  - title: "Toxiproxy: TCP proxy for simulating network conditions"
+    url: "https://github.com/Shopify/toxiproxy"
+  - title: "Chaos Mesh documentation"
+    url: "https://chaos-mesh.org/docs/"
+---
+
+## What it models
+
+- Pod kill, network latency, loss, reset, and partitions.
+- A **fault timeline**: faults scheduled at virtual times, such as "Postgres failover at t = 5 s" or "worker crash at t = 3 s".
+- Faults target roles (for example the stock store), not box instances, so one timeline applies to both designs being compared.
+
+The scenario `faults` field and this box are planned.
+
+## Settings
+
+- `target`: link role targeted by the fault (`stock_store`, `order_store`, `payment_provider`, `manages`, or HTTP ingress; default `stock_store`)
+- `at_ms`: virtual start time of the fault event (default `20000`, u32, ms)
+- `fault`: fault variant (`pod_kill` with `count`; `latency` default `40000` ms adding `2s`; `loss` with `duration_ms` and `prob`; `reset` with `duration_ms` and `prob`; or `partition` with `duration_ms`)
+
+## Failure modes
+
+What you see depends on the fault: latency on the payment role grows checkout pool wait; a store failover drops in-flight work (and async-replicated commits); a worker crash exercises redelivery and idempotency.
+
+## Real mode
+
+Default: **Toxiproxy** (TCP proxy; REST on port 8474) on all targets, with the CLI wiring service connections through proxies, plus Docker pause, kill and restart. Advanced: netem via a NET_ADMIN sidecar. Alternative: **Chaos Mesh 2.8**, Kubernetes only (about 0.3 GB RAM, estimate; set the containerd socket path for kind and k3d). Chaos Toolkit later. LitmusChaos and kube-monkey are skipped. On the Kubernetes target the CLI can also delete pods, scale and cordon.
+
+## Sources

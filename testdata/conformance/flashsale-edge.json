@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "seed": "000000000000002a",
+  "duration_ms": 60000,
+  "scenario": "flashsale/scenarios/kylie-2016-mini.json",
+  "cases": [
+    {
+      "name": "p9-fair-timestamp",
+      "preset": "flashsale/presets/09-waiting-room.json",
+      "patch": {},
+      "expect": { "checks": { "oversold": "pass", "fairness": "pass" } }
+    },
+    {
+      "name": "p9-random-polling",
+      "preset": "flashsale/presets/09-waiting-room.json",
+      "patch": { "/boxes/2/mode": "random" },
+      "expect": { "checks": { "oversold": "pass", "fairness": "warn" } }
+    },
+    {
+      "name": "p9-shuffled-prequeue",
+      "preset": "flashsale/presets/09-waiting-room.json",
+      "patch": { "/boxes/2/mode": "shuffled_prequeue" },
+      "expect": {
+        "checks": { "oversold": "pass" },
+        "counters_gt0": ["admitted_total{box=\"room\"}"]
+      }
+    },
+    {
+      "name": "p10-lottery",
+      "preset": "flashsale/presets/10-lottery.json",
+      "scenario": "flashsale/scenarios/snkrs-draw-mini.json",
+      "patch": {},
+      "expect": {
+        "checks": {
+          "oversold": "pass",
+          "duplicate_orders": "pass",
+          "payment_order_match": "pass"
+        },
+        "counters_gt0": [
+          "tokens_issued_total{box=\"lottery\",who=\"human\"}",
+          "blocked_total{box=\"filter\",who=\"bot\"}"
+        ]
+      }
+    },
+    {
+      "name": "p10-bots-bypass-verified",
+      "preset": "flashsale/presets/10-lottery.json",
+      "scenario": "flashsale/scenarios/snkrs-draw-mini.json",
+      "patch": { "/links/1/to": "lb" },
+      "expect": {
+        "checks": { "per_user_limit": "pass" },
+        "counters_gt0": ["requests_total{box=\"checkout\",outcome=\"blocked\"}"]
+      }
+    },
+    {
+      "name": "p10-bots-bypass-unverified",
+      "preset": "flashsale/presets/10-lottery.json",
+      "scenario": "flashsale/scenarios/snkrs-draw-mini.json",
+      "patch": { "/links/1/to": "lb", "/boxes/4/verify_at_checkout": false },
+      "expect": {
+        "checks": { "per_user_limit": "fail" },
+        "counters_gt0": ["bot_orders_confirmed_total{sku=\"sku-0\"}"]
+      }
+    },
+    {
+      "name": "p4-clock-skew-trusted",
+      "preset": "flashsale/presets/04-conditional-update.json",
+      "scenario": "flashsale/scenarios/flipkart-2014-mini.json",
+      "patch": {},
+      "expect": { "checks": { "fairness": "warn" } }
+    },
+    {
+      "name": "p4-clock-skew-server-start",
+      "preset": "flashsale/presets/04-conditional-update.json",
+      "scenario": "flashsale/scenarios/flipkart-2014-mini.json",
+      "patch": { "/boxes/2/reject_before_start": true },
+      "expect": {
+        "checks": { "oversold": "pass" },
+        "counters_gt0": ["requests_total{box=\"checkout\",outcome=\"not_started\"}"]
+      }
+    },
+    {
+      "name": "p4-faults",
+      "preset": "flashsale/presets/04-conditional-update.json",
+      "scenario": "flashsale/scenarios/alibaba-2012-faults.json",
+      "patch": {},
+      "expect": {
+        "checks": {
+          "oversold": "pass",
+          "undersold": "pass",
+          "payment_order_match": "pass"
+        },
+        "counters_gt0": [
+          "errors_total{box=\"checkout\",code=\"timeout\"}",
+          "requests_total{box=\"pay\",outcome=\"failed\"}"
+        ]
+      }
+    }
+  ]
+}

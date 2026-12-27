@@ -1,0 +1,27 @@
+{
+  "name": "@failcraft/engine-client",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/client.ts",
+    "./protocol": "./src/protocol.ts",
+    "./real": "./src/real-client.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "build-worker": "node scripts/build-worker.mjs"
+  },
+  "dependencies": {
+    "@failcraft/engine-wasm": "workspace:*",
+    "@failcraft/schema-ts": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.12.0",
+    "esbuild": "^0.28.0",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

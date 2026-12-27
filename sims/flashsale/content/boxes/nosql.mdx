@@ -1,0 +1,47 @@
+---
+kind: nosql
+title: "NoSQL"
+category: data
+summary: "Models DynamoDB-style conditional writes, Cassandra lightweight transactions and AP-store lost updates."
+real_default: "model only"
+real_alternatives: ["DynamoDB Local (API semantics only)"]
+model_only: true
+available_from: "P2b"
+sources:
+  - title: "Research: data layer"
+    url: "research/2026-11-29-tech-data.md"
+  - title: "DynamoDB burst and adaptive capacity (partition limits)"
+    url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/burst-adaptive-capacity.html"
+  - title: "DynamoDB write sharding"
+    url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-sharding.html"
+---
+
+## What it models
+
+- DynamoDB conditional write as the stock decrement. Per-partition limits of 1,000 WCU and 3,000 RCU mean one hot item cannot exceed about 1,000 writes per second, which forces bucketed (sharded) counters. Uneven drain gives false "sold out" (preset 7).
+- Cassandra lightweight transactions: about 4 round trips (2 with Paxos v2), degrading super-linearly under contention, with CAS write timeouts whose outcome is unknown.
+- Aerospike Community Edition: AP only, so lost updates under partition (strong consistency is Enterprise). The `aerospike_ap` flavor models an atomic conditional write per item. A scenario `partition` fault (`{"kind":"partition","duration_ms":N}` on role `stock_store`, exact engine only) splits clients into two sides by a fair coin per request: each side sells from its own copy of the stock, and on heal the side with more writes wins (last-write-wins), so the other side's writes are lost updates and the SKU oversells. Real mode and the flow engine do not run `partition` faults (Aerospike has no real mode; Docker refuses the kind, Kubernetes needs Chaos Mesh).
+
+## Settings
+
+- `flavor`: NoSQL engine behaviour:
+  - `dynamodb`: per-item token bucket of `item_wcu` (u32, writes/s; DynamoDB per-partition limit is 1,000 WCU), returning retryable `throttled` errors when empty
+  - `cassandra_lwt`: serialised Paxos compare-and-set costing `rounds` (u32, round trips) times `rtt` (`Dist`, ns) plus one extra `rtt` per queued proposal; proposals not started within `cas_timeout_ms` (u32, ms) return `cas_timeout` (unknown outcome) while staying queued
+- `op_time`: read or write operation latency for DynamoDB (`Dist`, ns)
+- `strategy`: stock strategy (constrained by the NoSQL capability matrix):
+  - `naive_rmw`: read item, app round trip, then put item
+  - `optimistic`: version-checked conditional write with `max_retries` (u32, retries)
+  - `conditional_update`: conditional write checking `stock >= 1`
+  - `bucketed`: sharded across `buckets` (u32, 1 to 1024 buckets) with up to `probes` (u32, 1 to `buckets` probes) per attempt
+
+## Failure modes
+
+- Throttling on a hot item; bucket imbalance causes false sold-out.
+- CAS timeouts leave the outcome unknown: the client cannot tell whether the decrement applied.
+- Partitions in an AP store oversell.
+
+## Real mode
+
+Model only. DynamoDB Local is bundled for API semantics only: it ignores throughput limits and never throws `TransactionConflictException`, so it cannot show the contention behaviour. LocalStack is never used (auth token required since 2026.03). ScyllaDB (source-available since 2025.1) has no real mode; Aerospike and MongoDB (source-available) are later, if at all.
+
+## Sources

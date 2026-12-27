@@ -1,0 +1,7 @@
+# Extends the default rules. The one allowlisted value is a fake token used by the server tests.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "fake test token"
+regexes = ['''tok-0123456789''']

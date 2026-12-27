@@ -1,0 +1,262 @@
+{
+  "request": {
+    "schema_version": 1,
+    "sim": "flashsale",
+    "engine": "exact",
+    "seed": "000000000000002a",
+    "duration_ms": 10000,
+    "params": {
+      "design": {
+        "boxes": [
+          { "id": "buyers", "kind": "buyers" },
+          { "id": "lb", "kind": "load_balancer", "algorithm": "round_robin" },
+          {
+            "id": "checkout",
+            "kind": "checkout",
+            "replicas": 2,
+            "threads_per_replica": 8,
+            "pool_size": 10,
+            "app_time": { "kind": "log_normal", "median_ns": 2000000, "sigma": 0.5 },
+            "idempotency": true,
+            "per_user_limit_check": "unique_constraint",
+            "db_timeout_ms": 5000,
+            "retry": {
+              "max_attempts": 3,
+              "backoff": { "kind": "exponential", "base_ms": 50, "cap_ms": 500 }
+            }
+          },
+          {
+            "id": "pg",
+            "kind": "postgres",
+            "isolation": "read_committed",
+            "max_connections": 100,
+            "cpu_cores": 4,
+            "stmt_time": { "kind": "exponential", "mean_ns": 300000 },
+            "commit_time": { "kind": "exponential", "mean_ns": 1000000 },
+            "strategy": { "kind": "naive_rmw" }
+          },
+          {
+            "id": "pay",
+            "kind": "payment",
+            "latency": { "kind": "log_normal", "median_ns": 120000000, "sigma": 0.4 },
+            "fail_prob": 0.02,
+            "timeout_ms": 2000
+          }
+        ],
+        "links": [
+          { "from": "buyers", "to": "lb", "role": "http" },
+          { "from": "lb", "to": "checkout", "role": "http" },
+          { "from": "checkout", "to": "pg", "role": "stock_store" },
+          { "from": "checkout", "to": "pay", "role": "payment_provider" }
+        ]
+      },
+      "scenario": {
+        "skus": [{ "id": "sku-0", "stock": 2, "per_user_limit": 1 }],
+        "buyers": {
+          "count": 4,
+          "arrival": { "kind": "spike", "window_ms": 2000 },
+          "double_click_prob": 0.05,
+          "double_click_delay": { "kind": "uniform", "min_ns": 50000000, "max_ns": 300000000 },
+          "think_time": { "kind": "constant", "ns": 0 },
+          "retry": {
+            "max_attempts": 3,
+            "backoff": { "kind": "full_jitter", "base_ms": 200, "cap_ms": 2000 }
+          },
+          "timeout_ms": 10000
+        },
+        "payment_window_ms": 900000
+      }
+    },
+    "options": { "bucket_ms": 100, "max_events": 50000000 }
+  },
+  "duration_ns": 10000000000,
+  "buckets": [
+    {
+      "start_ns": 0,
+      "end_ns": 10000000000,
+      "counters": {
+        "requests_total{box=\"checkout\",outcome=\"ok\"}": 3,
+        "requests_total{box=\"checkout\",outcome=\"sold_out\"}": 2
+      },
+      "gauges": {},
+      "histograms": {}
+    }
+  ],
+  "ledger": [
+    {
+      "req": 1,
+      "buyer": 0,
+      "attempt": 0,
+      "kind": "first",
+      "key": "b0-i0",
+      "intended_ns": 500000,
+      "sent_ns": 501000,
+      "done_ns": 5500000,
+      "outcome": "ok",
+      "status": 200,
+      "order": 1
+    },
+    {
+      "req": 2,
+      "buyer": 1,
+      "attempt": 0,
+      "kind": "first",
+      "key": "b1-i0",
+      "intended_ns": 600000,
+      "sent_ns": 601000,
+      "done_ns": 5600000,
+      "outcome": "ok",
+      "status": 200,
+      "order": 2
+    },
+    {
+      "req": 3,
+      "buyer": 1,
+      "attempt": 0,
+      "kind": "double_click",
+      "key": "b1-i0",
+      "intended_ns": 2000000,
+      "sent_ns": 2001000,
+      "done_ns": 7000000,
+      "outcome": "ok",
+      "status": 200,
+      "order": 3
+    },
+    {
+      "req": 4,
+      "buyer": 2,
+      "attempt": 0,
+      "kind": "poll",
+      "key": "b2-i0",
+      "intended_ns": 3000000,
+      "sent_ns": 3001000,
+      "done_ns": 4000000,
+      "outcome": "queued",
+      "status": 202
+    },
+    {
+      "req": 5,
+      "buyer": 2,
+      "attempt": 0,
+      "kind": "first",
+      "key": "b2-i0",
+      "intended_ns": 5000000,
+      "sent_ns": 5001000,
+      "done_ns": 10000000,
+      "outcome": "sold_out",
+      "status": 409,
+      "code": "sold_out"
+    },
+    {
+      "req": 6,
+      "buyer": 3,
+      "attempt": 0,
+      "kind": "first",
+      "key": "b3-i0",
+      "intended_ns": 6000000,
+      "sent_ns": 6001000,
+      "done_ns": 11000000,
+      "outcome": "sold_out",
+      "status": 409,
+      "code": "sold_out"
+    }
+  ],
+  "db": {
+    "skus": [{ "id": "sku-0", "stock_initial": 2, "stock": 0, "cache": 1 }],
+    "orders": [
+      {
+        "id": 1,
+        "req": 1,
+        "attempt": 0,
+        "buyer": 0,
+        "sku": "sku-0",
+        "qty": 1,
+        "key": "b0-i0",
+        "status": "confirmed",
+        "read_stock": 2,
+        "wrote_stock": 1,
+        "read_ns": 1000000,
+        "wrote_ns": 1500000,
+        "created_ns": 900000,
+        "confirmed_ns": 2000000,
+        "payment": "pay_1"
+      },
+      {
+        "id": 2,
+        "req": 2,
+        "attempt": 0,
+        "buyer": 1,
+        "sku": "sku-0",
+        "qty": 1,
+        "key": "b1-i0",
+        "status": "confirmed",
+        "read_stock": 2,
+        "wrote_stock": 1,
+        "read_ns": 1100000,
+        "wrote_ns": 1600000,
+        "created_ns": 950000,
+        "confirmed_ns": 2100000,
+        "payment": "pay_2"
+      },
+      {
+        "id": 3,
+        "req": 3,
+        "attempt": 0,
+        "buyer": 1,
+        "sku": "sku-0",
+        "qty": 1,
+        "key": "b1-i0",
+        "status": "confirmed",
+        "read_stock": 1,
+        "wrote_stock": 0,
+        "read_ns": 3000000,
+        "wrote_ns": 3500000,
+        "created_ns": 2900000,
+        "confirmed_ns": 4000000,
+        "payment": "pay_3"
+      }
+    ]
+  },
+  "payments": [
+    {
+      "id": "pay_1",
+      "order": 1,
+      "buyer": 0,
+      "key": "b0-i0",
+      "status": "captured",
+      "created_ns": 1800000
+    },
+    {
+      "id": "pay_2",
+      "order": 2,
+      "buyer": 1,
+      "key": "b1-i0",
+      "status": "captured",
+      "created_ns": 1900000
+    },
+    {
+      "id": "pay_3",
+      "order": 3,
+      "buyer": 1,
+      "key": "b1-i0",
+      "status": "captured",
+      "created_ns": 3800000
+    },
+    {
+      "id": "pay_4",
+      "order": 99,
+      "buyer": 2,
+      "key": "b2-i0",
+      "status": "captured",
+      "created_ns": 5000000
+    },
+    {
+      "id": "pay_5",
+      "order": 1,
+      "buyer": 0,
+      "key": "b0-i0",
+      "status": "refunded",
+      "created_ns": 5100000
+    }
+  ]
+}

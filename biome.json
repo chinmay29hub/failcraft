@@ -1,0 +1,26 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
+  "files": {
+    "includes": [
+      "**",
+      "!**/node_modules",
+      "!**/target",
+      "!**/.next",
+      "!**/.source",
+      "!**/.turbo",
+      "!**/out",
+      "!**/pkg",
+      "!**/dist",
+      "!**/playwright-report",
+      "!**/test-results",
+      "!.local",
+      "!research",
+      "!schema/generated",
+      "!**/public/engine",
+      "!**/engine-version.generated.ts",
+      "!cli",
+      "!services"
+    ]
+  },
+  "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 100 }
+}

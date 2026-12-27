@@ -1,0 +1,45 @@
+---
+slug: shopify-bfcm-overprovisioning
+title: "Shopify BFCM, 2023: reportedly over-provisioning instead of autoscaling"
+company: Shopify
+year: 2023
+summary: "Shopify reportedly turns off default autoscaling for Black Friday and Cyber Monday and relies on over-provisioned capacity, according to a secondary source."
+presets: [11-k8s-hpa-spike]
+scenario: k8s-flash-spike
+tags: [autoscaling, capacity-planning, over-provisioning, load-testing, kubernetes]
+sources:
+  - title: "Scaling platform engineering: the Shopify blueprint (Logz.io)"
+    url: "https://logz.io/blog/scaling-platform-engineering-shopify-blueprint/"
+    kind: secondary
+  - title: "BFCM readiness 2025 (Shopify Engineering)"
+    url: "https://shopify.engineering/bfcm-readiness-2025"
+    kind: primary
+verified: false
+---
+
+## What happened
+
+**Secondary source only.** The core claim rests on a secondary write-up (Logz.io), which reports that Shopify turns off its default automatic scaling for Black Friday and Cyber Monday and relies on over-provisioning instead. No primary source confirms this, so it is reported, not confirmed, and the page is marked as having unverified claims.
+
+The same write-up gives the BFCM 2023 peak: 58 million requests per minute on the application servers and 19 million database queries per second. Shopify's own BFCM 2025 readiness post lists $5.1M per minute and over 80,000 checkouts per minute in a scale test.
+
+## Why it broke
+
+Nothing broke here. This is a reported design choice, and the reasoning below is general, not Shopify's stated rationale.
+
+An autoscaler reacts to load after it arrives. In Kubernetes the horizontal pod autoscaler reads metrics at least 15 s old, runs on a 15 s loop and then waits for pods to schedule, start, warm up and pass readiness. Unready pods count as zero on scale-up. During a step-change in traffic, the capacity you need arrives after the demand does. And each new instance adds load to the database, as in the Zalando replica story.
+
+## How they fixed it
+
+Per the secondary source, capacity is set in advance instead of reacting to load: over-provision before the event, and use scale tests to check it. The research records the 2025 scale test but not how Shopify plans capacity beyond that.
+
+## Reproduce it in Failcraft
+
+Run `11-k8s-hpa-spike` against the `k8s-flash-spike` workload: the HPA starts at 4 replicas (`min_replicas` 4), first fires at `15 s`, and scales while startup latency delays new capacity during the 10-second spike. Compare it with over-provisioning (`checkout.replicas` 40 and `hpa.min_replicas` 40): pre-provisioned pods absorb the first 60 seconds with far fewer errors or timeouts.
+
+## Sources
+
+- [Scaling platform engineering: the Shopify blueprint](https://logz.io/blog/scaling-platform-engineering-shopify-blueprint/) (secondary; the over-provisioning claim rests on this source alone)
+- [BFCM readiness 2025](https://shopify.engineering/bfcm-readiness-2025) (primary)
+
+> Failcraft is not affiliated with Shopify. This page summarises public sources; it is not a reproduction of Shopify's systems.

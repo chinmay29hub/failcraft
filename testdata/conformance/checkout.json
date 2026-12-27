@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "sells-until-sold-out-naive-rmw",
+      "strategy": { "kind": "naive_rmw" },
+      "isolation": "read_committed",
+      "per_user_limit_check": "none",
+      "sku": { "id": "sku-0", "stock": 2, "per_user_limit": null },
+      "steps": [
+        { "op": "reserve", "buyer": 1, "expect": "ok", "stock": 1 },
+        { "op": "reserve", "buyer": 2, "expect": "ok", "stock": 0 },
+        { "op": "reserve", "buyer": 3, "expect": "sold_out", "stock": 0 },
+        { "op": "cancel", "order_of_step": 0, "stock": 1 }
+      ]
+    },
+    {
+      "name": "sells-until-sold-out-select-for-update",
+      "strategy": { "kind": "select_for_update" },
+      "isolation": "read_committed",
+      "per_user_limit_check": "none",
+      "sku": { "id": "sku-0", "stock": 2, "per_user_limit": null },
+      "steps": [
+        { "op": "reserve", "buyer": 1, "expect": "ok", "stock": 1 },
+        { "op": "reserve", "buyer": 2, "expect": "ok", "stock": 0 },
+        { "op": "reserve", "buyer": 3, "expect": "sold_out", "stock": 0 },
+        { "op": "cancel", "order_of_step": 0, "stock": 1 }
+      ]
+    },
+    {
+      "name": "sells-until-sold-out-optimistic",
+      "strategy": { "kind": "optimistic", "max_retries": 3 },
+      "isolation": "read_committed",
+      "per_user_limit_check": "none",
+      "sku": { "id": "sku-0", "stock": 2, "per_user_limit": null },
+      "steps": [
+        { "op": "reserve", "buyer": 1, "expect": "ok", "stock": 1 },
+        { "op": "reserve", "buyer": 2, "expect": "ok", "stock": 0 },
+        { "op": "reserve", "buyer": 3, "expect": "sold_out", "stock": 0 },
+        { "op": "cancel", "order_of_step": 0, "stock": 1 }
+      ]
+    },
+    {
+      "name": "sells-until-sold-out-conditional-update",
+      "strategy": { "kind": "conditional_update" },
+      "isolation": "read_committed",
+      "per_user_limit_check": "none",
+      "sku": { "id": "sku-0", "stock": 2, "per_user_limit": null },
+      "steps": [
+        { "op": "reserve", "buyer": 1, "expect": "ok", "stock": 1 },
+        { "op": "reserve", "buyer": 2, "expect": "ok", "stock": 0 },
+        { "op": "reserve", "buyer": 3, "expect": "sold_out", "stock": 0 },
+        { "op": "cancel", "order_of_step": 0, "stock": 1 }
+      ]
+    },
+    {
+      "name": "sells-until-sold-out-conditional-update-repeatable-read",
+      "strategy": { "kind": "conditional_update" },
+      "isolation": "repeatable_read",
+      "per_user_limit_check": "none",
+      "sku": { "id": "sku-0", "stock": 2, "per_user_limit": null },
+      "steps": [
+        { "op": "reserve", "buyer": 1, "expect": "ok", "stock": 1 },
+        { "op": "reserve", "buyer": 2, "expect": "ok", "stock": 0 },
+        { "op": "reserve", "buyer": 3, "expect": "sold_out", "stock": 0 },
+        { "op": "cancel", "order_of_step": 0, "stock": 1 }
+      ]
+    },
+    {
+      "name": "naive-limit-sequential",
+      "strategy": { "kind": "conditional_update" },
+      "isolation": "read_committed",
+      "per_user_limit_check": "naive",
+      "sku": { "id": "sku-0", "stock": 5, "per_user_limit": 1 },
+      "steps": [
+        { "op": "reserve", "buyer": 1, "expect": "ok", "stock": 4 },
+        { "op": "reserve", "buyer": 1, "expect": "limit_exceeded", "stock": 4 }
+      ]
+    },
+    {
+      "name": "unique-limit-sequential",
+      "strategy": { "kind": "conditional_update" },
+      "isolation": "read_committed",
+      "per_user_limit_check": "unique_constraint",
+      "sku": { "id": "sku-0", "stock": 5, "per_user_limit": 1 },
+      "steps": [
+        { "op": "reserve", "buyer": 1, "expect": "ok", "stock": 4 },
+        { "op": "reserve", "buyer": 1, "expect": "limit_exceeded", "stock": 4 }
+      ]
+    }
+  ]
+}

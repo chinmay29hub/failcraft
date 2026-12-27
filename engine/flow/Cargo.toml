@@ -1,0 +1,9 @@
+[package]
+name = "failcraft-engine-flow"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+failcraft-schema = { path = "../../schema" }
+libm = "0.2"

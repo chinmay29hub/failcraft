@@ -1,0 +1,266 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "published matches preset 01",
+      "design": "flashsale/presets/01-naive-rmw.json",
+      "profile": "flashsale/profiles/published.json",
+      "changed": 0,
+      "expect": {}
+    },
+    {
+      "name": "published matches preset 02",
+      "design": "flashsale/presets/02-select-for-update.json",
+      "profile": "flashsale/profiles/published.json",
+      "changed": 0,
+      "expect": {}
+    },
+    {
+      "name": "published matches preset 03",
+      "design": "flashsale/presets/03-optimistic-retry.json",
+      "profile": "flashsale/profiles/published.json",
+      "changed": 0,
+      "expect": {}
+    },
+    {
+      "name": "published matches preset 04",
+      "design": "flashsale/presets/04-conditional-update.json",
+      "profile": "flashsale/profiles/published.json",
+      "changed": 0,
+      "expect": {}
+    },
+    {
+      "name": "published matches preset 05",
+      "design": "flashsale/presets/05-group-commit.json",
+      "profile": "flashsale/profiles/published.json",
+      "changed": 0,
+      "expect": {}
+    },
+    {
+      "name": "published matches preset 06",
+      "design": "flashsale/presets/06-row-per-unit.json",
+      "profile": "flashsale/profiles/published.json",
+      "changed": 0,
+      "expect": {}
+    },
+    {
+      "name": "published matches preset 07",
+      "design": "flashsale/presets/07-bucketed.json",
+      "profile": "flashsale/profiles/published.json",
+      "changed": 0,
+      "expect": {}
+    },
+    {
+      "name": "published matches preset 08",
+      "design": "flashsale/presets/08-redis-queue.json",
+      "profile": "flashsale/profiles/published.json",
+      "changed": 0,
+      "expect": {}
+    },
+    {
+      "name": "published matches preset 09",
+      "design": "flashsale/presets/09-waiting-room.json",
+      "profile": "flashsale/profiles/published.json",
+      "changed": 0,
+      "expect": {}
+    },
+    {
+      "name": "published matches preset 10",
+      "design": "flashsale/presets/10-lottery.json",
+      "profile": "flashsale/profiles/published.json",
+      "changed": 0,
+      "expect": {}
+    },
+    {
+      "name": "published overrides Kubernetes story timings in preset 11",
+      "design": "flashsale/presets/11-k8s-hpa-spike.json",
+      "profile": "flashsale/profiles/published.json",
+      "changed": 2,
+      "expect": {
+        "/boxes/3/stmt_time": {
+          "kind": "exponential",
+          "mean_ns": 300000
+        },
+        "/boxes/3/commit_time": {
+          "kind": "exponential",
+          "mean_ns": 1000000
+        }
+      }
+    },
+    {
+      "name": "published overrides Kubernetes story timings in preset 12",
+      "design": "flashsale/presets/12-k8s-rolling-headroom.json",
+      "profile": "flashsale/profiles/published.json",
+      "changed": 2,
+      "expect": {
+        "/boxes/3/stmt_time": {
+          "kind": "exponential",
+          "mean_ns": 300000
+        },
+        "/boxes/3/commit_time": {
+          "kind": "exponential",
+          "mean_ns": 1000000
+        }
+      }
+    },
+    {
+      "name": "published overrides Kubernetes story timings in preset 13",
+      "design": "flashsale/presets/13-k8s-sidecar-limit.json",
+      "profile": "flashsale/profiles/published.json",
+      "changed": 2,
+      "expect": {
+        "/boxes/3/stmt_time": {
+          "kind": "exponential",
+          "mean_ns": 300000
+        },
+        "/boxes/3/commit_time": {
+          "kind": "exponential",
+          "mean_ns": 1000000
+        }
+      }
+    },
+    {
+      "name": "published overrides Kubernetes story timings in preset 14",
+      "design": "flashsale/presets/14-k8s-replica-connections.json",
+      "profile": "flashsale/profiles/published.json",
+      "changed": 2,
+      "expect": {
+        "/boxes/3/stmt_time": {
+          "kind": "exponential",
+          "mean_ns": 300000
+        },
+        "/boxes/3/commit_time": {
+          "kind": "exponential",
+          "mean_ns": 1000000
+        }
+      }
+    },
+    {
+      "name": "published overrides Kubernetes story timings in preset 15",
+      "design": "flashsale/presets/15-k8s-deploy-smaller.json",
+      "profile": "flashsale/profiles/published.json",
+      "changed": 2,
+      "expect": {
+        "/boxes/3/stmt_time": {
+          "kind": "exponential",
+          "mean_ns": 300000
+        },
+        "/boxes/3/commit_time": {
+          "kind": "exponential",
+          "mean_ns": 1000000
+        }
+      }
+    },
+    {
+      "name": "published overrides Kubernetes story timings in preset 16",
+      "design": "flashsale/presets/16-k8s-liveness-db.json",
+      "profile": "flashsale/profiles/published.json",
+      "changed": 2,
+      "expect": {
+        "/boxes/3/stmt_time": {
+          "kind": "exponential",
+          "mean_ns": 300000
+        },
+        "/boxes/3/commit_time": {
+          "kind": "exponential",
+          "mean_ns": 1000000
+        }
+      }
+    },
+    {
+      "name": "published overrides Kubernetes story timings in preset 17",
+      "design": "flashsale/presets/17-k8s-retry-amplification.json",
+      "profile": "flashsale/profiles/published.json",
+      "changed": 2,
+      "expect": {
+        "/boxes/3/stmt_time": {
+          "kind": "exponential",
+          "mean_ns": 300000
+        },
+        "/boxes/3/commit_time": {
+          "kind": "exponential",
+          "mean_ns": 1000000
+        }
+      }
+    },
+    {
+      "name": "calibrated sets times and caps cores",
+      "design": "flashsale/presets/04-conditional-update.json",
+      "profile": {
+        "schema_version": 1,
+        "sim": "flashsale",
+        "id": "local",
+        "name": "Local setup",
+        "source": "calibrated",
+        "created": "2026-11-30T00:00:00Z",
+        "components": [
+          {
+            "kind": "postgres",
+            "method": "Local test measurement",
+            "cpu_cores_cap": 2,
+            "stmt_time": {
+              "kind": "log_normal",
+              "median_ns": 180000,
+              "sigma": 0.6
+            },
+            "commit_time": {
+              "kind": "log_normal",
+              "median_ns": 450000,
+              "sigma": 0.5
+            }
+          }
+        ]
+      },
+      "changed": 3,
+      "expect": {
+        "/boxes/3/cpu_cores": 2,
+        "/boxes/3/stmt_time": {
+          "kind": "log_normal",
+          "median_ns": 180000,
+          "sigma": 0.6
+        },
+        "/boxes/3/commit_time": {
+          "kind": "log_normal",
+          "median_ns": 450000,
+          "sigma": 0.5
+        }
+      }
+    },
+    {
+      "name": "a cap above cpu_cores changes nothing",
+      "design": "flashsale/presets/04-conditional-update.json",
+      "profile": {
+        "schema_version": 1,
+        "sim": "flashsale",
+        "id": "local",
+        "name": "Local setup",
+        "source": "calibrated",
+        "created": "2026-11-30T00:00:00Z",
+        "components": [
+          {
+            "kind": "postgres",
+            "method": "Local test cap",
+            "cpu_cores_cap": 64
+          }
+        ]
+      },
+      "changed": 0,
+      "expect": {}
+    },
+    {
+      "name": "no components",
+      "design": "flashsale/presets/04-conditional-update.json",
+      "profile": {
+        "schema_version": 1,
+        "sim": "flashsale",
+        "id": "local",
+        "name": "Local setup",
+        "source": "calibrated",
+        "created": "2026-11-30T00:00:00Z",
+        "components": []
+      },
+      "changed": 0,
+      "expect": {}
+    }
+  ]
+}

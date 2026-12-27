@@ -1,0 +1,48 @@
+---
+kind: bots
+title: "Bots"
+category: traffic
+summary: "Automated buyers that bypass the UI, ignore per-user limits and adapt to defences."
+real_default: "Failcraft traffic generator (bot profiles)"
+real_alternatives: []
+model_only: false
+available_from: "P2c"
+sources:
+  - title: "Research notes: correctness concerns, preset 10"
+    url: "research/2026-11-29-research-notes.md"
+  - title: "OWASP: automated threats to web applications"
+    url: "https://owasp.org/www-project-automated-threats-to-web-applications/"
+---
+
+## What it models
+
+- Bots ignore per-user purchase limits.
+- They call the API directly.
+- They adapt to defences.
+- A configurable share of total traffic.
+
+## Settings
+
+The bots box carries no fields of its own. Bot traffic lives in the scenario, in `BotsSpec`:
+
+- `count` (u32): number of automated bot actors (`buyers.count + count × accounts_per_bot <= 5_000_000`).
+- `accounts_per_bot` (u32, `1..=1000`): identity accounts owned by each bot actor.
+- `arrival` (`Arrival`): bot actor start-time distribution (`spike`, `uniform`, `waves` in ms).
+- `attempts_per_account` (u32, `1..=10`): retries per account before rotating.
+- `gap` (Dist, ns): delay between consecutive requests from a bot actor.
+- `solve_prob` (f64, `0..=1`): probability a bot clears a `bot_filter` challenge.
+- `adapt` (bool): rotate to the next account immediately upon `blocked`.
+
+## Failure modes
+
+- Stock drains to bots; the `fairness` check drops because winners were not among the first arrivals of real buyers.
+- The `per_user_limit` check fails when the limit is enforced only in a naive read-then-insert path.
+- Without a bot filter or lottery, bots dominate the spike and real buyers see sold out.
+
+## Real mode
+
+Default: bot profiles in the Failcraft traffic generator. No third-party alternative. Runs outside the cluster under test like the buyers generator.
+
+## Sources
+
+Bots are the motivation for preset 10 (lottery, invite tokens, bot filter; Nike SNKRS and Ticketmaster Verified Fan stories).

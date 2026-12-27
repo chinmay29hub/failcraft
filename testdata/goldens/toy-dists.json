@@ -1,0 +1,84 @@
+{
+  "cases": [
+    {
+      "engine_version": "0.1.0",
+      "events_processed": 16130,
+      "name": "seed7-l800-uniform-0.5to1.5ms-10s",
+      "output_hash": "d6b72fe40ce3347d",
+      "request": {
+        "duration_ms": 10000,
+        "engine": "exact",
+        "options": {
+          "bucket_ms": 100,
+          "max_events": 50000000
+        },
+        "params": {
+          "arrival_rate_per_s": 800,
+          "service_dist": {
+            "kind": "uniform",
+            "max_ns": 1500000,
+            "min_ns": 500000
+          },
+          "service_rate_per_s": 1000
+        },
+        "schema_version": 1,
+        "seed": "0000000000000007",
+        "sim": "toy.single-queue"
+      },
+      "result_hash": "d16053368f8c06d2"
+    },
+    {
+      "engine_version": "0.1.0",
+      "events_processed": 16340,
+      "name": "seed8-l800-lognormal-0.9ms-s0.3-10s",
+      "output_hash": "cd7f54db159a2b46",
+      "request": {
+        "duration_ms": 10000,
+        "engine": "exact",
+        "options": {
+          "bucket_ms": 100,
+          "max_events": 50000000
+        },
+        "params": {
+          "arrival_rate_per_s": 800,
+          "service_dist": {
+            "kind": "log_normal",
+            "median_ns": 900000,
+            "sigma": 0.3
+          },
+          "service_rate_per_s": 1000
+        },
+        "schema_version": 1,
+        "seed": "0000000000000008",
+        "sim": "toy.single-queue"
+      },
+      "result_hash": "efe561fd16282ba1"
+    },
+    {
+      "engine_version": "0.1.0",
+      "events_processed": 16039,
+      "name": "seed9-l800-constant-1ms-10s",
+      "output_hash": "f11a26a2a22e2f3e",
+      "request": {
+        "duration_ms": 10000,
+        "engine": "exact",
+        "options": {
+          "bucket_ms": 100,
+          "max_events": 50000000
+        },
+        "params": {
+          "arrival_rate_per_s": 800,
+          "service_dist": {
+            "kind": "constant",
+            "ns": 1000000
+          },
+          "service_rate_per_s": 1000
+        },
+        "schema_version": 1,
+        "seed": "0000000000000009",
+        "sim": "toy.single-queue"
+      },
+      "result_hash": "07968935ae54434b"
+    }
+  ]
+}

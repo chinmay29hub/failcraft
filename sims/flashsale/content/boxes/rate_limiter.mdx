@@ -1,0 +1,53 @@
+---
+kind: rate_limiter
+title: "Rate limiter"
+category: edge
+summary: "Caps request rate per client or globally, and shows how algorithm choice and backend failure shape the traffic that gets through."
+real_default: "nginx limit_req + Envoy global rate limit (Redis)"
+real_alternatives: ["APISIX (sliding window)", "HAProxy stick tables", "App-level Redis limiter"]
+model_only: false
+available_from: "P2c"
+sources:
+  - title: "Research: edge and traffic layer"
+    url: "research/2026-11-29-tech-edge.md"
+  - title: "Envoy Gateway rate limiting"
+    url: "https://gateway.envoyproxy.io/docs/concepts/rate-limiting/"
+  - title: "Shopify: scriptable load balancers, part I"
+    url: "https://shopify.engineering/surviving-flashes-of-high-write-traffic-using-scriptable-load-balancers-part-i"
+  - title: "Uber: protecting against retry storms"
+    url: "https://www.uber.com/us/en/blog/protecting-against-retry-storms/"
+---
+
+## What it models
+
+- Leaky bucket versus token bucket.
+- Fixed window (allows up to 2x the limit as a burst across a window boundary) versus sliding window.
+- Per-instance limits multiply with replica count.
+- Redis-backed global limits, failing open or failing closed when Redis is down.
+- 429 with `Retry-After`, and the synchronised retry waves it can cause.
+
+## Settings
+
+- `tech` (optional, `nginx_envoy` default, `apisix` or `haproxy`): the real limiter stack for real mode; the model ignores it.
+- `algorithm` (`token_bucket`, `leaky_bucket`, `fixed_window`, `sliding_window`): rate-limiting rule.
+- `rate_per_s` (u32, req/s, `1..=1_000_000`): sustained admission rate.
+- `burst` (u32): bucket capacity / max leaky delay multiple (`burst × ⌈1s / rate_per_s⌉`).
+- `window_ms` (u32, ms): window duration for `fixed_window` and `sliding_window`.
+- `scope` (tagged union on `kind`): `global`, `per_instance` (`instances` u32, `1..=1024`), or `per_client`.
+- `on_backend_down` (`fail_open`, `fail_closed`): fallback when a linked `ratelimit_backend` is down.
+- `backend_rtt` (Dist, ns): network round-trip per decision when linked to a `ratelimit_backend`.
+- `retry_after_ms` (optional u32, ms, `> 0`): `Retry-After` delay returned on `429`.
+
+## Failure modes
+
+- Fixed-window boundary lets double the intended rate through.
+- A per-instance limit of N across R replicas is effectively N times R.
+- Fail-open on a Redis outage removes protection exactly when load is highest; fail-closed turns the limiter into the outage.
+- Identical `Retry-After` values cause a synchronised wave of retries.
+- Shopify's 2016 story: an edge leaky-bucket throttle in nginx/Lua protected MySQL shards.
+
+## Real mode
+
+Default: nginx `limit_req` (leaky bucket) plus Envoy global rate limit (fixed window, Redis via `envoyproxy/ratelimit`). Alternatives: APISIX sliding window, HAProxy stick tables, an app-level Redis limiter. Gateway API does not standardise rate limiting; it remains a vendor policy (Gateway API v1.7.0).
+
+## Sources

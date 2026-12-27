@@ -1,0 +1,45 @@
+---
+slug: bucketed-stock-false-sold-out
+title: "Bucketed stock: more parallelism, and a false \"sold out\""
+company: Industry pattern
+year: null
+summary: "Splitting one stock counter into buckets removes the single hot row, but buckets drain unevenly, so buyers can be told sold out while units remain."
+presets: [07-bucketed]
+scenario: null
+tags: [sharding, buckets, hot-row, undersold, flash-sale]
+sources:
+  - title: "Using write sharding to distribute workloads evenly (Amazon DynamoDB docs)"
+    url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-sharding.html"
+    kind: primary
+verified: false
+---
+
+## What happened
+
+This page is a design pattern, not one documented incident, so it carries no date. The research notes say there are no English first-party sources for retailer inventory bucketing, so the pattern is taught as common industry practice. The cited AWS page documents write sharding in general. It does not describe flash-sale stock.
+
+## Why it broke
+
+One counter for 500 units means every buyer fights over one row. Bucketing splits it, for example into 8 counters of about 62 units each. Buyers spread over different rows, so many decrements run at once.
+
+The catch is that buckets do not drain evenly. A buyer picks a bucket, and if that bucket is empty the buyer may be refused even though other buckets still hold units. Near the end of the sale, that looks like selling out early. Nothing is oversold, but real units are briefly unsold and a real customer is turned away.
+
+## How they fixed it
+
+The usual remedies are to probe more than one bucket before giving up, to rebalance stock between buckets, or to use fewer buckets near the end. Each trades some of the speed back for fewer false refusals.
+
+## Reproduce it in Failcraft
+
+Run `07-bucketed` on the default scenario: 2,000 buyers for 500 units, seed 42, 8 buckets with 1 probe. The engine run gave:
+
+- Oversold: 0, and all 500 units were confirmed by the end.
+- Undersold (false sold-out): 84 buyers were rejected as sold out while another bucket still held stock. The check fails.
+- Buyer latency: median 3.52 s, p99 3.91 s. Fairness 95.4 percent.
+
+Open the undersold check to see the witness pairs: a read of an empty bucket, then a "sold out" rejection. Raise `probes` and the failures shrink: 84 with 1 probe, 16 with 2, 4 with 4, at nearly the same latency. Compare against `04-conditional-update` on the same buyers, which has 0 false sold-outs.
+
+## Sources
+
+- [Using write sharding to distribute workloads evenly](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-sharding.html) (primary; general sharding only, not the flash-sale claims)
+
+> Failcraft is not affiliated with Amazon or any company named on this page. This page summarises public sources; it is not a reproduction of any company's systems.

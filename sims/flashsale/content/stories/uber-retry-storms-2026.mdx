@@ -1,0 +1,39 @@
+---
+slug: uber-retry-storms-2026
+title: "Uber, 2026: how retries multiply down a call chain"
+company: Uber
+year: 2026
+summary: "In a deep service chain, one retry per hop multiplies load eightfold at depth 3; Uber's error-ownership approach cut the maximum retry-storm depth from 25 to 3."
+presets: [17-k8s-retry-amplification]
+scenario: k8s-steady
+tags: [retries, retry-budget, cascading-failure, microservices, backoff]
+sources:
+  - title: "Protecting against retry storms (Uber Engineering)"
+    url: "https://www.uber.com/us/en/blog/protecting-against-retry-storms/"
+    kind: primary
+verified: true
+---
+
+## What happened
+
+Uber's engineering blog describes retry storms in its microservice call graph. The research records two worked examples and one result: one retry per hop gives 8 times the load at depth 3, a 10 percent retry budget per hop compounds to about 1.33 times, and Uber's error-ownership approach cut the maximum retry-storm depth from 25 to 3.
+
+## Why it broke
+
+In a call chain where every hop retries once, each hop can send up to two attempts for every request it receives. Load doubles at each level above the failure, so at depth 3 the failing service sees 2 x 2 x 2 = 8 times the entry load. The more layers retry, the larger the multiplier, and the retries pile onto a service that is already struggling.
+
+A 10 percent retry budget at every hop is better. Each hop can add at most 10 percent, so three hops compound to 1.1 cubed, about 1.33 times. But budgets are set per hop and cannot see amplification across the whole chain.
+
+## How they fixed it
+
+Uber's answer was error ownership. The maximum retry-storm depth fell from 25 to 3. The research records the result but not how the mechanism works, so this page does not describe it.
+
+## Reproduce it in Failcraft
+
+Run `17-k8s-retry-amplification` against `k8s-steady`: layered retries across gateway, service mesh, and client multiply load hitting checkout replicas when chaos degrades the downstream stock store. Set `gw.retry.retries` and `mesh.retry.retries` to `0` and watch replica request volume drop sharply.
+
+## Sources
+
+- [Protecting against retry storms](https://www.uber.com/us/en/blog/protecting-against-retry-storms/) (primary)
+
+> Failcraft is not affiliated with Uber. This page summarises public sources; it is not a reproduction of Uber's systems.

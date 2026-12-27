@@ -1,0 +1,46 @@
+---
+kind: service_mesh
+title: "Service mesh (optional)"
+category: kubernetes
+summary: "Sidecar or ambient mesh with retries, outlier ejection and connection-pool limits, including sidecar concurrency ceilings."
+real_default: "Istio ambient"
+real_alternatives: ["Linkerd (later)"]
+model_only: false
+available_from: "P2d"
+sources:
+  - title: "Research: compute, orchestration, resilience"
+    url: "research/2026-11-29-tech-compute.md"
+  - title: "GitHub availability report, August 2026"
+    url: "https://github.blog/news-insights/company-news/github-availability-report-august-2026/"
+  - title: "Uber: protecting against retry storms"
+    url: "https://www.uber.com/us/en/blog/protecting-against-retry-storms/"
+  - title: "Istio ambient reaches GA"
+    url: "https://istio.io/latest/blog/2024/ambient-reaches-ga/"
+  - title: "Linkerd releases"
+    url: "https://linkerd.io/releases/"
+---
+
+## What it models
+
+- Retries, outlier ejection and connection-pool limits.
+- A sidecar concurrency limit that does not scale with the app (GitHub, August 2026).
+- Retry amplification: 1 retry per hop gives 8x at depth 3; a 10% retry budget per hop compounds to 1.33x (Uber, 2026).
+
+## Settings
+
+- `retry`: per-hop sidecar retry policy (`retries` default `0`, `per_try_timeout_ms` default `0`, and `backoff` default `none`)
+- `retry_budget_pct`: cap on retries as a percentage of active traffic (default `20`, u32, percent)
+- `outlier`: circuit-breaking outlier ejection (`enabled` default `true`, `consecutive_5xx` `5`, `base_ejection_ms` `30000`, `max_ejection_pct` `10`)
+- `sidecar`: sidecar concurrency and CPU resource budget (`max_concurrency` default `1`, `max_pending` `0`, `cpu_request_millis` `100`, `cpu_limit_millis` `1000`, `cpu_per_request` default `100µs`)
+
+## Failure modes
+
+- GitHub 2026-08-17: a sidecar hit its concurrency limit and did not scale; load-balancer flow limits were exhausted; a latent client retry bug amplified traffic (56% of edge requests errored or lagged).
+- GitHub 2026-08-06: reduced headroom caused sidecar CPU throttling and an OOM cascade.
+- Layered retries (client, gateway, mesh) multiply load.
+
+## Real mode
+
+Default: **Istio ambient** (GA), full profile only, estimated at 0.5 to 1 GB RAM; needs a 32 GB class laptop with the full profile (10 to 14 GB estimate). Linkerd later (no stable open-source artifacts since 2.15). Cilium mesh is skipped. Kubernetes target only; elsewhere model only.
+
+## Sources

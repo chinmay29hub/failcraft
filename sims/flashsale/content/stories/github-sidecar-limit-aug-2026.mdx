@@ -1,0 +1,43 @@
+---
+slug: github-sidecar-limit-aug-2026
+title: "GitHub, August 17 2026: a sidecar concurrency limit nobody scaled"
+company: GitHub
+year: 2026
+summary: "A service-mesh sidecar hit its concurrency limit and did not scale, load balancers ran out of flow capacity, and a latent client retry bug amplified traffic."
+presets: [13-k8s-sidecar-limit]
+scenario: k8s-steady
+tags: [service-mesh, autoscaling, kubernetes, retries, load-balancer, concurrency]
+sources:
+  - title: "GitHub availability report: August 2026"
+    url: "https://github.blog/news-insights/company-news/github-availability-report-august-2026/"
+    kind: primary
+verified: true
+---
+
+## What happened
+
+On August 17, 2026, GitHub had an availability incident. According to its availability report, about 56 percent of edge requests errored or were slow at the worst point.
+
+## Why it broke
+
+Three things, as the report describes them:
+
+1. A service-mesh sidecar hit its concurrency limit and did not scale.
+2. Load-balancer flow limits were exhausted.
+3. A latent client retry bug amplified traffic.
+
+The general lesson, which is Failcraft's reading and not a claim from the report, is that a concurrency cap is a capacity limit that a typical autoscaler may never see. An autoscaler watching CPU does not notice a sidecar that is full of in-flight requests but not busy. Queues build, clients wait, and retries add load on top of an already saturated component.
+
+## How they fixed it
+
+The research records the causes and the scale of the impact but not GitHub's remediation, so this page does not list fixes. The mechanism points at three places to look: what the autoscaler measures, which limits sit in the path (sidecar concurrency, load-balancer flows), and how clients retry.
+
+## Reproduce it in Failcraft
+
+Run `13-k8s-sidecar-limit` against `k8s-steady`: the service mesh sidecar's concurrency ceiling saturates (`mesh_overflow_total`), CPU usage stays low so HPA never scales out, and client retries amplify pressure. Raise `mesh.sidecar.max_concurrency` to 16 and compare: overflows drop to zero.
+
+## Sources
+
+- [GitHub availability report: August 2026](https://github.blog/news-insights/company-news/github-availability-report-august-2026/) (primary)
+
+> Failcraft is not affiliated with GitHub. This page summarises public sources; it is not a reproduction of GitHub's systems.

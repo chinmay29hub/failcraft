@@ -1,0 +1,270 @@
+{
+  "version": 1,
+  "seed": "000000000000002a",
+  "duration_ms": 60000,
+  "scenario": "flashsale/scenarios/alibaba-2012-mini.json",
+  "cases": [
+    {
+      "name": "p05-group-commit",
+      "preset": "flashsale/presets/05-group-commit.json",
+      "patch": {},
+      "expect": { "checks": { "oversold": "pass", "undersold": "pass" } }
+    },
+    {
+      "name": "p06-row-per-unit",
+      "preset": "flashsale/presets/06-row-per-unit.json",
+      "patch": {},
+      "expect": {
+        "checks": {
+          "oversold": "pass",
+          "undersold": "pass",
+          "duplicate_orders": "pass",
+          "per_user_limit": "pass",
+          "payment_order_match": "pass"
+        }
+      }
+    },
+    {
+      "name": "p07-one-probe",
+      "preset": "flashsale/presets/07-bucketed.json",
+      "patch": {},
+      "expect": { "checks": { "oversold": "pass", "undersold": "fail" } }
+    },
+    {
+      "name": "p07-all-probes",
+      "preset": "flashsale/presets/07-bucketed.json",
+      "patch": { "/boxes/3/strategy/probes": 8 },
+      "expect": { "checks": { "undersold": "pass" } }
+    },
+    {
+      "name": "p08-redis-queue",
+      "preset": "flashsale/presets/08-redis-queue.json",
+      "patch": { "/boxes/8/fail_prob": 0.0 },
+      "expect": {
+        "checks": {
+          "oversold": "pass",
+          "undersold": "pass",
+          "duplicate_orders": "pass",
+          "per_user_limit": "pass",
+          "payment_order_match": "pass"
+        },
+        "counters_gt0": ["published_total{box=\"relay\"}", "published_total{box=\"orders\"}"]
+      }
+    },
+    {
+      "name": "p08-redis-failover",
+      "preset": "flashsale/presets/08-redis-queue.json",
+      "scenario": "flashsale/scenarios/redis-failover.json",
+      "patch": {
+        "/boxes/3/replication/lag": { "kind": "exponential", "mean_ns": 100000000 }
+      },
+      "expect": {
+        "checks": { "oversold": "fail" },
+        "counters_gt0": ["failover_lost_writes_total{box=\"kv\"}"]
+      }
+    },
+    {
+      "name": "p08-kafka",
+      "preset": "flashsale/presets/08-redis-queue.json",
+      "patch": {
+        "/boxes/6/broker": {
+          "kind": "kafka",
+          "partitions": 6,
+          "key": "order",
+          "rebalance": "consumer",
+          "rebalance_ms": 3000,
+          "commit": "after_process",
+          "consumer": "group"
+        }
+      },
+      "expect": {
+        "checks": {
+          "oversold": "pass",
+          "undersold": "pass",
+          "duplicate_orders": "pass",
+          "per_user_limit": "pass",
+          "payment_order_match": "pass"
+        }
+      }
+    },
+    {
+      "name": "p08-nats",
+      "preset": "flashsale/presets/08-redis-queue.json",
+      "patch": {
+        "/boxes/6/broker": {
+          "kind": "nats",
+          "ack_wait_ms": 30000,
+          "max_deliver": 5,
+          "max_ack_pending": 1000
+        }
+      },
+      "expect": {
+        "checks": {
+          "oversold": "pass",
+          "undersold": "pass",
+          "duplicate_orders": "pass",
+          "per_user_limit": "pass",
+          "payment_order_match": "pass"
+        }
+      }
+    },
+    {
+      "name": "p08-redis-streams",
+      "preset": "flashsale/presets/08-redis-queue.json",
+      "patch": {
+        "/boxes/6/broker": {
+          "kind": "redis_streams",
+          "autoclaim_idle_ms": 30000,
+          "autoclaim_interval_ms": 5000
+        }
+      },
+      "expect": {
+        "checks": {
+          "oversold": "pass",
+          "undersold": "pass",
+          "duplicate_orders": "pass",
+          "per_user_limit": "pass",
+          "payment_order_match": "pass"
+        }
+      }
+    },
+    {
+      "name": "p08-sqs",
+      "preset": "flashsale/presets/08-redis-queue.json",
+      "patch": {
+        "/boxes/6/broker": {
+          "kind": "sqs",
+          "visibility_timeout_ms": 30000,
+          "max_receive_count": 5,
+          "dead_letter": true
+        }
+      },
+      "expect": {
+        "checks": {
+          "oversold": "pass",
+          "undersold": "pass",
+          "duplicate_orders": "pass",
+          "per_user_limit": "pass",
+          "payment_order_match": "pass"
+        }
+      }
+    },
+    {
+      "name": "p01-mysql-rr",
+      "preset": "flashsale/presets/01-naive-rmw.json",
+      "patch": {
+        "/boxes/3": {
+          "id": "pg",
+          "kind": "mysql",
+          "isolation": "repeatable_read",
+          "max_connections": 151,
+          "cpu_cores": 4,
+          "stmt_time": { "kind": "exponential", "mean_ns": 300000 },
+          "commit_time": { "kind": "exponential", "mean_ns": 1000000 },
+          "strategy": { "kind": "naive_rmw" },
+          "deadlock_detect": true,
+          "deadlock_check_ns": 1000,
+          "lock_wait_timeout_ms": 50000
+        }
+      },
+      "expect": { "checks": { "oversold": "fail" }, "lost_update_witnesses": true }
+    },
+    {
+      "name": "p01-mysql-serializable",
+      "preset": "flashsale/presets/01-naive-rmw.json",
+      "patch": {
+        "/boxes/3": {
+          "id": "pg",
+          "kind": "mysql",
+          "isolation": "serializable",
+          "max_connections": 151,
+          "cpu_cores": 4,
+          "stmt_time": { "kind": "exponential", "mean_ns": 300000 },
+          "commit_time": { "kind": "exponential", "mean_ns": 1000000 },
+          "strategy": { "kind": "naive_rmw" },
+          "deadlock_detect": true,
+          "deadlock_check_ns": 1000,
+          "lock_wait_timeout_ms": 50000
+        }
+      },
+      "expect": {
+        "checks": { "oversold": "pass" },
+        "counters_gt0": ["errors_total{box=\"checkout\",code=\"deadlock\"}"]
+      }
+    },
+    {
+      "name": "p04-mysql",
+      "preset": "flashsale/presets/04-conditional-update.json",
+      "patch": {
+        "/boxes/3": {
+          "id": "pg",
+          "kind": "mysql",
+          "isolation": "repeatable_read",
+          "max_connections": 151,
+          "cpu_cores": 4,
+          "stmt_time": { "kind": "exponential", "mean_ns": 300000 },
+          "commit_time": { "kind": "exponential", "mean_ns": 1000000 },
+          "strategy": { "kind": "conditional_update" },
+          "deadlock_detect": true,
+          "deadlock_check_ns": 1000,
+          "lock_wait_timeout_ms": 50000
+        }
+      },
+      "expect": { "checks": { "oversold": "pass", "undersold": "pass" } }
+    },
+    {
+      "name": "p04-yugabyte",
+      "preset": "flashsale/presets/04-conditional-update.json",
+      "patch": {
+        "/boxes/3": {
+          "id": "pg",
+          "kind": "distributed_sql",
+          "flavor": { "kind": "yugabyte", "read_committed_enabled": false },
+          "isolation": "repeatable_read",
+          "max_connections": 300,
+          "nodes": 3,
+          "cores_per_node": 2,
+          "stmt_time": { "kind": "exponential", "mean_ns": 500000 },
+          "commit_time": { "kind": "exponential", "mean_ns": 1000000 },
+          "raft_rtt": { "kind": "exponential", "mean_ns": 2000000 },
+          "strategy": { "kind": "conditional_update" }
+        }
+      },
+      "expect": { "checks": { "oversold": "pass" } }
+    },
+    {
+      "name": "p04-tidb",
+      "preset": "flashsale/presets/04-conditional-update.json",
+      "patch": {
+        "/boxes/3": {
+          "id": "pg",
+          "kind": "distributed_sql",
+          "flavor": { "kind": "tidb", "tso_time": { "kind": "exponential", "mean_ns": 500000 } },
+          "isolation": "repeatable_read",
+          "max_connections": 300,
+          "nodes": 3,
+          "cores_per_node": 2,
+          "stmt_time": { "kind": "exponential", "mean_ns": 500000 },
+          "commit_time": { "kind": "exponential", "mean_ns": 1000000 },
+          "raft_rtt": { "kind": "exponential", "mean_ns": 2000000 },
+          "strategy": { "kind": "conditional_update" }
+        }
+      },
+      "expect": { "checks": { "oversold": "pass" } }
+    },
+    {
+      "name": "p04-dynamodb",
+      "preset": "flashsale/presets/04-conditional-update.json",
+      "patch": {
+        "/boxes/3": {
+          "id": "pg",
+          "kind": "nosql",
+          "flavor": { "kind": "dynamodb", "item_wcu": 1000 },
+          "op_time": { "kind": "exponential", "mean_ns": 3000000 },
+          "strategy": { "kind": "conditional_update" }
+        }
+      },
+      "expect": { "checks": { "oversold": "pass" } }
+    }
+  ]
+}

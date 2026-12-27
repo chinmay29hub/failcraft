@@ -1,0 +1,314 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "fumadocs-ui/css/preset.css";
+
+/* Tokens: dark theme only. */
+:root {
+  --page: #000;
+  --bg-100: #0a0a0a;
+  --gray-100: #1a1a1a;
+  --gray-200: #1f1f1f;
+  --gray-300: #292929;
+  --gray-400: #2e2e2e;
+  --gray-500: #454545;
+  --gray-600: #5e5e5e;
+  --gray-700: #8f8f8f;
+  --gray-900: #a1a1a1;
+  --gray-1000: #ededed;
+  --accent: #22d3ee;
+  --accent-hover: #67e8f9;
+  --accent-fg: #001014;
+  --accent-bg: rgba(34, 211, 238, 0.08);
+  --accent-line: rgba(34, 211, 238, 0.45);
+  --accent-ring: rgba(34, 211, 238, 0.12);
+  --red: #ff6166;
+  --red-bg: rgba(255, 97, 102, 0.1);
+  --red-line: rgba(255, 97, 102, 0.45);
+  --green: #62c073;
+  --green-bg: rgba(98, 192, 115, 0.1);
+  --amber: #f2a40d;
+  --amber-bg: rgba(242, 164, 13, 0.1);
+  /* Compare chart series A–D (read by uPlot and the legend); never red, green or amber. */
+  --series-1: #22d3ee;
+  --series-2: #a78bfa;
+  --series-3: #c026d3;
+  --series-4: #60a5fa;
+  /* SVG chart kit (P10): sequential ramp for heatmaps, dark to light = low to high, with the cell ink per half. */
+  --seq-1: #0e3d7e;
+  --seq-2: #1757ac;
+  --seq-3: #2370cd;
+  --seq-4: #338ced;
+  --seq-5: #6aabf1;
+  --seq-6: #9dc8f7;
+  --seq-7: #cce3fd;
+  --seq-ink-lo: #ededed;
+  --seq-ink-hi: #0a0a0a;
+  --line: 0 0 0 1px var(--gray-400);
+  /* TopBar height: Fumadocs offsets its sticky sidebar and TOC by it. */
+  --fd-banner-height: 64px;
+  color-scheme: dark;
+}
+
+@theme inline {
+  /* Drop Tailwind's default palette: only the tokens below exist as colour utilities. */
+  --color-*: initial;
+
+  --color-page: var(--page);
+  --color-bg-100: var(--bg-100);
+  --color-gray-100: var(--gray-100);
+  --color-gray-200: var(--gray-200);
+  --color-gray-300: var(--gray-300);
+  --color-gray-400: var(--gray-400);
+  --color-gray-500: var(--gray-500);
+  --color-gray-600: var(--gray-600);
+  --color-gray-700: var(--gray-700);
+  --color-gray-900: var(--gray-900);
+  --color-gray-1000: var(--gray-1000);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-bg: var(--accent-bg);
+  --color-accent-line: var(--accent-line);
+  --color-accent-ring: var(--accent-ring);
+  --color-red: var(--red);
+  --color-red-bg: var(--red-bg);
+  --color-red-line: var(--red-line);
+  --color-green: var(--green);
+  --color-green-bg: var(--green-bg);
+  --color-amber: var(--amber);
+  --color-amber-bg: var(--amber-bg);
+
+  /* shadcn semantic names, mapped onto the tokens above */
+  --color-background: var(--page);
+  --color-foreground: var(--gray-1000);
+  --color-card: var(--bg-100);
+  --color-card-foreground: var(--gray-1000);
+  --color-muted: var(--gray-100);
+  --color-muted-foreground: var(--gray-900);
+  --color-border: var(--gray-400);
+  --color-ring: var(--accent);
+
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+
+  /* Literal names per the Tailwind v4 + shadcn font bug; next/font's variable goes first. */
+  --font-sans: var(--font-geist-sans), "Geist", "Geist Fallback", system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), "Geist Mono", ui-monospace, monospace;
+}
+
+/* Fumadocs' variables, mapped onto the tokens. `static` makes Tailwind emit them (Fumadocs reads
+   them with var()). Keep this after the palette reset above. */
+@theme static {
+  --color-fd-background: var(--page);
+  --color-fd-foreground: var(--gray-1000);
+  --color-fd-muted: var(--gray-100);
+  --color-fd-muted-foreground: var(--gray-900);
+  --color-fd-popover: var(--bg-100);
+  --color-fd-popover-foreground: var(--gray-1000);
+  --color-fd-card: var(--bg-100);
+  --color-fd-card-foreground: var(--gray-1000);
+  --color-fd-border: var(--gray-400);
+  --color-fd-primary: var(--accent);
+  --color-fd-primary-foreground: var(--accent-fg);
+  --color-fd-secondary: var(--gray-100);
+  --color-fd-secondary-foreground: var(--gray-1000);
+  --color-fd-accent: var(--gray-100);
+  --color-fd-accent-foreground: var(--gray-1000);
+  --color-fd-ring: var(--accent);
+  --color-fd-overlay: color-mix(in srgb, var(--page) 60%, transparent);
+  --color-fd-info: var(--gray-900);
+  --color-fd-idea: var(--gray-900);
+  --color-fd-success: var(--green);
+  --color-fd-warning: var(--amber);
+  --color-fd-error: var(--red);
+  --color-fd-diff-add: var(--green-bg);
+  --color-fd-diff-add-symbol: var(--green);
+  --color-fd-diff-remove: var(--red-bg);
+  --color-fd-diff-remove-symbol: var(--red);
+}
+
+@layer base {
+  * {
+    border-color: var(--gray-400);
+  }
+  body {
+    background: var(--page);
+    color: var(--gray-1000);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 20px;
+    -webkit-font-smoothing: antialiased;
+  }
+  a,
+  button {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+/* Workspace canvas edges (React Flow draws the path; the class comes from toEdges). */
+.fc-edge .react-flow__edge-path {
+  fill: none;
+  stroke: var(--gray-500);
+  stroke-width: 1.5;
+}
+.fc-edge.hot .react-flow__edge-path {
+  stroke: var(--red);
+  stroke-opacity: 0.55;
+}
+.fc-edge.selected .react-flow__edge-path,
+.fc-edge:focus-visible .react-flow__edge-path {
+  stroke: var(--accent);
+  stroke-opacity: 1;
+}
+.react-flow__edge:focus-visible {
+  outline: none;
+}
+.react-flow__edge-textbg {
+  fill: var(--bg-100);
+}
+.react-flow__edge-text {
+  fill: var(--gray-1000);
+  font-size: 12px;
+}
+
+/* Playback slider (a native range input): played part accent, the rest gray-300, 16px thumb.
+   --p is the played share, set inline by the Timeline. */
+.timeline-range {
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.timeline-range:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.timeline-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--accent) var(--p), var(--gray-300) var(--p));
+}
+.timeline-range::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--accent) var(--p), var(--gray-300) var(--p));
+}
+.timeline-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--gray-1000);
+  box-shadow: 0 0 0 4px rgba(237, 237, 237, 0.12);
+}
+.timeline-range::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--gray-1000);
+  box-shadow: 0 0 0 4px rgba(237, 237, 237, 0.12);
+}
+
+/* The embed player fills its frame: no site chrome, on screen or on paper. */
+body:has(#embed-root) [data-site-chrome] {
+  display: none;
+}
+
+/* Print (the Report tab's "Print or save as PDF"): light tokens, no site chrome or tab list. */
+@media print {
+  :root {
+    --page: #fff;
+    --bg-100: #fff;
+    --gray-100: #f5f5f5;
+    --gray-200: #ededed;
+    --gray-300: #e0e0e0;
+    --gray-400: #d4d4d4;
+    --gray-500: #b0b0b0;
+    --gray-900: #4d4d4d;
+    --gray-1000: #0a0a0a;
+    --accent: #0e7490;
+    --red: #c4282d;
+    --green: #1a7f37;
+    --amber: #9a6700;
+    --series-1: #257de0;
+    --seq-1: #cce3fd;
+    --seq-2: #9dc8f7;
+    --seq-3: #6aabf1;
+    --seq-4: #338ced;
+    --seq-5: #2370cd;
+    --seq-6: #1757ac;
+    --seq-7: #0e3d7e;
+    --seq-ink-lo: #0a0a0a;
+    --seq-ink-hi: #ffffff;
+    color-scheme: light;
+  }
+  [data-site-chrome],
+  [role="tablist"] {
+    display: none !important;
+  }
+  body {
+    background: #fff;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  @page {
+    size: A4;
+    margin: 18mm 16mm 20mm;
+    @top-left {
+      content: "Failcraft run report";
+      font:
+        9pt system-ui,
+        sans-serif;
+      color: #4d4d4d;
+    }
+    @bottom-right {
+      content: "Page " counter(page) " of " counter(pages);
+      font:
+        9pt system-ui,
+        sans-serif;
+      color: #4d4d4d;
+    }
+    @bottom-left {
+      content: "failcraft.vercel.app";
+      font:
+        9pt system-ui,
+        sans-serif;
+      color: #4d4d4d;
+    }
+  }
+  body {
+    font-size: 10.5pt;
+    line-height: 1.45;
+  }
+  h2,
+  h3 {
+    break-after: avoid;
+  }
+  a[href^="http"] {
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Set by the inline script in layout.tsx when the getting-started guide was dismissed. */
+html[data-guide="off"] [data-testid="guide"] {
+  display: none;
+}

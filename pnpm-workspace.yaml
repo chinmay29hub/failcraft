@@ -1,0 +1,6 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+  - "sims/*/ui"
+allowBuilds:
+  esbuild: false

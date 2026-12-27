@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["schema", "engine/core", "engine/registry", "engine/wasm", "engine/wasi", "sims/toy/model", "sims/flashsale/model", "engine/flow"]
+
+[workspace.package]
+edition = "2024"
+license = "Apache-2.0"
+version = "0.1.0"
+
+[workspace.dependencies]
+# float_roundtrip: parse floats exactly, so params survive JS -> JSON -> Rust unchanged.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+# Keep the FlashSale golden corpus within the debug replay budget.
+[profile.dev.package.failcraft-sim-flashsale]
+opt-level = 2
+
+[profile.dev.package.failcraft-engine-flow]
+opt-level = 2

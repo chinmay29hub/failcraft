@@ -1,0 +1,52 @@
+---
+kind: load_balancer
+title: "Load balancer / API gateway"
+category: edge
+summary: "Spreads requests across service replicas using a chosen algorithm."
+real_default: "nginx / OpenResty"
+real_alternatives: ["HAProxy 3.4 LTS", "Envoy 1.40", "Traefik 3.8", "APISIX 3.21"]
+model_only: false
+available_from: "P2a"
+sources:
+  - title: "Research: edge and traffic layer"
+    url: "research/2026-11-29-tech-edge.md"
+  - title: "Dropbox: nginx to Envoy"
+    url: "https://dropbox.tech/infrastructure/how-we-migrated-dropbox-from-nginx-to-envoy"
+---
+
+## What it models
+
+Policies:
+
+- `round_robin`: deterministic rotation.
+- `least_conn`: lowest in-flight count; ties go to the lowest replica index.
+- `p2c` (power of two choices): two random draws from the load balancer's own random stream, pick the less loaded.
+
+- `ewma`: two random draws, pick the lower `ewma latency x (in-flight + 1)`. The EWMA decays with a 10 s time constant.
+- `peak_ewma`: like `ewma`, but a slower response jumps the score up at once. No real software offers it, so it is model only.
+- `ring_hash`: 100 virtual nodes per replica; the same buyer always reaches the same replica.
+
+`max_conn_per_backend` (HAProxy `maxconn`): the load balancer never sends to a backend that already has that many requests in flight. Extra requests wait in a FIFO at the load balancer (`queue_depth{box=<lb>}`).
+
+Later: health checks. On a checkout managed by a Deployment, `ring_hash` falls back to round robin and the EWMA policies to `p2c`.
+
+## Settings
+
+- `algorithm`: `round_robin`, `least_conn`, `p2c`, `ewma`, `peak_ewma` or `ring_hash`.
+- `tech` (optional, default `nginx`): `nginx`, `haproxy`, `envoy`, `traefik` or `apisix`. It picks the real software and limits the algorithms: for example `ewma` needs `apisix`, and only `haproxy` has `max_conn_per_backend`.
+- `max_conn_per_backend` (optional): in-flight cap per backend.
+
+Links: `http` role from buyers (or another load balancer) to checkout. Every checkout must be reachable from buyers via `http` links, optionally through one or more load balancers.
+
+## Failure modes
+
+- Round robin ignores load: one slow replica builds a queue while others idle.
+- Least-conn with equal in-flight counts always favours low indices, skewing early traffic.
+- Without health checks or outlier ejection, a failed replica keeps receiving traffic.
+- Without queueing, a burst overloads backends instead of waiting at the proxy.
+
+## Real mode
+
+Default: nginx 1.30 / OpenResty 1.31 (Shopify's edge is OpenResty). Alternatives: HAProxy 3.4 LTS (`maxconn` queueing, priority classes), Envoy 1.40 (P2C, outlier ejection, retry budgets, circuit breakers), Traefik 3.8 (MIT), APISIX 3.21 (compose, standalone mode). Named swap: nginx, HAProxy, Envoy, Traefik, APISIX. Runs on all targets.
+
+## Sources

@@ -1,0 +1,48 @@
+---
+kind: order_saga
+title: "Order saga (optional)"
+category: services
+summary: "Orchestrates the order workflow through a durable workflow engine, exposing task-queue backlog and retry pressure."
+real_default: "Temporal dev server"
+real_alternatives: []
+model_only: false
+sources:
+  - title: "Research: compute, orchestration, resilience"
+    url: "research/2026-11-29-tech-compute.md"
+  - title: "Temporal development server"
+    url: "https://docs.temporal.io/develop/run-a-development-server"
+  - title: "Temporal in use"
+    url: "https://temporal.io/in-use"
+---
+
+## What it models
+
+- A checkout that pays through the saga instead of calling the payment box itself: the checkout starts the workflow and waits for it.
+- The Pay step retries on the saga's `retry` policy (stored `500`s, `429` rate limits, unknown outcomes); the checkout's own `payment_retry` must stay at its default.
+- Compensation: when the retries run out, the order is cancelled and its stock restored; otherwise it is confirmed.
+- Counters `retries_total` (payment retries run) and `compensations_total` (orders cancelled) on the saga box.
+- Worker slot saturation: with `slots` set, only that many Pay attempts run at once; the rest wait in the task queue. The wait is the schedule-to-start latency, and it holds the checkout thread. The saga box then also exports the gauges `task_queue_backlog` (attempts waiting) and `activity_slots_busy`.
+- Not modelled: the engine's own persistence load. That shows up in real mode only.
+
+This box is optional. The default design uses a DB transaction plus the outbox pattern, with no saga engine.
+
+## Settings
+
+- `retry`: the Pay activity retry policy (`RetryPolicy`: `max_attempts` (u32) and `backoff`, one of `none`, `fixed` with `ms` (u32, ms), or `exponential` with `base_ms` and `cap_ms` (u32, ms)). Jitter backoffs are rejected because Temporal's retry policy has none.
+
+- `slots`: optional Temporal `MaxConcurrentActivityExecutionSize`, the Pay attempts that run at once (u32, `> 0`; default unlimited). With no limit there is no queue and no queue gauges. Slots at or above the checkout threads never queue, because the checkout holds a thread for each payment. The flow engine queues first attempts only; retries and replays run unqueued.
+
+Connects from a checkout with a `saga` link and to the payment box with `payment_provider`. The checkout must not also link the payment box directly. The activity timeout is the payment box's `timeout_ms`.
+
+## Failure modes
+
+- Retries run out during a provider outage: orders are cancelled and stock returns to the pool, so a long outage shows as `compensations_total` and a late sell-out.
+- Backlog: schedule-to-start latency grows when `slots` are below the checkout's concurrent payments, and checkout latency grows with it.
+- Retry pressure against a down payment provider amplifies load when retries are generous. The claim that Temporal's default is unlimited activity retries is unverified in research and omitted here.
+- The engine's own database becomes a bottleneck.
+
+## Real mode
+
+Default: the **Temporal dev server** (MIT; about 0.2 to 0.3 GB RAM, estimate). Part of the full profile only (10 to 14 GB estimate, 32 GB laptop). No alternatives are planned; Cadence and Conductor are skipped.
+
+## Sources

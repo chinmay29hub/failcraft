@@ -1,0 +1,704 @@
+{
+  "name": "failcraft-flashsale",
+  "services": {
+    "checkout-1": {
+      "image": "failcraft-services:dev",
+      "pull_policy": "never",
+      "restart": "no",
+      "labels": {
+        "dev.failcraft.box": "checkout",
+        "dev.failcraft.kind": "checkout",
+        "dev.failcraft.sim": "flashsale"
+      },
+      "command": [
+        "/checkout"
+      ],
+      "environment": {
+        "FAILCRAFT_CONFIG": "{\"box_id\":\"checkout\",\"replica\":1,\"checkout\":{\"app_time\":{\"kind\":\"log_normal\",\"median_ns\":2000000,\"sigma\":0.5},\"db_timeout_ms\":5000,\"idempotency\":true,\"per_user_limit_check\":\"unique_constraint\",\"pool_size\":10,\"replicas\":2,\"retry\":{\"max_attempts\":3,\"backoff\":{\"kind\":\"exponential\",\"base_ms\":50,\"cap_ms\":500}},\"threads_per_replica\":8},\"store\":{\"box_id\":\"kv\",\"strategy\":{\"kind\":\"lua_reservation\"},\"isolation\":\"read_committed\",\"kind\":\"cache_kv\"},\"payment\":null,\"orders\":{\"box_id\":\"pg\",\"outbox\":true,\"expiry\":true}}",
+        "FAILCRAFT_DSN": "postgres://failcraft_app:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@fc-toxiproxy:16432/failcraft?sslmode=disable\u0026application_name=failcraft-checkout",
+        "FAILCRAFT_VALKEY": "fc-toxiproxy:15432",
+        "FAILCRAFT_VALKEY_PASSWORD": "cccccccccccccccccccccccccccccccc"
+      },
+      "ports": [
+        "127.0.0.1::8080"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "/checkout",
+          "health"
+        ],
+        "interval": "1s",
+        "timeout": "3s",
+        "retries": 60
+      },
+      "depends_on": {
+        "fc-toxiproxy": {
+          "condition": "service_started"
+        },
+        "kv": {
+          "condition": "service_healthy"
+        },
+        "pg": {
+          "condition": "service_healthy"
+        }
+      },
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "stop_grace_period": "2s"
+    },
+    "checkout-2": {
+      "image": "failcraft-services:dev",
+      "pull_policy": "never",
+      "restart": "no",
+      "labels": {
+        "dev.failcraft.box": "checkout",
+        "dev.failcraft.kind": "checkout",
+        "dev.failcraft.sim": "flashsale"
+      },
+      "command": [
+        "/checkout"
+      ],
+      "environment": {
+        "FAILCRAFT_CONFIG": "{\"box_id\":\"checkout\",\"replica\":2,\"checkout\":{\"app_time\":{\"kind\":\"log_normal\",\"median_ns\":2000000,\"sigma\":0.5},\"db_timeout_ms\":5000,\"idempotency\":true,\"per_user_limit_check\":\"unique_constraint\",\"pool_size\":10,\"replicas\":2,\"retry\":{\"max_attempts\":3,\"backoff\":{\"kind\":\"exponential\",\"base_ms\":50,\"cap_ms\":500}},\"threads_per_replica\":8},\"store\":{\"box_id\":\"kv\",\"strategy\":{\"kind\":\"lua_reservation\"},\"isolation\":\"read_committed\",\"kind\":\"cache_kv\"},\"payment\":null,\"orders\":{\"box_id\":\"pg\",\"outbox\":true,\"expiry\":true}}",
+        "FAILCRAFT_DSN": "postgres://failcraft_app:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@fc-toxiproxy:16432/failcraft?sslmode=disable\u0026application_name=failcraft-checkout",
+        "FAILCRAFT_VALKEY": "fc-toxiproxy:15432",
+        "FAILCRAFT_VALKEY_PASSWORD": "cccccccccccccccccccccccccccccccc"
+      },
+      "ports": [
+        "127.0.0.1::8080"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "/checkout",
+          "health"
+        ],
+        "interval": "1s",
+        "timeout": "3s",
+        "retries": 60
+      },
+      "depends_on": {
+        "fc-toxiproxy": {
+          "condition": "service_started"
+        },
+        "kv": {
+          "condition": "service_healthy"
+        },
+        "pg": {
+          "condition": "service_healthy"
+        }
+      },
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "stop_grace_period": "2s"
+    },
+    "expiry": {
+      "image": "failcraft-services:dev",
+      "pull_policy": "never",
+      "restart": "no",
+      "labels": {
+        "dev.failcraft.box": "expiry",
+        "dev.failcraft.kind": "reservation_expiry",
+        "dev.failcraft.sim": "flashsale"
+      },
+      "command": [
+        "/reservation-expiry"
+      ],
+      "environment": {
+        "FAILCRAFT_CONFIG": "{\"box_id\":\"expiry\",\"expiry\":{\"batch\":100,\"interval_ms\":1000},\"orders\":{\"box_id\":\"pg\",\"strategy\":\"conditional_update\"},\"stock\":{\"box_id\":\"kv\",\"kind\":\"cache_kv\",\"strategy\":\"lua_reservation\"}}",
+        "FAILCRAFT_DSN": "postgres://failcraft_app:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@fc-toxiproxy:16432/failcraft?sslmode=disable\u0026application_name=failcraft-reservation-expiry",
+        "FAILCRAFT_VALKEY": "fc-toxiproxy:15432",
+        "FAILCRAFT_VALKEY_PASSWORD": "cccccccccccccccccccccccccccccccc"
+      },
+      "ports": [
+        "127.0.0.1::8080"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "/reservation-expiry",
+          "health"
+        ],
+        "interval": "1s",
+        "timeout": "3s",
+        "retries": 60
+      },
+      "depends_on": {
+        "fc-toxiproxy": {
+          "condition": "service_started"
+        },
+        "kv": {
+          "condition": "service_healthy"
+        },
+        "pg": {
+          "condition": "service_healthy"
+        }
+      },
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "stop_grace_period": "2s"
+    },
+    "fc-toxiproxy": {
+      "image": "ghcr.io/shopify/toxiproxy:2.13.0@sha256:5d3dae09bc185dcc5ff6cf43abf6062a4a720aff0c4306a471e773acdcd107aa",
+      "restart": "no",
+      "labels": {
+        "dev.failcraft.box": "",
+        "dev.failcraft.kind": "toxiproxy",
+        "dev.failcraft.sim": "flashsale"
+      },
+      "command": [
+        "-host=0.0.0.0",
+        "-config=/config/toxiproxy.json"
+      ],
+      "ports": [
+        "127.0.0.1::8474"
+      ],
+      "configs": [
+        {
+          "source": "fc-toxiproxy-0",
+          "target": "/config/toxiproxy.json"
+        }
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "stop_grace_period": "2s"
+    },
+    "kv": {
+      "image": "docker.io/valkey/valkey:9.1-alpine@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee",
+      "restart": "no",
+      "labels": {
+        "dev.failcraft.box": "kv",
+        "dev.failcraft.kind": "cache_kv",
+        "dev.failcraft.sim": "flashsale"
+      },
+      "command": [
+        "sh",
+        "-ec",
+        "exec docker-entrypoint.sh valkey-server --requirepass \"$$VALKEY_PASSWORD\" --maxmemory-policy noeviction --save \"\" --appendonly no"
+      ],
+      "environment": {
+        "REDISCLI_AUTH": "cccccccccccccccccccccccccccccccc",
+        "VALKEY_PASSWORD": "cccccccccccccccccccccccccccccccc"
+      },
+      "ports": [
+        "127.0.0.1::6379"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "valkey-cli",
+          "ping"
+        ],
+        "interval": "1s",
+        "timeout": "3s",
+        "retries": 60
+      }
+    },
+    "kv-r0": {
+      "image": "docker.io/valkey/valkey:9.1-alpine@sha256:032c1b5d24d87497ad29fb4aeaad05205cf04a3659fa2971fb7a0c33644e6fee",
+      "restart": "no",
+      "labels": {
+        "dev.failcraft.box": "kv",
+        "dev.failcraft.kind": "cache_kv",
+        "dev.failcraft.sim": "flashsale"
+      },
+      "command": [
+        "sh",
+        "-ec",
+        "exec docker-entrypoint.sh valkey-server --requirepass \"$$VALKEY_PASSWORD\" --maxmemory-policy noeviction --save \"\" --appendonly no --replicaof fc-toxiproxy 22432 --masterauth \"$$VALKEY_PASSWORD\""
+      ],
+      "environment": {
+        "REDISCLI_AUTH": "cccccccccccccccccccccccccccccccc",
+        "VALKEY_PASSWORD": "cccccccccccccccccccccccccccccccc"
+      },
+      "ports": [
+        "127.0.0.1::6379"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "valkey-cli",
+          "ping"
+        ],
+        "interval": "1s",
+        "timeout": "3s",
+        "retries": 60
+      },
+      "depends_on": {
+        "fc-toxiproxy": {
+          "condition": "service_started"
+        },
+        "kv": {
+          "condition": "service_healthy"
+        }
+      }
+    },
+    "lb": {
+      "image": "docker.io/nginxinc/nginx-unprivileged:1.30-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03",
+      "restart": "no",
+      "labels": {
+        "dev.failcraft.box": "lb",
+        "dev.failcraft.kind": "load_balancer",
+        "dev.failcraft.sim": "flashsale"
+      },
+      "ports": [
+        "127.0.0.1::8080"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "wget -q -O /dev/null http://127.0.0.1:8080/fc-health || exit 1"
+        ],
+        "interval": "1s",
+        "timeout": "3s",
+        "retries": 60
+      },
+      "depends_on": {
+        "checkout-1": {
+          "condition": "service_healthy"
+        },
+        "checkout-2": {
+          "condition": "service_healthy"
+        }
+      },
+      "configs": [
+        {
+          "source": "lb-0",
+          "target": "/etc/nginx/nginx.conf"
+        }
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "stop_grace_period": "2s"
+    },
+    "orders": {
+      "image": "docker.io/library/rabbitmq:4.4-management-alpine@sha256:edcee80e7b2a6c010fcd8b243e3b70b92fa1f2785abcaac73d54cee3f2028d3b",
+      "restart": "no",
+      "labels": {
+        "dev.failcraft.box": "orders",
+        "dev.failcraft.kind": "queue_stream",
+        "dev.failcraft.sim": "flashsale"
+      },
+      "environment": {
+        "RABBITMQ_DEFAULT_PASS": "dddddddddddddddddddddddddddddddd",
+        "RABBITMQ_DEFAULT_USER": "failcraft"
+      },
+      "ports": [
+        "127.0.0.1::5672",
+        "127.0.0.1::15672"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "rabbitmq-diagnostics",
+          "-q",
+          "ping"
+        ],
+        "interval": "5s",
+        "timeout": "3s",
+        "retries": 24
+      }
+    },
+    "pay": {
+      "image": "failcraft-services:dev",
+      "pull_policy": "never",
+      "restart": "no",
+      "labels": {
+        "dev.failcraft.box": "pay",
+        "dev.failcraft.kind": "payment",
+        "dev.failcraft.sim": "flashsale"
+      },
+      "command": [
+        "/fakepay"
+      ],
+      "environment": {
+        "FAILCRAFT_CONFIG": "{\"box_id\":\"pay\",\"latency\":{\"kind\":\"log_normal\",\"median_ns\":120000000,\"sigma\":0.4},\"fail_prob\":0.02,\"error_prob\":0,\"unknown_outcome_prob\":0}"
+      },
+      "ports": [
+        "127.0.0.1::8080"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "/fakepay",
+          "health"
+        ],
+        "interval": "1s",
+        "timeout": "3s",
+        "retries": 60
+      },
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "stop_grace_period": "2s"
+    },
+    "pg": {
+      "image": "docker.io/library/postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328",
+      "restart": "no",
+      "labels": {
+        "dev.failcraft.box": "pg",
+        "dev.failcraft.kind": "postgres",
+        "dev.failcraft.sim": "flashsale"
+      },
+      "command": [
+        "postgres",
+        "-c",
+        "max_connections=103",
+        "-c",
+        "superuser_reserved_connections=3"
+      ],
+      "environment": {
+        "POSTGRES_DB": "failcraft",
+        "POSTGRES_PASSWORD": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "POSTGRES_USER": "failcraft"
+      },
+      "ports": [
+        "127.0.0.1::5432"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "pg_isready",
+          "-h",
+          "127.0.0.1",
+          "-U",
+          "failcraft",
+          "-d",
+          "failcraft"
+        ],
+        "interval": "1s",
+        "timeout": "3s",
+        "retries": 120
+      },
+      "cpus": 4,
+      "volumes": [
+        "pg-data:/var/lib/postgresql"
+      ],
+      "cap_add": [
+        "CHOWN",
+        "DAC_OVERRIDE",
+        "FOWNER",
+        "SETGID",
+        "SETUID"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ]
+    },
+    "recon": {
+      "image": "failcraft-services:dev",
+      "pull_policy": "never",
+      "restart": "no",
+      "labels": {
+        "dev.failcraft.box": "recon",
+        "dev.failcraft.kind": "reconciler",
+        "dev.failcraft.sim": "flashsale"
+      },
+      "command": [
+        "/reconciler"
+      ],
+      "environment": {
+        "FAILCRAFT_CONFIG": "{\"box_id\":\"recon\",\"reconciler\":{\"interval_ms\":5000,\"repair_payments\":true,\"repair_stock\":true,\"settle_after_ms\":10000},\"orders\":{\"box_id\":\"pg\",\"strategy\":\"conditional_update\"},\"stock\":{\"box_id\":\"kv\",\"kind\":\"cache_kv\",\"strategy\":\"lua_reservation\"},\"payment\":{\"box_id\":\"pay\",\"timeout_ms\":2000}}",
+        "FAILCRAFT_DSN": "postgres://failcraft_app:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@fc-toxiproxy:16432/failcraft?sslmode=disable\u0026application_name=failcraft-reconciler",
+        "FAILCRAFT_PAY_URL": "http://fc-toxiproxy:18080",
+        "FAILCRAFT_VALKEY": "fc-toxiproxy:15432",
+        "FAILCRAFT_VALKEY_PASSWORD": "cccccccccccccccccccccccccccccccc"
+      },
+      "ports": [
+        "127.0.0.1::8080"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "/reconciler",
+          "health"
+        ],
+        "interval": "1s",
+        "timeout": "3s",
+        "retries": 60
+      },
+      "depends_on": {
+        "fc-toxiproxy": {
+          "condition": "service_started"
+        },
+        "kv": {
+          "condition": "service_healthy"
+        },
+        "pay": {
+          "condition": "service_healthy"
+        },
+        "pg": {
+          "condition": "service_healthy"
+        }
+      },
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "stop_grace_period": "2s"
+    },
+    "relay": {
+      "image": "failcraft-services:dev",
+      "pull_policy": "never",
+      "restart": "no",
+      "labels": {
+        "dev.failcraft.box": "relay",
+        "dev.failcraft.kind": "outbox_relay",
+        "dev.failcraft.sim": "flashsale"
+      },
+      "command": [
+        "/outbox-relay"
+      ],
+      "environment": {
+        "FAILCRAFT_AMQP": "amqp://failcraft:dddddddddddddddddddddddddddddddd@fc-toxiproxy:19432",
+        "FAILCRAFT_CONFIG": "{\"box_id\":\"relay\",\"relay\":{\"crash_prob\":0,\"mode\":{\"kind\":\"polling\",\"interval_ms\":100,\"batch\":100},\"restart_ms\":5000},\"source\":{\"box_id\":\"pg\",\"strategy\":\"conditional_update\"},\"queue\":{\"box_id\":\"orders\",\"name\":\"orders\",\"broker\":{\"kind\":\"rabbitmq\",\"prefetch\":4,\"delivery_limit\":20,\"dead_letter\":true,\"memory_alarm_msgs\":100000}}}",
+        "FAILCRAFT_DSN": "postgres://failcraft_app:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@fc-toxiproxy:17432/failcraft?sslmode=disable\u0026application_name=failcraft-outbox-relay"
+      },
+      "ports": [
+        "127.0.0.1::8080"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "/outbox-relay",
+          "health"
+        ],
+        "interval": "1s",
+        "timeout": "3s",
+        "retries": 60
+      },
+      "depends_on": {
+        "fc-toxiproxy": {
+          "condition": "service_started"
+        },
+        "orders": {
+          "condition": "service_healthy"
+        },
+        "pg": {
+          "condition": "service_healthy"
+        }
+      },
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "stop_grace_period": "2s"
+    },
+    "worker-0": {
+      "image": "failcraft-services:dev",
+      "pull_policy": "never",
+      "restart": "no",
+      "labels": {
+        "dev.failcraft.box": "worker",
+        "dev.failcraft.kind": "worker",
+        "dev.failcraft.sim": "flashsale"
+      },
+      "command": [
+        "/worker"
+      ],
+      "environment": {
+        "FAILCRAFT_AMQP": "amqp://failcraft:dddddddddddddddddddddddddddddddd@fc-toxiproxy:20432",
+        "FAILCRAFT_CONFIG": "{\"box_id\":\"worker\",\"replica\":0,\"worker\":{\"concurrency\":4,\"crash_prob\":0,\"db_timeout_ms\":5000,\"idempotent\":true,\"poison_prob\":0,\"pool_size\":4,\"process_time\":{\"kind\":\"log_normal\",\"median_ns\":5000000,\"sigma\":0.5},\"replicas\":3,\"restart_ms\":5000,\"retry\":{\"max_attempts\":3,\"backoff\":{\"kind\":\"exponential\",\"base_ms\":50,\"cap_ms\":500}}},\"queue\":{\"box_id\":\"orders\",\"name\":\"orders\",\"broker\":{\"kind\":\"rabbitmq\",\"prefetch\":4,\"delivery_limit\":20,\"dead_letter\":true,\"memory_alarm_msgs\":100000}},\"orders\":{\"box_id\":\"pg\",\"strategy\":\"conditional_update\",\"expiry\":true},\"stock\":{\"box_id\":\"kv\",\"kind\":\"cache_kv\",\"strategy\":\"lua_reservation\"},\"payment\":{\"box_id\":\"pay\",\"timeout_ms\":2000}}",
+        "FAILCRAFT_DSN": "postgres://failcraft_app:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@fc-toxiproxy:16432/failcraft?sslmode=disable\u0026application_name=failcraft-worker",
+        "FAILCRAFT_PAY_URL": "http://fc-toxiproxy:18080",
+        "FAILCRAFT_VALKEY": "fc-toxiproxy:15432",
+        "FAILCRAFT_VALKEY_PASSWORD": "cccccccccccccccccccccccccccccccc"
+      },
+      "ports": [
+        "127.0.0.1::8080"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "/worker",
+          "health"
+        ],
+        "interval": "1s",
+        "timeout": "3s",
+        "retries": 60
+      },
+      "depends_on": {
+        "fc-toxiproxy": {
+          "condition": "service_started"
+        },
+        "kv": {
+          "condition": "service_healthy"
+        },
+        "orders": {
+          "condition": "service_healthy"
+        },
+        "pay": {
+          "condition": "service_healthy"
+        },
+        "pg": {
+          "condition": "service_healthy"
+        }
+      },
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "stop_grace_period": "2s"
+    },
+    "worker-1": {
+      "image": "failcraft-services:dev",
+      "pull_policy": "never",
+      "restart": "no",
+      "labels": {
+        "dev.failcraft.box": "worker",
+        "dev.failcraft.kind": "worker",
+        "dev.failcraft.sim": "flashsale"
+      },
+      "command": [
+        "/worker"
+      ],
+      "environment": {
+        "FAILCRAFT_AMQP": "amqp://failcraft:dddddddddddddddddddddddddddddddd@fc-toxiproxy:20432",
+        "FAILCRAFT_CONFIG": "{\"box_id\":\"worker\",\"replica\":1,\"worker\":{\"concurrency\":4,\"crash_prob\":0,\"db_timeout_ms\":5000,\"idempotent\":true,\"poison_prob\":0,\"pool_size\":4,\"process_time\":{\"kind\":\"log_normal\",\"median_ns\":5000000,\"sigma\":0.5},\"replicas\":3,\"restart_ms\":5000,\"retry\":{\"max_attempts\":3,\"backoff\":{\"kind\":\"exponential\",\"base_ms\":50,\"cap_ms\":500}}},\"queue\":{\"box_id\":\"orders\",\"name\":\"orders\",\"broker\":{\"kind\":\"rabbitmq\",\"prefetch\":4,\"delivery_limit\":20,\"dead_letter\":true,\"memory_alarm_msgs\":100000}},\"orders\":{\"box_id\":\"pg\",\"strategy\":\"conditional_update\",\"expiry\":true},\"stock\":{\"box_id\":\"kv\",\"kind\":\"cache_kv\",\"strategy\":\"lua_reservation\"},\"payment\":{\"box_id\":\"pay\",\"timeout_ms\":2000}}",
+        "FAILCRAFT_DSN": "postgres://failcraft_app:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@fc-toxiproxy:16432/failcraft?sslmode=disable\u0026application_name=failcraft-worker",
+        "FAILCRAFT_PAY_URL": "http://fc-toxiproxy:18080",
+        "FAILCRAFT_VALKEY": "fc-toxiproxy:15432",
+        "FAILCRAFT_VALKEY_PASSWORD": "cccccccccccccccccccccccccccccccc"
+      },
+      "ports": [
+        "127.0.0.1::8080"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "/worker",
+          "health"
+        ],
+        "interval": "1s",
+        "timeout": "3s",
+        "retries": 60
+      },
+      "depends_on": {
+        "fc-toxiproxy": {
+          "condition": "service_started"
+        },
+        "kv": {
+          "condition": "service_healthy"
+        },
+        "orders": {
+          "condition": "service_healthy"
+        },
+        "pay": {
+          "condition": "service_healthy"
+        },
+        "pg": {
+          "condition": "service_healthy"
+        }
+      },
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "stop_grace_period": "2s"
+    },
+    "worker-2": {
+      "image": "failcraft-services:dev",
+      "pull_policy": "never",
+      "restart": "no",
+      "labels": {
+        "dev.failcraft.box": "worker",
+        "dev.failcraft.kind": "worker",
+        "dev.failcraft.sim": "flashsale"
+      },
+      "command": [
+        "/worker"
+      ],
+      "environment": {
+        "FAILCRAFT_AMQP": "amqp://failcraft:dddddddddddddddddddddddddddddddd@fc-toxiproxy:20432",
+        "FAILCRAFT_CONFIG": "{\"box_id\":\"worker\",\"replica\":2,\"worker\":{\"concurrency\":4,\"crash_prob\":0,\"db_timeout_ms\":5000,\"idempotent\":true,\"poison_prob\":0,\"pool_size\":4,\"process_time\":{\"kind\":\"log_normal\",\"median_ns\":5000000,\"sigma\":0.5},\"replicas\":3,\"restart_ms\":5000,\"retry\":{\"max_attempts\":3,\"backoff\":{\"kind\":\"exponential\",\"base_ms\":50,\"cap_ms\":500}}},\"queue\":{\"box_id\":\"orders\",\"name\":\"orders\",\"broker\":{\"kind\":\"rabbitmq\",\"prefetch\":4,\"delivery_limit\":20,\"dead_letter\":true,\"memory_alarm_msgs\":100000}},\"orders\":{\"box_id\":\"pg\",\"strategy\":\"conditional_update\",\"expiry\":true},\"stock\":{\"box_id\":\"kv\",\"kind\":\"cache_kv\",\"strategy\":\"lua_reservation\"},\"payment\":{\"box_id\":\"pay\",\"timeout_ms\":2000}}",
+        "FAILCRAFT_DSN": "postgres://failcraft_app:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@fc-toxiproxy:16432/failcraft?sslmode=disable\u0026application_name=failcraft-worker",
+        "FAILCRAFT_PAY_URL": "http://fc-toxiproxy:18080",
+        "FAILCRAFT_VALKEY": "fc-toxiproxy:15432",
+        "FAILCRAFT_VALKEY_PASSWORD": "cccccccccccccccccccccccccccccccc"
+      },
+      "ports": [
+        "127.0.0.1::8080"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "/worker",
+          "health"
+        ],
+        "interval": "1s",
+        "timeout": "3s",
+        "retries": 60
+      },
+      "depends_on": {
+        "fc-toxiproxy": {
+          "condition": "service_started"
+        },
+        "kv": {
+          "condition": "service_healthy"
+        },
+        "orders": {
+          "condition": "service_healthy"
+        },
+        "pay": {
+          "condition": "service_healthy"
+        },
+        "pg": {
+          "condition": "service_healthy"
+        }
+      },
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "stop_grace_period": "2s"
+    }
+  },
+  "configs": {
+    "fc-toxiproxy-0": {
+      "content": "[{\"name\":\"stock_store-kv\",\"listen\":\"0.0.0.0:15432\",\"upstream\":\"kv:6379\",\"enabled\":true},{\"name\":\"payment_provider-pay\",\"listen\":\"0.0.0.0:18080\",\"upstream\":\"pay:8080\",\"enabled\":true},{\"name\":\"order_store-pg\",\"listen\":\"0.0.0.0:16432\",\"upstream\":\"pg:5432\",\"enabled\":true},{\"name\":\"outbox_source-pg\",\"listen\":\"0.0.0.0:17432\",\"upstream\":\"pg:5432\",\"enabled\":true},{\"name\":\"queue_producer-orders\",\"listen\":\"0.0.0.0:19432\",\"upstream\":\"orders:5672\",\"enabled\":true},{\"name\":\"queue_consumer-orders\",\"listen\":\"0.0.0.0:20432\",\"upstream\":\"orders:5672\",\"enabled\":true},{\"name\":\"replication-kv-r0\",\"listen\":\"0.0.0.0:22432\",\"upstream\":\"kv:6379\",\"enabled\":true}]"
+    },
+    "lb-0": {
+      "content": "pid /tmp/nginx.pid;\nevents { worker_connections 4096; }\nhttp {\n  access_log off;\n  upstream checkout {\n    server checkout-1:8080;\n    server checkout-2:8080;\n    keepalive 128;\n  }\n  server {\n    listen 8080;\n    location = /fc-health { return 200; }\n    location / {\n      proxy_pass http://checkout;\n      proxy_http_version 1.1;\n      proxy_set_header Connection \"\";\n      proxy_read_timeout 120s;\n      proxy_next_upstream off;\n      proxy_ignore_client_abort on;\n    }\n  }\n}\n"
+    }
+  },
+  "volumes": {
+    "pg-data": {}
+  }
+}

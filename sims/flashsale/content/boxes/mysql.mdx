@@ -1,0 +1,60 @@
+---
+kind: mysql
+title: "MySQL"
+category: data
+summary: "Stock store with InnoDB semantics: REPEATABLE READ default, gap locks, deadlocks and silent lost updates."
+real_default: "MySQL 9.7 LTS"
+real_alternatives: ["MariaDB (later)"]
+model_only: false
+available_from: "P2b"
+sources:
+  - title: "Research: data layer"
+    url: "research/2026-11-29-tech-data.md"
+  - title: "MySQL 8.4: InnoDB deadlock detection"
+    url: "https://dev.mysql.com/doc/refman/8.4/en/innodb-deadlock-detection.html"
+  - title: "GitHub: upgrading github.com to MySQL 8.0"
+    url: "https://github.blog/engineering/infrastructure/upgrading-github-com-to-mysql-8-0/"
+---
+
+## What it models
+
+- REPEATABLE READ default; gap and next-key locks block inserts and cause deadlocks. READ COMMITTED drops gap locks.
+- Naive read-modify-write at REPEATABLE READ **silently loses updates**, where Postgres raises an error instead.
+- Deadlock detection slows under many waiters; a wait-for list over 200 is treated as a deadlock (a hot-row failure).
+- `max_connections` 151 by default; the thread pool is Enterprise-only.
+- MariaDB (later): since 11.6.2 `innodb_snapshot_isolation` defaults on, giving error 1020 instead of a lost update: same SQL, different outcome.
+
+## Settings
+
+- `isolation`: transaction isolation level: `read_committed` (no gap locks), `repeatable_read` (InnoDB default; current read on locking statements, snapshot on plain reads, silent lost updates on `naive_rmw`, gap locks on `locking_read`), or `serializable` (plain reads take S locks)
+- `max_connections`: connection gate above which callers receive `too_many_clients` (u32, connections; InnoDB default 151)
+- `cpu_cores`: FIFO CPU cores for statement, commit, and deadlock-check work (u32, cores)
+- `stmt_time`: CPU time per SQL statement (`Dist`, ns)
+- `commit_time`: CPU time per transaction commit (`Dist`, ns)
+- `strategy`: stock strategy (constrained by the MySQL capability matrix):
+  - `naive_rmw`: unlocked read, app round trip, then write
+  - `select_for_update`: `FOR UPDATE` row lock held across the app round trip
+  - `optimistic`: version check with `max_retries` (u32, retries)
+  - `conditional_update`: atomic `UPDATE ... WHERE stock >= 1`
+  - `group_commit`: coalescing writer batching up to `max_batch` (u32, 1 to 4096 requests) or `max_wait_us` (u32, microseconds)
+  - `row_per_unit`: one row per unit using `SKIP LOCKED` with `on_empty` (`sold_out` or `wait_locked`)
+  - `bucketed`: sharded across `buckets` (u32, 1 to 1024 buckets) with up to `probes` (u32, 1 to `buckets` probes) per attempt
+  - `redis_lock`: distributed lock on a `lock_backend` `cache_kv` with `ttl_ms` (u32, ms) and `fencing` (bool)
+- `deadlock_detect`: enables InnoDB deadlock detection, including treating more than 200 waiters on a lock as a deadlock (bool)
+- `deadlock_check_ns`: model parameter for CPU time spent per existing waiter when a lock wait triggers deadlock detection (u32, ns per waiter)
+- `lock_wait_timeout_ms`: maximum wait for an InnoDB lock before timing out (u32, ms)
+- `replication`: optional replication mode (defaults to `none`):
+  - `none`: primary only, no replication
+  - `async`: asynchronous replication to `replicas` (u32, 1 to 8 followers) with delay `lag` (`Dist`, ns)
+
+## Failure modes
+
+- Oversell from naive RMW with no error to warn you.
+- Deadlock errors and detection slowdown under a hot row.
+- Gap locks block unrelated inserts.
+
+## Real mode
+
+Default: **MySQL 9.7 LTS** (released 2026-04; 8.0 is end of life). About 0.5 GB RAM (estimate). MariaDB toggle later. A named swap target for the stock store (Postgres, MySQL, distributed SQL, Valkey/Redis, where the strategy allows). Runs on all targets. Operators for MySQL HA come later.
+
+## Sources

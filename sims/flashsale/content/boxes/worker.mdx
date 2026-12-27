@@ -1,0 +1,53 @@
+---
+kind: worker
+title: "Worker"
+category: services
+summary: "Consumes jobs from a queue or stream, with crash-mid-job, poison-message and idempotency behaviour."
+real_default: "Failcraft service (Go)"
+real_alternatives: []
+model_only: false
+available_from: "P2b"
+sources:
+  - title: "Research: messaging, async, payments"
+    url: "research/2026-11-29-tech-messaging.md"
+  - title: "RabbitMQ quorum queues"
+    url: "https://www.rabbitmq.com/docs/quorum-queues"
+  - title: "Uber uForwarder"
+    url: "https://www.uber.com/us/en/blog/introducing-ufowarder/"
+---
+
+## What it models
+
+- Queue consumption with concurrency.
+- Crash in the middle of a job.
+- Poison messages.
+- Idempotent versus non-idempotent consumers.
+- Used by the async order path (queue, worker, order store).
+
+## Settings
+
+- `replicas`: number of worker consumer replicas (u32, replicas)
+- `concurrency`: concurrent job slots per replica; `replicas` times `concurrency` must not exceed 100,000 (u32, slots per replica)
+- `pool_size`: database connection pool size per replica (u32, connections per replica)
+- `process_time`: work time per delivered job (`Dist`, ns)
+- `db_timeout_ms`: database wait and statement timeout (u32, ms)
+- `retry`: database retry policy (`RetryPolicy`: `max_attempts` (u32) and `backoff`, one of `none`, `fixed` with `ms` (u32, ms), `exponential` with `base_ms` and `cap_ms` (u32, ms), or `full_jitter` with `base_ms` and `cap_ms` (u32, ms))
+- `idempotent`: uses `INSERT ... ON CONFLICT (key) DO NOTHING` when `true` so redeliveries do not duplicate orders; `false` performs a plain insert (bool)
+- `crash_prob`: probability per job of crashing mid-execution (f64, 0 to 1)
+- `restart_ms`: downtime before a crashed worker replica restarts (u32, ms)
+- `poison_prob`: probability per message that every delivery fails and nacks immediately (f64, 0 to 1)
+- `payment_retry`: optional retry policy for payment `500` errors, `429` rate limits, and unknown outcomes (`RetryPolicy`, defaults to 1 attempt with `none` backoff)
+- `reject_before_start`: rejects jobs running before `sale.start_ms` when `true` (bool, defaults to `false`)
+
+## Failure modes
+
+- Crash after the side effect but before the ack causes redelivery; a non-idempotent worker creates duplicate orders.
+- A poison message requeued forever loops (RabbitMQ requeue loops); Uber uses dead-letter queues against head-of-line blocking.
+- Head-of-line blocking: a slow or poison message holds up the messages behind it (Uber uses a dead-letter queue against this).
+- Consumer lag grows when workers are slower than producers.
+
+## Real mode
+
+Default: the Failcraft worker (Go). It connects to the Kafka, RabbitMQ, NATS or Redis Streams boxes. No third-party alternative. The Temporal order-saga box is a separate optional alternative.
+
+## Sources

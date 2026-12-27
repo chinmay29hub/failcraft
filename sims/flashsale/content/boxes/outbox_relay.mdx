@@ -1,0 +1,52 @@
+---
+kind: outbox_relay
+title: "Outbox relay / CDC"
+category: services
+summary: "Moves events from the database outbox to a queue by polling or change data capture, trading latency against DB load."
+real_default: "Failcraft polling relay"
+real_alternatives: ["Debezium Server 3.7"]
+model_only: false
+available_from: "P2b"
+sources:
+  - title: "Research: messaging, async, payments"
+    url: "research/2026-11-29-tech-messaging.md"
+  - title: "Confluent: the transactional outbox pattern"
+    url: "https://developer.confluent.io/courses/microservices/the-transactional-outbox-pattern/"
+  - title: "Debezium releases"
+    url: "https://debezium.io/releases/"
+  - title: "Shopify: capturing every change"
+    url: "https://shopify.engineering/capturing-every-change-shopify-sharded-monolith"
+  - title: "Zalando: contributing to Debezium"
+    url: "https://engineering.zalando.com/posts/2025/12/contributing-to-debezium.html"
+---
+
+## What it models
+
+- The outbox pattern: write the order and the event in one DB transaction, then relay, avoiding dual-write drift.
+- Poll interval against DB load.
+- CDC lag.
+- WAL retention filling the disk when the connector is down.
+- Duplicates after a restart.
+
+## Settings
+
+- `mode`: relay mechanism:
+  - `polling`: queries the order store every `interval_ms` (u32, ms) for up to `batch` (u32, rows) unsent outbox rows (`FOR UPDATE SKIP LOCKED`), publishes them, and marks them sent
+  - `cdc`: publishes each committed outbox row after `lag` (`Dist`, ns) without polling queries; tracks retained WAL rows until acknowledged
+- `crash_prob`: probability per polling batch or CDC row of crashing after publishing and before marking sent/acked, replaying duplicates on restart (f64, 0 to 1)
+- `restart_ms`: downtime before a crashed relay restarts (u32, ms)
+
+Connects via `outbox_source` to the SQL order store (or a pooler fronting it) and `queue_producer` to a `queue_stream`.
+
+## Failure modes
+
+- Long poll intervals delay downstream effects; short ones add DB load on the hot database.
+- Connector down: the replication slot retains WAL and the database disk fills (a Zalando pain point).
+- Restart replays events: consumers must be idempotent.
+- Ordering is per primary key only.
+
+## Real mode
+
+Default: Failcraft's polling relay (Go). Alternative: **Debezium Server 3.7**, which needs no Kafka (about 0.3 to 1 GB RAM, estimate). Shopify runs about 150 connectors with p99 under 10 s (company scale reference, not a Failcraft target).
+
+## Sources

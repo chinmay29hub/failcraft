@@ -1,0 +1,67 @@
+# Run via release.yml on a tag. Local dry run: make release-snapshot (needs goreleaser).
+version: 2
+project_name: failcraft
+
+before:
+  hooks:
+    - sh -c 'test -f cli/internal/assets/dist/engine.wasm && test -d cli/internal/assets/dist/web || { echo "run make cli-assets first"; exit 1; }'
+    - sh -c '[ "{{ .IsSnapshot }}" = "true" ] || [ -n "$FAILCRAFT_SERVICES_REF" ] || { echo "FAILCRAFT_SERVICES_REF is required for a release"; exit 1; }'
+
+builds:
+  - id: failcraft
+    dir: cli
+    main: ./cmd/failcraft
+    binary: failcraft
+    env: [CGO_ENABLED=0]
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    ldflags:
+      - -s -w -X main.version={{ .Version }} -X github.com/chinmay29hub/failcraft/cli/internal/images.servicesRef={{ envOrDefault "FAILCRAFT_SERVICES_REF" "" }}
+
+# install.sh downloads failcraft_<os>_<arch>.tar.gz; keep this name in step with it.
+archives:
+  - name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, README.md]
+
+checksum:
+  name_template: checksums.txt
+
+signs:
+  - cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args: ["sign-blob", "--bundle=${signature}", "${artifact}", "--yes"]
+    artifacts: checksum
+
+release:
+  mode: keep-existing
+  extra_files:
+    - glob: ./install.sh
+    - glob: ./dist-engine/*
+
+changelog:
+  disable: true # the release notes are the ones you write on the GitHub release (mode: keep-existing)
+
+homebrew_casks:
+  - name: failcraft
+    repository:
+      owner: '{{ envOrDefault "GITHUB_REPOSITORY_OWNER" "chinmay29hub" }}'
+      name: homebrew-tap
+      token: '{{ envOrDefault "HOMEBREW_TAP_TOKEN" "" }}'
+    homepage: https://failcraft.vercel.app
+    description: Simulate how systems fail, then replay it on real containers
+    license: Apache-2.0
+    hooks:
+      post:
+        install_steps: |
+          if OS.mac?
+            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/failcraft"]
+          end
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot"

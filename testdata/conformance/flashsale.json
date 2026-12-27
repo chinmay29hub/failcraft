@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "seed": "000000000000002a",
+  "duration_ms": 60000,
+  "scenario": "flashsale/scenarios/alibaba-2012-mini.json",
+  "cases": [
+    {
+      "name": "p1-naive-rc",
+      "preset": "flashsale/presets/01-naive-rmw.json",
+      "patch": {},
+      "expect": { "checks": { "oversold": "fail" }, "lost_update_witnesses": true }
+    },
+    {
+      "name": "p1-naive-rr",
+      "preset": "flashsale/presets/01-naive-rmw.json",
+      "patch": { "/boxes/3/isolation": "repeatable_read" },
+      "expect": {
+        "checks": { "oversold": "pass" },
+        "counters_gt0": ["errors_total{box=\"checkout\",code=\"40001\"}"]
+      }
+    },
+    {
+      "name": "p2-select-for-update",
+      "preset": "flashsale/presets/02-select-for-update.json",
+      "patch": {},
+      "expect": { "checks": { "oversold": "pass" } }
+    },
+    {
+      "name": "p3-optimistic-retry",
+      "preset": "flashsale/presets/03-optimistic-retry.json",
+      "patch": {},
+      "expect": {
+        "checks": { "oversold": "pass" },
+        "counters_gt0": ["retries_total{box=\"checkout\"}"]
+      }
+    },
+    {
+      "name": "p4-conditional-update",
+      "preset": "flashsale/presets/04-conditional-update.json",
+      "patch": {},
+      "expect": {
+        "checks": {
+          "oversold": "pass",
+          "undersold": "pass",
+          "duplicate_orders": "pass",
+          "per_user_limit": "pass",
+          "payment_order_match": "pass"
+        }
+      }
+    },
+    {
+      "name": "p1-naive-restore-undersell",
+      "preset": "flashsale/presets/01-naive-rmw.json",
+      "scenario": "flashsale/scenarios/undersell-demo.json",
+      "seed": "000000000000016b",
+      "patch": {
+        "/boxes/4/latency": { "kind": "exponential", "mean_ns": 100000000 },
+        "/boxes/4/fail_prob": 0.2,
+        "/boxes/4/timeout_ms": 5000
+      },
+      "expect": { "checks": { "undersold": "fail" } }
+    },
+    {
+      "name": "k8s-bad-canary-serves-a-fraction-with-errors",
+      "preset": "flashsale/presets/12-k8s-rolling-headroom.json",
+      "patch": {
+        "/boxes/4/rollout": {
+          "kind": "canary",
+          "at_ms": 0,
+          "error_rate": 1,
+          "steps": [{ "kind": "set_weight", "weight_pct": 50 }, { "kind": "pause" }]
+        }
+      },
+      "expect": {
+        "checks": {},
+        "counters_gt0": [
+          "canary_requests_total{box=\"dep\"}",
+          "errors_total{box=\"checkout\",code=\"bad_release\"}"
+        ]
+      }
+    }
+  ]
+}

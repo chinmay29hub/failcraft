@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "engine_version": {
+      "type": "string"
+    },
+    "protocol_version": {
+      "description": "Worker message protocol version (`PROTOCOL_VERSION`).",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "sims": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "engine_version",
+    "schema_version",
+    "protocol_version",
+    "sims"
+  ],
+  "title": "EngineInfo",
+  "type": "object"
+}

@@ -1,0 +1,47 @@
+---
+kind: lottery
+title: "Lottery / invite tokens"
+category: edge
+summary: "Replaces a race with an entry window and a draw, issuing purchase tokens to winners only."
+real_default: "Failcraft service"
+real_alternatives: []
+model_only: false
+available_from: "P2c"
+sources:
+  - title: "Research notes: inventory techniques, preset 10"
+    url: "research/2026-11-29-research-notes.md"
+  - title: "Story: Nike SNKRS draw"
+    url: "sims/flashsale/content/stories/nike-snkrs-draw.mdx"
+  - title: "Story: Ticketmaster Eras Tour 2022"
+    url: "sims/flashsale/content/stories/ticketmaster-eras-2022.mdx"
+---
+
+## What it models
+
+- An entry window during which arrival order does not matter.
+- A draw at the end of the window.
+- Token issuance to winners; checkout requires a token.
+- Bot filtering **before** the draw, so bots do not occupy winning slots.
+- Decouples demand from inventory (preset 10; Nike SNKRS and Ticketmaster Verified Fan are the cited stories).
+
+## Settings
+
+- `entry_window_ms` (u32, ms, `> 0`): entry collection window `[0, entry_window_ms)`.
+- `tokens` (u32, `> 0`): invite tokens drawn at the end of the entry window.
+- `dedupe` (bool): deduplicate multiple entries from the same identity.
+- `token_ttl_ms` (u32, ms, `> 0`): validity window of an issued invite token after the draw.
+- `notify` (Dist, ns): delay between draw completion and winner checkout arrival.
+- `verify_at_checkout` (bool): checkout rejects requests lacking a valid invite token.
+
+## Failure modes
+
+- Duplicate or bot entries inflate the pool; real buyers lose.
+- Tokens that outnumber stock reintroduce the checkout race.
+- Tokens that expire before payment waste inventory (see reservation expiry).
+- Entry requests themselves still spike at the window start; they need the rate limiter and bot filter in front.
+
+## Real mode
+
+Default: Failcraft's own lottery service (Go). No third-party alternative. Runs on all targets.
+
+## Sources

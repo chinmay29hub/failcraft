@@ -1,0 +1,45 @@
+---
+slug: redis-lua-async-orders
+title: "Redis Lua reservation and an async order queue: very fast, with drift risk"
+company: Alibaba Cloud
+year: null
+summary: "Reserve stock with an atomic Redis script and write orders later through a queue; buyers get instant answers, but cache and database can drift."
+presets: [08-redis-queue]
+scenario: null
+tags: [redis, valkey, lua, queue, outbox, reconciliation, dual-write]
+sources:
+  - title: "Use ApsaraDB for Redis to build a business system that can handle flash sales (Alibaba Cloud)"
+    url: "https://www.alibabacloud.com/help/en/redis/use-cases/use-apsaradb-for-redis-to-build-a-business-system-that-can-handle-flash-sales"
+    kind: primary
+verified: false
+---
+
+## What happened
+
+Alibaba Cloud publishes a reference flash-sale design. Per the research notes: static pages on a CDN, a gate counter, a Redis Lua script that checks that booked plus requested stays within total, a Redis list as the order queue, a worker that writes the database, and a periodic reconcile. This page has no date. It is marked unverified because the failure modes below are general reasoning, not claims from that page.
+
+## Why it broke
+
+Redis answers in microseconds, so the database stops being the bottleneck. The price is two places holding the truth: the cache says units are reserved, the database says what was actually ordered. That is dual-write drift.
+
+Two sources of drift matter. Redis replicates asynchronously, so if the primary fails, writes it already acknowledged may be lost. And a reservation can succeed while the order never reaches the database. An outbox (write the order and the message together) and a reconciler (compare and repair) exist to close those gaps.
+
+## How they fixed it
+
+Pair the fast path with a safety net: an outbox relay for reliable hand-off, idempotent workers, expiry of stale reservations, and a reconciler that repairs stock and payments.
+
+## Reproduce it in Failcraft
+
+Run `08-redis-queue` on the default scenario: 2,000 buyers for 500 units, seed 42. The engine run gave:
+
+- Oversold: 0. 497 of 500 units confirmed; the cache shows 3 left.
+- Undersold: 1. One buyer saw stock at 0 in the cache and was told sold out.
+- Buyer latency: median 0.05 ms, p99 5.5 ms, against seconds in `03` and `07`. Fairness 99.2 percent.
+
+The design includes a Valkey cache with async replication, an outbox relay, a RabbitMQ-style queue, workers and a reconciler. Replication is asynchronous, which is the setting that makes failover loss possible.
+
+## Sources
+
+- [Use ApsaraDB for Redis to build a business system that can handle flash sales](https://www.alibabacloud.com/help/en/redis/use-cases/use-apsaradb-for-redis-to-build-a-business-system-that-can-handle-flash-sales) (primary; describes the architecture, not Failcraft's failure claims)
+
+> Failcraft is not affiliated with Alibaba Cloud. This page summarises public sources; it is not a reproduction of Alibaba Cloud's systems.

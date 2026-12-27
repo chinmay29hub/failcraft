@@ -1,0 +1,15 @@
+[package]
+name = "failcraft-engine-wasm"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "=0.2.130"
+failcraft-engine-core = { path = "../core" }
+failcraft-registry = { path = "../registry" }
+failcraft-schema = { path = "../../schema" }
+serde_json.workspace = true

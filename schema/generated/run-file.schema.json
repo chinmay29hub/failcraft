@@ -1,0 +1,565 @@
+{
+  "$defs": {
+    "AppliedFault": {
+      "properties": {
+        "at_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "at_ns",
+        "role",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "BucketSnapshot": {
+      "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
+      "properties": {
+        "counters": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        "end_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gauges": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "object"
+        },
+        "histograms": {
+          "additionalProperties": {
+            "$ref": "#/$defs/HistSummary"
+          },
+          "type": "object"
+        },
+        "start_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start_ns",
+        "end_ns",
+        "counters",
+        "gauges",
+        "histograms"
+      ],
+      "type": "object"
+    },
+    "EngineKind": {
+      "enum": [
+        "exact",
+        "flow"
+      ],
+      "type": "string"
+    },
+    "Environment": {
+      "properties": {
+        "cli_version": {
+          "type": "string"
+        },
+        "compose_version": {
+          "type": "string"
+        },
+        "docker_arch": {
+          "type": "string"
+        },
+        "docker_cpus": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "docker_mem_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "docker_os": {
+          "type": "string"
+        },
+        "docker_version": {
+          "type": "string"
+        },
+        "host_arch": {
+          "type": "string"
+        },
+        "host_os": {
+          "type": "string"
+        },
+        "images": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Image name to the digest it ran.",
+          "type": "object"
+        },
+        "kubernetes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KubeEnvironment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "own_postgres": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "cli_version",
+        "docker_version",
+        "compose_version",
+        "docker_os",
+        "docker_arch",
+        "docker_cpus",
+        "docker_mem_bytes",
+        "host_os",
+        "host_arch",
+        "images"
+      ],
+      "type": "object"
+    },
+    "HistSummary": {
+      "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
+      "properties": {
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p50_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p95_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p99_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "count",
+        "p50_ns",
+        "p95_ns",
+        "p99_ns",
+        "max_ns"
+      ],
+      "type": "object"
+    },
+    "KubeEnvironment": {
+      "properties": {
+        "addons": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "kind_version": {
+          "type": "string"
+        },
+        "node_image": {
+          "type": "string"
+        },
+        "nodes": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "server_version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind_version",
+        "node_image",
+        "server_version",
+        "nodes",
+        "profile",
+        "addons"
+      ],
+      "type": "object"
+    },
+    "LedgerSummary": {
+      "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
+      "properties": {
+        "faults": {
+          "items": {
+            "$ref": "#/$defs/AppliedFault"
+          },
+          "type": "array"
+        },
+        "latency": {
+          "$ref": "#/$defs/HistSummary"
+        },
+        "max_lag_ns": {
+          "description": "Worst gap between a request's intended and actual send time.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outcomes": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        "planned": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sent": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skipped_after_end": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unsettled_payments": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "planned",
+        "sent",
+        "skipped_after_end",
+        "outcomes",
+        "max_lag_ns",
+        "latency",
+        "faults"
+      ],
+      "type": "object"
+    },
+    "MetricAccuracy": {
+      "properties": {
+        "accuracy": {
+          "format": "double",
+          "type": "number"
+        },
+        "measured": {
+          "format": "double",
+          "type": "number"
+        },
+        "metric": {
+          "type": "string"
+        },
+        "predicted": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "metric",
+        "predicted",
+        "measured",
+        "accuracy"
+      ],
+      "type": "object"
+    },
+    "Prediction": {
+      "properties": {
+        "engine": {
+          "$ref": "#/$defs/EngineKind"
+        },
+        "engine_version": {
+          "type": "string"
+        },
+        "metrics": {
+          "items": {
+            "$ref": "#/$defs/MetricAccuracy"
+          },
+          "type": "array"
+        },
+        "result_hash": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "engine",
+        "engine_version",
+        "result_hash",
+        "metrics"
+      ],
+      "type": "object"
+    },
+    "ProfileRef": {
+      "properties": {
+        "created": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ProfileSource"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "source",
+        "created"
+      ],
+      "type": "object"
+    },
+    "ProfileSource": {
+      "enum": [
+        "published",
+        "calibrated"
+      ],
+      "type": "string"
+    },
+    "RunMode": {
+      "enum": [
+        "exact",
+        "flow",
+        "real"
+      ],
+      "type": "string"
+    },
+    "RunOptions": {
+      "additionalProperties": false,
+      "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
+      "properties": {
+        "bucket_ms": {
+          "default": 100,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_events": {
+          "default": 50000000,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "RunRequest": {
+      "additionalProperties": false,
+      "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
+      "properties": {
+        "duration_ms": {
+          "format": "uint64",
+          "maximum": 9007199254,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "engine": {
+          "$ref": "#/$defs/EngineKind"
+        },
+        "options": {
+          "$ref": "#/$defs/RunOptions",
+          "default": {
+            "bucket_ms": 100,
+            "max_events": 50000000
+          }
+        },
+        "params": true,
+        "schema_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "seed": {
+          "$ref": "#/$defs/Seed"
+        },
+        "sim": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "sim",
+        "engine",
+        "seed",
+        "duration_ms",
+        "params"
+      ],
+      "type": "object"
+    },
+    "RunSummary": {
+      "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
+      "properties": {
+        "end_time_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "engine_version": {
+          "type": "string"
+        },
+        "events_processed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output_hash": {
+          "description": "16-char lowercase hex fingerprint of the output: FNV-1a over the JSON of every emitted\n`BucketSnapshot` in order, then over the other summary fields (sorted keys, no hashes).",
+          "type": "string"
+        },
+        "result_hash": {
+          "description": "16-char lowercase hex fingerprint of the event trace (time and trace key of every event).",
+          "type": "string"
+        },
+        "seed": {
+          "$ref": "#/$defs/Seed"
+        },
+        "sim": {
+          "type": "string"
+        },
+        "sim_summary": true,
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "engine_version",
+        "sim",
+        "seed",
+        "end_time_ns",
+        "events_processed",
+        "truncated",
+        "result_hash",
+        "output_hash",
+        "sim_summary"
+      ],
+      "type": "object"
+    },
+    "Seed": {
+      "pattern": "^[0-9a-f]{16}$",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
+  "properties": {
+    "buckets": {
+      "items": {
+        "$ref": "#/$defs/BucketSnapshot"
+      },
+      "type": "array"
+    },
+    "environment": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Environment"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Real runs only: what the run ran on."
+    },
+    "ledger_summary": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LedgerSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Real runs only: what the traffic generator did."
+    },
+    "mode": {
+      "$ref": "#/$defs/RunMode"
+    },
+    "predictions": {
+      "items": {
+        "$ref": "#/$defs/Prediction"
+      },
+      "type": "array"
+    },
+    "profile": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProfileRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "request": {
+      "$ref": "#/$defs/RunRequest"
+    },
+    "schema_version": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "summary": {
+      "$ref": "#/$defs/RunSummary"
+    }
+  },
+  "required": [
+    "schema_version",
+    "mode",
+    "request",
+    "summary",
+    "buckets"
+  ],
+  "title": "RunFile",
+  "type": "object"
+}

@@ -1,0 +1,28 @@
+---
+title: Flow engine
+description: How Failcraft estimates giant-scale runs, and how close it stays to the exact engine.
+---
+
+## How Flow models a sale
+
+Flow advances in time steps. In each step it estimates how many buyers reach the edge, join a queue, get a checkout thread, or wait for a database connection. Capacity, processing times, and scheduled faults determine how quickly requests move through the design.
+
+When several requests can read the same stock before an update completes, Flow estimates how often their operations overlap. The selected stock strategy determines whether those requests can lose an update, abort, or retry. The same approach estimates the effect of a hot row, checkout retries, and a waiting room at [giant scale](/scenarios/#giant-scale).
+
+Choose Exact for individual request timelines, invariant witnesses, and animated request tokens. Flow reports aggregate counts, queue depths, and latency estimates.
+
+## Fault scenarios
+
+Flow validates scheduled faults against the checkout route and its dependencies. When Flow reports that a fault combination needs a model, switch to Exact to inspect the affected requests and transactions.
+
+For a fault on a separate SQL order store with Valkey stock, connect checkout directly to the order store and set per-user SQL order checks to `none`. Keep checkout replicas stable when using database retries or payment. The paid Flow path uses immediate capture, a synchronous provider result, and `none`, fixed, or exponential SQL backoff. The reservation stays held while confirmation or restoration retries. A SQL confirmation marks the order confirmed, and a committed restore releases the claim and schedules the Valkey stock increment. Use Exact for jittered SQL backoff, payment expiry, reconciliation, or an outbox on this route.
+
+## How to read estimated checks
+
+Flow labels checks as estimated and reports a 90% interval. For counts of violations, a check passes when the upper bound is below one, warns when the interval reaches one, and fails when the lower bound reaches one. Fairness uses the estimated share of successful buyers whose first arrival was within the earliest stock-sized group, and warns when that share is below 90%.
+
+## Agreement with the exact engine
+
+The cross-validation suite runs the same designs and scenarios in both engines. The allowed difference is the larger of the absolute allowance and the relative allowance multiplied by the absolute Exact result. The suite tracks known differences separately, using the recorded Exact and Flow values shown below.
+
+<XvalTable />

@@ -1,0 +1,43 @@
+---
+slug: zalando-black-friday-replicas
+title: "Zalando Black Friday scaling: 60 replicas, too many connections"
+company: Zalando
+year: null
+summary: "Raising a minimum replica count from 6 to 60 overloaded Cassandra with connections, and a deploy at peak started the new version too small."
+presets: [14-k8s-replica-connections, 15-k8s-deploy-smaller]
+scenario: k8s-steady
+tags: [autoscaling, connections, kubernetes, deploys, capacity-planning]
+sources:
+  - title: "Scalability at Zalando (InfoQ presentation)"
+    url: "https://www.infoq.com/presentations/scalability-zalando/"
+    kind: primary
+verified: true
+---
+
+## What happened
+
+A Zalando talk on scalability, published by InfoQ, describes two Black Friday lessons. The research gives no date or year for either incident, so this page carries no date.
+
+**Replicas.** Raising a service's minimum replica count from 6 to 60 overloaded Cassandra with connections.
+
+**Deploying at peak.** A deploy at peak started the new version with 4 instances while the old version was running 6, and the new, smaller version was overloaded.
+
+## Why it broke
+
+**Connections multiply with replicas.** This is the general mechanism: each added instance opens its own database connections. Ten times the replicas means about ten times the connections to the database. A scaled front end is useless if its storage cannot cope, and scaling one service pushes load onto its dependencies.
+
+**Small start, big traffic.** A rollout begins the new version at its configured minimum. When the old version had already been scaled up to 6, the new version started smaller than the old one, so it took traffic it could not carry.
+
+## How they fixed it
+
+The research records the two failures, not the fixes the speaker describes, so this page does not list any. The mechanism suggests the levers: budget database connections across all replicas before raising a minimum, and size a new version to the traffic it will take over.
+
+## Reproduce it in Failcraft
+
+Run `14-k8s-replica-connections` against `k8s-steady` to see high minimum replicas exhaust Postgres connections (`too_many_clients`); lower `hpa.min_replicas` to 6 to confirm connection pressure disappears. Then run `15-k8s-deploy-smaller` against `k8s-steady`: a rolling update at `30 s` resets the replica target smaller (`3`), causing errors while rollout headroom drops.
+
+## Sources
+
+- [Scalability at Zalando (InfoQ presentation)](https://www.infoq.com/presentations/scalability-zalando/) (primary)
+
+> Failcraft is not affiliated with Zalando. This page summarises public sources; it is not a reproduction of Zalando's systems.

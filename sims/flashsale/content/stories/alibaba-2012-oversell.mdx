@@ -1,0 +1,51 @@
+---
+slug: alibaba-2012-oversell
+title: "Alibaba Double 11, 2012: the hot row that oversold"
+company: Alibaba
+year: 2012
+summary: "An overloaded inventory database oversold items on Double 11 2012, and the 2013 fix turned a free-for-all on one row into an orderly queue."
+presets: [01-naive-rmw, 05-group-commit]
+scenario: alibaba-2012-mini
+tags: [inventory, lost-update, hot-row, oversell, queueing]
+sources:
+  - title: "A Decade of Evolution of Alibaba's Databases, Part 1 (Alibaba Cloud blog)"
+    url: "https://www.alibabacloud.com/blog/a-decade-of-evolution-of-alibabas-databases---part-1_594444"
+    kind: primary
+  - title: "Changes in AliSQL 5.6.32 (2016-10-14), AliSQL wiki"
+    url: "https://github.com/alibaba/AliSQL/wiki/Changes-in-AliSQL-5.6.32-(2016-10-14)"
+    kind: primary
+  - title: "Zongzhi Chen interview (OurSQL Foundation)"
+    url: "https://oursqlfoundation.org/blog/zongzhi-chen-interview/"
+    kind: primary
+verified: true
+---
+
+## What happened
+
+At the start of Double 11 in 2012, the load on Alibaba's inventory database overwhelmed it. In Alibaba's own retelling, the result was a huge number of oversold items, and cleaning them up took about two weeks.
+
+## Why it broke
+
+Deducting stock is a hot-row problem: every buyer of a popular item updates the same row, so the updates contend with each other. That is the general mechanism, not a detail Alibaba published.
+
+The public account does not describe the exact code path that oversold. The textbook way an overloaded counter oversells is the lost update: two requests both read `stock = 1`, both decide the sale is fine, and both write `stock = 0`. Under heavy contention that race is easy to hit. That is the mechanism the Failcraft preset reproduces, not a claim about Alibaba's internals.
+
+## How they fixed it
+
+For Double 11 in 2013 the stated core idea was to turn disordered competition into an orderly queue. In AliSQL this became a per-primary-key queue with group update: many `-1` updates to the same row are merged into one `-N` update.
+
+In a test, throughput on a hot row rose from about 200 TPS to about 31,000 TPS. These are test numbers, not Double 11 production numbers.
+
+## Reproduce it in Failcraft
+
+- Load scenario `alibaba-2012-mini`, or start from preset `01-naive-rmw` (naive read-modify-write). Raise concurrency on a small stock and watch the oversold count in the invariant panel. Final stock goes negative, or sales exceed initial stock.
+- Switch to `05-group-commit` (hot-row group commit, a single coalescing writer). Watch the oversold count return to zero and hot-row throughput climb. This preset models the queue-and-batch idea, not AliSQL itself.
+- Compare against `04-conditional-update` as the simplest correct baseline.
+
+## Sources
+
+- [A Decade of Evolution of Alibaba's Databases, Part 1](https://www.alibabacloud.com/blog/a-decade-of-evolution-of-alibabas-databases---part-1_594444) (primary)
+- [Changes in AliSQL 5.6.32 (2016-10-14)](https://github.com/alibaba/AliSQL/wiki/Changes-in-AliSQL-5.6.32-(2016-10-14)) (primary)
+- [Zongzhi Chen interview, OurSQL Foundation](https://oursqlfoundation.org/blog/zongzhi-chen-interview/) (primary)
+
+> Failcraft is not affiliated with Alibaba. This page summarises public sources; it is not a reproduction of Alibaba's systems.

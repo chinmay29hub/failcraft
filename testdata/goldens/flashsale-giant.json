@@ -1,0 +1,436 @@
+{
+  "cases": [
+    {
+      "engine_version": "0.1.0",
+      "events_processed": 180000,
+      "name": "giant-double11-peak",
+      "output_hash": "5fab98020fb1df5c",
+      "request": {
+        "duration_ms": 900000,
+        "engine": "flow",
+        "options": {
+          "bucket_ms": 1000,
+          "max_events": 50000000
+        },
+        "params": {
+          "design": {
+            "boxes": [
+              {
+                "id": "buyers",
+                "kind": "buyers"
+              },
+              {
+                "algorithm": "round_robin",
+                "id": "lb",
+                "kind": "load_balancer"
+              },
+              {
+                "app_time": {
+                  "kind": "log_normal",
+                  "median_ns": 2000000,
+                  "sigma": 0.5
+                },
+                "db_timeout_ms": 5000,
+                "id": "checkout",
+                "idempotency": true,
+                "kind": "checkout",
+                "per_user_limit_check": "unique_constraint",
+                "pool_size": 16,
+                "replicas": 2000,
+                "retry": {
+                  "backoff": {
+                    "base_ms": 50,
+                    "cap_ms": 500,
+                    "kind": "exponential"
+                  },
+                  "max_attempts": 3
+                },
+                "threads_per_replica": 64
+              },
+              {
+                "commit_time": {
+                  "kind": "exponential",
+                  "mean_ns": 1000000
+                },
+                "cpu_cores": 128,
+                "id": "pg",
+                "isolation": "read_committed",
+                "kind": "postgres",
+                "max_connections": 32000,
+                "stmt_time": {
+                  "kind": "exponential",
+                  "mean_ns": 300000
+                },
+                "strategy": {
+                  "kind": "conditional_update"
+                }
+              },
+              {
+                "fail_prob": 0.02,
+                "id": "pay",
+                "kind": "payment",
+                "latency": {
+                  "kind": "log_normal",
+                  "median_ns": 120000000,
+                  "sigma": 0.4
+                },
+                "timeout_ms": 2000
+              }
+            ],
+            "links": [
+              {
+                "from": "buyers",
+                "role": "http",
+                "to": "lb"
+              },
+              {
+                "from": "lb",
+                "role": "http",
+                "to": "checkout"
+              },
+              {
+                "from": "checkout",
+                "role": "stock_store",
+                "to": "pg"
+              },
+              {
+                "from": "checkout",
+                "role": "payment_provider",
+                "to": "pay"
+              }
+            ]
+          },
+          "scenario": {
+            "buyers": {
+              "arrival": {
+                "kind": "spike",
+                "window_ms": 600000
+              },
+              "count": 175000000,
+              "double_click_delay": {
+                "kind": "uniform",
+                "max_ns": 300000000,
+                "min_ns": 50000000
+              },
+              "double_click_prob": 0.05,
+              "retry": {
+                "backoff": {
+                  "base_ms": 200,
+                  "cap_ms": 2000,
+                  "kind": "full_jitter"
+                },
+                "max_attempts": 3
+              },
+              "think_time": {
+                "kind": "constant",
+                "ns": 0
+              },
+              "timeout_ms": 10000
+            },
+            "payment_window_ms": 900000,
+            "skus": [
+              {
+                "id": "sku-0",
+                "per_user_limit": 1,
+                "stock": 1000000
+              }
+            ]
+          }
+        },
+        "schema_version": 1,
+        "seed": "000000000000002a",
+        "sim": "flashsale"
+      },
+      "result_hash": "64a069694fa10245"
+    },
+    {
+      "engine_version": "0.1.0",
+      "events_processed": 120000,
+      "name": "giant-double11-2012",
+      "output_hash": "bacea51584a00035",
+      "request": {
+        "duration_ms": 600000,
+        "engine": "flow",
+        "options": {
+          "bucket_ms": 1000,
+          "max_events": 50000000
+        },
+        "params": {
+          "design": {
+            "boxes": [
+              {
+                "id": "buyers",
+                "kind": "buyers"
+              },
+              {
+                "algorithm": "round_robin",
+                "id": "lb",
+                "kind": "load_balancer"
+              },
+              {
+                "app_time": {
+                  "kind": "log_normal",
+                  "median_ns": 2000000,
+                  "sigma": 0.5
+                },
+                "db_timeout_ms": 5000,
+                "id": "checkout",
+                "idempotency": true,
+                "kind": "checkout",
+                "per_user_limit_check": "unique_constraint",
+                "pool_size": 16,
+                "replicas": 2000,
+                "retry": {
+                  "backoff": {
+                    "base_ms": 50,
+                    "cap_ms": 500,
+                    "kind": "exponential"
+                  },
+                  "max_attempts": 3
+                },
+                "threads_per_replica": 64
+              },
+              {
+                "commit_time": {
+                  "kind": "exponential",
+                  "mean_ns": 1000000
+                },
+                "cpu_cores": 128,
+                "id": "pg",
+                "isolation": "read_committed",
+                "kind": "postgres",
+                "max_connections": 32000,
+                "stmt_time": {
+                  "kind": "exponential",
+                  "mean_ns": 300000
+                },
+                "strategy": {
+                  "kind": "naive_rmw"
+                }
+              },
+              {
+                "fail_prob": 0.02,
+                "id": "pay",
+                "kind": "payment",
+                "latency": {
+                  "kind": "log_normal",
+                  "median_ns": 120000000,
+                  "sigma": 0.4
+                },
+                "timeout_ms": 2000
+              }
+            ],
+            "links": [
+              {
+                "from": "buyers",
+                "role": "http",
+                "to": "lb"
+              },
+              {
+                "from": "lb",
+                "role": "http",
+                "to": "checkout"
+              },
+              {
+                "from": "checkout",
+                "role": "stock_store",
+                "to": "pg"
+              },
+              {
+                "from": "checkout",
+                "role": "payment_provider",
+                "to": "pay"
+              }
+            ]
+          },
+          "scenario": {
+            "buyers": {
+              "arrival": {
+                "kind": "spike",
+                "window_ms": 300000
+              },
+              "count": 50000000,
+              "double_click_delay": {
+                "kind": "uniform",
+                "max_ns": 300000000,
+                "min_ns": 50000000
+              },
+              "double_click_prob": 0.05,
+              "retry": {
+                "backoff": {
+                  "base_ms": 200,
+                  "cap_ms": 2000,
+                  "kind": "full_jitter"
+                },
+                "max_attempts": 3
+              },
+              "think_time": {
+                "kind": "constant",
+                "ns": 0
+              },
+              "timeout_ms": 10000
+            },
+            "payment_window_ms": 900000,
+            "skus": [
+              {
+                "id": "sku-0",
+                "per_user_limit": 1,
+                "stock": 100000
+              }
+            ]
+          }
+        },
+        "schema_version": 1,
+        "seed": "000000000000002a",
+        "sim": "flashsale"
+      },
+      "result_hash": "ee232124d8197f1c"
+    },
+    {
+      "engine_version": "0.1.0",
+      "events_processed": 180000,
+      "name": "giant-double11-waves",
+      "output_hash": "a99357a0c250dcd6",
+      "request": {
+        "duration_ms": 900000,
+        "engine": "flow",
+        "options": {
+          "bucket_ms": 1000,
+          "max_events": 50000000
+        },
+        "params": {
+          "design": {
+            "boxes": [
+              {
+                "id": "buyers",
+                "kind": "buyers"
+              },
+              {
+                "algorithm": "round_robin",
+                "id": "lb",
+                "kind": "load_balancer"
+              },
+              {
+                "app_time": {
+                  "kind": "log_normal",
+                  "median_ns": 2000000,
+                  "sigma": 0.5
+                },
+                "db_timeout_ms": 5000,
+                "id": "checkout",
+                "idempotency": true,
+                "kind": "checkout",
+                "per_user_limit_check": "unique_constraint",
+                "pool_size": 16,
+                "replicas": 2000,
+                "retry": {
+                  "backoff": {
+                    "base_ms": 50,
+                    "cap_ms": 500,
+                    "kind": "exponential"
+                  },
+                  "max_attempts": 3
+                },
+                "threads_per_replica": 64
+              },
+              {
+                "commit_time": {
+                  "kind": "exponential",
+                  "mean_ns": 1000000
+                },
+                "cpu_cores": 128,
+                "id": "pg",
+                "isolation": "read_committed",
+                "kind": "postgres",
+                "max_connections": 32000,
+                "stmt_time": {
+                  "kind": "exponential",
+                  "mean_ns": 300000
+                },
+                "strategy": {
+                  "kind": "optimistic",
+                  "max_retries": 5
+                }
+              },
+              {
+                "fail_prob": 0.02,
+                "id": "pay",
+                "kind": "payment",
+                "latency": {
+                  "kind": "log_normal",
+                  "median_ns": 120000000,
+                  "sigma": 0.4
+                },
+                "timeout_ms": 2000
+              }
+            ],
+            "links": [
+              {
+                "from": "buyers",
+                "role": "http",
+                "to": "lb"
+              },
+              {
+                "from": "lb",
+                "role": "http",
+                "to": "checkout"
+              },
+              {
+                "from": "checkout",
+                "role": "stock_store",
+                "to": "pg"
+              },
+              {
+                "from": "checkout",
+                "role": "payment_provider",
+                "to": "pay"
+              }
+            ]
+          },
+          "scenario": {
+            "buyers": {
+              "arrival": {
+                "count": 3,
+                "gap_ms": 180000,
+                "kind": "waves",
+                "window_ms": 120000
+              },
+              "count": 30000000,
+              "double_click_delay": {
+                "kind": "uniform",
+                "max_ns": 300000000,
+                "min_ns": 50000000
+              },
+              "double_click_prob": 0.05,
+              "retry": {
+                "backoff": {
+                  "base_ms": 200,
+                  "cap_ms": 2000,
+                  "kind": "full_jitter"
+                },
+                "max_attempts": 3
+              },
+              "think_time": {
+                "kind": "constant",
+                "ns": 0
+              },
+              "timeout_ms": 10000
+            },
+            "payment_window_ms": 900000,
+            "skus": [
+              {
+                "id": "sku-0",
+                "per_user_limit": 1,
+                "stock": 300000
+              }
+            ]
+          }
+        },
+        "schema_version": 1,
+        "seed": "000000000000002a",
+        "sim": "flashsale"
+      },
+      "result_hash": "f0969473deff0410"
+    }
+  ]
+}

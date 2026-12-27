@@ -1,0 +1,861 @@
+{
+  "$defs": {
+    "AbortReason": {
+      "enum": [
+        "serialization_failure",
+        "timeout",
+        "too_many_clients",
+        "unique_violation",
+        "optimistic_conflict",
+        "payment_timeout",
+        "deadlock",
+        "throttled",
+        "cas_timeout",
+        "hot_row_protection",
+        "fencing",
+        "connection_reset",
+        "unavailable",
+        "connection_lost"
+      ],
+      "type": "string"
+    },
+    "Check": {
+      "properties": {
+        "estimate": {
+          "description": "Set on real-mode and flow-engine estimates; exact model output never carries it.",
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/CheckId"
+        },
+        "status": {
+          "$ref": "#/$defs/CheckStatus"
+        },
+        "uncertainty": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Uncertainty"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set on flow-engine estimates only."
+        },
+        "value": {
+          "format": "double",
+          "type": "number"
+        },
+        "witnesses": {
+          "items": {
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "value",
+        "witnesses"
+      ],
+      "type": "object"
+    },
+    "CheckId": {
+      "enum": [
+        "oversold",
+        "undersold",
+        "duplicate_orders",
+        "per_user_limit",
+        "payment_order_match",
+        "fairness"
+      ],
+      "type": "string"
+    },
+    "CheckStatus": {
+      "enum": [
+        "pass",
+        "fail",
+        "warn"
+      ],
+      "type": "string"
+    },
+    "DeploymentOutcome": {
+      "properties": {
+        "final_ready": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "$ref": "#/$defs/Ident"
+        },
+        "max_ready": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "min_ready": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "min_ready_during_rollout": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pods_created": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "restarts": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rollout_done_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "pods_created",
+        "restarts",
+        "min_ready",
+        "max_ready",
+        "final_ready"
+      ],
+      "type": "object"
+    },
+    "DomainEvent": {
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "box": {
+          "$ref": "#/$defs/Ident"
+        },
+        "buyer": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/DomainEventKind"
+        },
+        "t_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "t_ns",
+        "box",
+        "buyer",
+        "attempt",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "DomainEventKind": {
+      "oneOf": [
+        {
+          "properties": {
+            "type": {
+              "const": "arrive",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "sku": {
+              "$ref": "#/$defs/Ident"
+            },
+            "type": {
+              "const": "read",
+              "type": "string"
+            },
+            "value": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "sku",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "sku": {
+              "$ref": "#/$defs/Ident"
+            },
+            "type": {
+              "const": "write",
+              "type": "string"
+            },
+            "value": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "sku",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "sku": {
+              "$ref": "#/$defs/Ident"
+            },
+            "type": {
+              "const": "lock_wait",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sku"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "sku": {
+              "$ref": "#/$defs/Ident"
+            },
+            "type": {
+              "const": "lock_acquire",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sku"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "commit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/AbortReason"
+            },
+            "type": {
+              "const": "abort",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "order": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "order_created",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "order"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "payment_captured",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "payment_failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/RejectReason"
+            },
+            "type": {
+              "const": "rejected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "sku": {
+              "$ref": "#/$defs/Ident"
+            },
+            "type": {
+              "const": "restored",
+              "type": "string"
+            },
+            "value": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "sku",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "sku": {
+              "$ref": "#/$defs/Ident"
+            },
+            "type": {
+              "const": "reserved",
+              "type": "string"
+            },
+            "value": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "sku",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "message": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "published",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "message": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "delivered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "message": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "acked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "message": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "dead_lettered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "worker_crashed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "payment_pending",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "payment_refunded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "$ref": "#/$defs/PaymentEvent"
+            },
+            "type": {
+              "const": "webhook",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "order": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "expired",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "order"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "sku": {
+              "$ref": "#/$defs/Ident"
+            },
+            "type": {
+              "const": "reconciled",
+              "type": "string"
+            },
+            "value": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "sku",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "lost": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "failover",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "lost"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "sku": {
+              "$ref": "#/$defs/Ident"
+            },
+            "type": {
+              "const": "lock_expired",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sku"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HistSummary": {
+      "description": "u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
+      "properties": {
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p50_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p95_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p99_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "count",
+        "p50_ns",
+        "p95_ns",
+        "p99_ns",
+        "max_ns"
+      ],
+      "type": "object"
+    },
+    "Ident": {
+      "pattern": "^[a-z][a-z0-9-]{0,31}$",
+      "type": "string"
+    },
+    "K8sSummary": {
+      "properties": {
+        "deployments": {
+          "items": {
+            "$ref": "#/$defs/DeploymentOutcome"
+          },
+          "type": "array"
+        },
+        "pod_events": {
+          "items": {
+            "$ref": "#/$defs/PodEvent"
+          },
+          "type": "array"
+        },
+        "scale_events": {
+          "items": {
+            "$ref": "#/$defs/ScaleEvent"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "deployments",
+        "scale_events",
+        "pod_events"
+      ],
+      "type": "object"
+    },
+    "PaymentEvent": {
+      "enum": [
+        "captured",
+        "declined",
+        "refunded"
+      ],
+      "type": "string"
+    },
+    "PodEvent": {
+      "properties": {
+        "box": {
+          "$ref": "#/$defs/Ident"
+        },
+        "kind": {
+          "$ref": "#/$defs/PodEventKind"
+        },
+        "pod": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "t_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "t_ns",
+        "box",
+        "pod",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "PodEventKind": {
+      "enum": [
+        "created",
+        "ready",
+        "not_ready",
+        "restarted",
+        "killed",
+        "terminating",
+        "deleted"
+      ],
+      "type": "string"
+    },
+    "RejectReason": {
+      "enum": [
+        "sold_out",
+        "limit_exceeded",
+        "error",
+        "client_timeout",
+        "throttled",
+        "blocked",
+        "not_selected",
+        "not_started",
+        "abandoned"
+      ],
+      "type": "string"
+    },
+    "ScaleEvent": {
+      "properties": {
+        "box": {
+          "$ref": "#/$defs/Ident"
+        },
+        "from": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "t_ns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "t_ns",
+        "box",
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "SkuOutcome": {
+      "properties": {
+        "cache_value": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "confirmed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "$ref": "#/$defs/Ident"
+        },
+        "initial": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "row_value": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "true_remaining": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "initial",
+        "confirmed",
+        "true_remaining",
+        "row_value"
+      ],
+      "type": "object"
+    },
+    "Uncertainty": {
+      "description": "90% interval of an estimated check value (flow engine).",
+      "properties": {
+        "hi": {
+          "format": "double",
+          "type": "number"
+        },
+        "lo": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "lo",
+        "hi"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Output types are lenient (no `deny_unknown_fields`).\nu64 JSON fields must stay <= 2^53-1 (JavaScript number precision).",
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/Check"
+      },
+      "type": "array"
+    },
+    "k8s": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/K8sSummary"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "latency": {
+      "$ref": "#/$defs/HistSummary"
+    },
+    "skus": {
+      "items": {
+        "$ref": "#/$defs/SkuOutcome"
+      },
+      "type": "array"
+    },
+    "witness_events": {
+      "items": {
+        "$ref": "#/$defs/DomainEvent"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "checks",
+    "witness_events",
+    "skus",
+    "latency"
+  ],
+  "title": "FlashSaleSummary",
+  "type": "object"
+}

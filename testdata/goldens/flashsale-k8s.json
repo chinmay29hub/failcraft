@@ -1,0 +1,1299 @@
+{
+  "cases": [
+    {
+      "engine_version": "0.1.0",
+      "events_processed": 454371,
+      "name": "preset-11-k8s-hpa-spike-seed42",
+      "output_hash": "8bfc65ad289f50c1",
+      "request": {
+        "duration_ms": 240000,
+        "engine": "exact",
+        "options": {
+          "bucket_ms": 100,
+          "max_events": 50000000
+        },
+        "params": {
+          "design": {
+            "boxes": [
+              {
+                "id": "buyers",
+                "kind": "buyers"
+              },
+              {
+                "algorithm": "round_robin",
+                "id": "lb",
+                "kind": "load_balancer"
+              },
+              {
+                "app_time": {
+                  "kind": "constant",
+                  "ns": 8000000
+                },
+                "db_timeout_ms": 2000,
+                "id": "checkout",
+                "idempotency": true,
+                "kind": "checkout",
+                "per_user_limit_check": "none",
+                "pool_size": 2,
+                "replicas": 4,
+                "retry": {
+                  "backoff": {
+                    "kind": "none"
+                  },
+                  "max_attempts": 1
+                },
+                "threads_per_replica": 2
+              },
+              {
+                "commit_time": {
+                  "kind": "exponential",
+                  "mean_ns": 150000
+                },
+                "cpu_cores": 8,
+                "id": "pg",
+                "isolation": "read_committed",
+                "kind": "postgres",
+                "max_connections": 300,
+                "stmt_time": {
+                  "kind": "exponential",
+                  "mean_ns": 50000
+                },
+                "strategy": {
+                  "kind": "conditional_update"
+                }
+              },
+              {
+                "cpu_limit_millis": null,
+                "cpu_request_millis": 1000,
+                "id": "dep",
+                "kind": "deployment",
+                "memory_request_mib": 256,
+                "rollout": {
+                  "kind": "none"
+                },
+                "startup": {
+                  "app_init": {
+                    "kind": "constant",
+                    "ns": 5000000000
+                  },
+                  "image_pull": {
+                    "kind": "log_normal",
+                    "median_ns": 8000000000,
+                    "sigma": 0.5
+                  },
+                  "scheduling": {
+                    "kind": "constant",
+                    "ns": 1000000000
+                  }
+                },
+                "termination": {
+                  "endpoint_lag_ms": 1000,
+                  "grace_ms": 30000,
+                  "pre_stop_ms": 0
+                }
+              },
+              {
+                "id": "hpa",
+                "kind": "autoscaler",
+                "max_replicas": 40,
+                "metric": {
+                  "kind": "cpu",
+                  "source": "resource",
+                  "target_pct": 70
+                },
+                "min_replicas": 4,
+                "scale_down_window_ms": 300000
+              }
+            ],
+            "links": [
+              {
+                "from": "buyers",
+                "role": "http",
+                "to": "lb"
+              },
+              {
+                "from": "lb",
+                "role": "http",
+                "to": "checkout"
+              },
+              {
+                "from": "checkout",
+                "role": "stock_store",
+                "to": "pg"
+              },
+              {
+                "from": "dep",
+                "role": "manages",
+                "to": "checkout"
+              },
+              {
+                "from": "hpa",
+                "role": "scales",
+                "to": "dep"
+              }
+            ]
+          },
+          "scenario": {
+            "buyers": {
+              "arrival": {
+                "kind": "uniform",
+                "window_ms": 60000
+              },
+              "count": 72600,
+              "double_click_delay": {
+                "kind": "constant",
+                "ns": 0
+              },
+              "double_click_prob": 0.0,
+              "retry": {
+                "backoff": {
+                  "kind": "none"
+                },
+                "max_attempts": 1
+              },
+              "think_time": {
+                "kind": "constant",
+                "ns": 0
+              },
+              "timeout_ms": 2000
+            },
+            "payment_window_ms": 900000,
+            "skus": [
+              {
+                "id": "sku-0",
+                "per_user_limit": null,
+                "stock": 1000000
+              }
+            ]
+          }
+        },
+        "schema_version": 1,
+        "seed": "000000000000002a",
+        "sim": "flashsale"
+      },
+      "result_hash": "3ea96c05134eaed7"
+    },
+    {
+      "engine_version": "0.1.0",
+      "events_processed": 574694,
+      "name": "preset-12-k8s-rolling-headroom-seed42",
+      "output_hash": "a790c24f450cebdc",
+      "request": {
+        "duration_ms": 120000,
+        "engine": "exact",
+        "options": {
+          "bucket_ms": 100,
+          "max_events": 50000000
+        },
+        "params": {
+          "design": {
+            "boxes": [
+              {
+                "id": "buyers",
+                "kind": "buyers"
+              },
+              {
+                "algorithm": "round_robin",
+                "id": "lb",
+                "kind": "load_balancer"
+              },
+              {
+                "app_time": {
+                  "kind": "constant",
+                  "ns": 8000000
+                },
+                "db_timeout_ms": 2000,
+                "id": "checkout",
+                "idempotency": true,
+                "kind": "checkout",
+                "per_user_limit_check": "none",
+                "pool_size": 2,
+                "replicas": 4,
+                "retry": {
+                  "backoff": {
+                    "kind": "none"
+                  },
+                  "max_attempts": 1
+                },
+                "threads_per_replica": 2
+              },
+              {
+                "commit_time": {
+                  "kind": "exponential",
+                  "mean_ns": 150000
+                },
+                "cpu_cores": 8,
+                "id": "pg",
+                "isolation": "read_committed",
+                "kind": "postgres",
+                "max_connections": 300,
+                "stmt_time": {
+                  "kind": "exponential",
+                  "mean_ns": 50000
+                },
+                "strategy": {
+                  "kind": "conditional_update"
+                }
+              },
+              {
+                "cpu_limit_millis": null,
+                "cpu_request_millis": 1000,
+                "id": "dep",
+                "kind": "deployment",
+                "memory_request_mib": 256,
+                "rollout": {
+                  "at_ms": 30000,
+                  "kind": "rolling_update",
+                  "max_surge_pct": 25,
+                  "max_unavailable_pct": 25,
+                  "set_replicas": null
+                },
+                "startup": {
+                  "app_init": {
+                    "kind": "constant",
+                    "ns": 5000000000
+                  },
+                  "image_pull": {
+                    "kind": "log_normal",
+                    "median_ns": 8000000000,
+                    "sigma": 0.5
+                  },
+                  "scheduling": {
+                    "kind": "constant",
+                    "ns": 1000000000
+                  }
+                },
+                "termination": {
+                  "endpoint_lag_ms": 1000,
+                  "grace_ms": 30000,
+                  "pre_stop_ms": 2000
+                }
+              }
+            ],
+            "links": [
+              {
+                "from": "buyers",
+                "role": "http",
+                "to": "lb"
+              },
+              {
+                "from": "lb",
+                "role": "http",
+                "to": "checkout"
+              },
+              {
+                "from": "checkout",
+                "role": "stock_store",
+                "to": "pg"
+              },
+              {
+                "from": "dep",
+                "role": "manages",
+                "to": "checkout"
+              }
+            ]
+          },
+          "scenario": {
+            "buyers": {
+              "arrival": {
+                "kind": "uniform",
+                "window_ms": 120000
+              },
+              "count": 95040,
+              "double_click_delay": {
+                "kind": "constant",
+                "ns": 0
+              },
+              "double_click_prob": 0.0,
+              "retry": {
+                "backoff": {
+                  "kind": "none"
+                },
+                "max_attempts": 1
+              },
+              "think_time": {
+                "kind": "constant",
+                "ns": 0
+              },
+              "timeout_ms": 2000
+            },
+            "payment_window_ms": 900000,
+            "skus": [
+              {
+                "id": "sku-0",
+                "per_user_limit": null,
+                "stock": 1000000
+              }
+            ]
+          }
+        },
+        "schema_version": 1,
+        "seed": "000000000000002a",
+        "sim": "flashsale"
+      },
+      "result_hash": "e9cd2de628edc892"
+    },
+    {
+      "engine_version": "0.1.0",
+      "events_processed": 604541,
+      "name": "preset-13-k8s-sidecar-limit-seed42",
+      "output_hash": "758247412b835ebc",
+      "request": {
+        "duration_ms": 120000,
+        "engine": "exact",
+        "options": {
+          "bucket_ms": 100,
+          "max_events": 50000000
+        },
+        "params": {
+          "design": {
+            "boxes": [
+              {
+                "id": "buyers",
+                "kind": "buyers"
+              },
+              {
+                "algorithm": "round_robin",
+                "id": "lb",
+                "kind": "load_balancer"
+              },
+              {
+                "app_time": {
+                  "kind": "constant",
+                  "ns": 8000000
+                },
+                "db_timeout_ms": 2000,
+                "id": "checkout",
+                "idempotency": true,
+                "kind": "checkout",
+                "per_user_limit_check": "none",
+                "pool_size": 2,
+                "replicas": 4,
+                "retry": {
+                  "backoff": {
+                    "kind": "none"
+                  },
+                  "max_attempts": 1
+                },
+                "threads_per_replica": 2
+              },
+              {
+                "commit_time": {
+                  "kind": "exponential",
+                  "mean_ns": 150000
+                },
+                "cpu_cores": 8,
+                "id": "pg",
+                "isolation": "read_committed",
+                "kind": "postgres",
+                "max_connections": 300,
+                "stmt_time": {
+                  "kind": "exponential",
+                  "mean_ns": 50000
+                },
+                "strategy": {
+                  "kind": "conditional_update"
+                }
+              },
+              {
+                "cpu_limit_millis": null,
+                "cpu_request_millis": 2000,
+                "id": "dep",
+                "kind": "deployment",
+                "memory_request_mib": 256,
+                "rollout": {
+                  "kind": "none"
+                },
+                "startup": {
+                  "app_init": {
+                    "kind": "constant",
+                    "ns": 5000000000
+                  },
+                  "image_pull": {
+                    "kind": "log_normal",
+                    "median_ns": 8000000000,
+                    "sigma": 0.5
+                  },
+                  "scheduling": {
+                    "kind": "constant",
+                    "ns": 1000000000
+                  }
+                },
+                "termination": {
+                  "endpoint_lag_ms": 1000,
+                  "grace_ms": 30000,
+                  "pre_stop_ms": 0
+                }
+              },
+              {
+                "id": "hpa",
+                "kind": "autoscaler",
+                "max_replicas": 20,
+                "metric": {
+                  "kind": "cpu",
+                  "source": "resource",
+                  "target_pct": 70
+                },
+                "min_replicas": 4,
+                "scale_down_window_ms": 300000
+              },
+              {
+                "id": "mesh",
+                "kind": "service_mesh",
+                "outlier": {
+                  "base_ejection_ms": 30000,
+                  "consecutive_5xx": 5,
+                  "enabled": true,
+                  "max_ejection_pct": 10
+                },
+                "retry": {
+                  "backoff": {
+                    "kind": "none"
+                  },
+                  "per_try_timeout_ms": 0,
+                  "retries": 0
+                },
+                "retry_budget_pct": 20,
+                "sidecar": {
+                  "cpu_limit_millis": 1000,
+                  "cpu_per_request": {
+                    "kind": "constant",
+                    "ns": 100000
+                  },
+                  "cpu_request_millis": 100,
+                  "max_concurrency": 1,
+                  "max_pending": 0
+                }
+              }
+            ],
+            "links": [
+              {
+                "from": "buyers",
+                "role": "http",
+                "to": "lb"
+              },
+              {
+                "from": "lb",
+                "role": "http",
+                "to": "checkout"
+              },
+              {
+                "from": "checkout",
+                "role": "stock_store",
+                "to": "pg"
+              },
+              {
+                "from": "dep",
+                "role": "manages",
+                "to": "checkout"
+              },
+              {
+                "from": "hpa",
+                "role": "scales",
+                "to": "dep"
+              },
+              {
+                "from": "mesh",
+                "role": "sidecar",
+                "to": "dep"
+              }
+            ]
+          },
+          "scenario": {
+            "buyers": {
+              "arrival": {
+                "kind": "uniform",
+                "window_ms": 120000
+              },
+              "count": 95040,
+              "double_click_delay": {
+                "kind": "constant",
+                "ns": 0
+              },
+              "double_click_prob": 0.0,
+              "retry": {
+                "backoff": {
+                  "kind": "none"
+                },
+                "max_attempts": 3
+              },
+              "think_time": {
+                "kind": "constant",
+                "ns": 0
+              },
+              "timeout_ms": 2000
+            },
+            "payment_window_ms": 900000,
+            "skus": [
+              {
+                "id": "sku-0",
+                "per_user_limit": null,
+                "stock": 1000000
+              }
+            ]
+          }
+        },
+        "schema_version": 1,
+        "seed": "000000000000002a",
+        "sim": "flashsale"
+      },
+      "result_hash": "abf4e4122d0db20d"
+    },
+    {
+      "engine_version": "0.1.0",
+      "events_processed": 260318,
+      "name": "preset-14-k8s-replica-connections-seed42",
+      "output_hash": "11d4f72328cda6de",
+      "request": {
+        "duration_ms": 60000,
+        "engine": "exact",
+        "options": {
+          "bucket_ms": 100,
+          "max_events": 50000000
+        },
+        "params": {
+          "design": {
+            "boxes": [
+              {
+                "id": "buyers",
+                "kind": "buyers"
+              },
+              {
+                "algorithm": "round_robin",
+                "id": "lb",
+                "kind": "load_balancer"
+              },
+              {
+                "app_time": {
+                  "kind": "constant",
+                  "ns": 8000000
+                },
+                "db_timeout_ms": 2000,
+                "id": "checkout",
+                "idempotency": true,
+                "kind": "checkout",
+                "per_user_limit_check": "none",
+                "pool_size": 10,
+                "replicas": 6,
+                "retry": {
+                  "backoff": {
+                    "kind": "none"
+                  },
+                  "max_attempts": 1
+                },
+                "threads_per_replica": 10
+              },
+              {
+                "commit_time": {
+                  "kind": "exponential",
+                  "mean_ns": 150000
+                },
+                "cpu_cores": 8,
+                "id": "pg",
+                "isolation": "read_committed",
+                "kind": "postgres",
+                "max_connections": 50,
+                "stmt_time": {
+                  "kind": "exponential",
+                  "mean_ns": 50000
+                },
+                "strategy": {
+                  "kind": "conditional_update"
+                }
+              },
+              {
+                "cpu_limit_millis": null,
+                "cpu_request_millis": 1000,
+                "id": "dep",
+                "kind": "deployment",
+                "memory_request_mib": 256,
+                "rollout": {
+                  "kind": "none"
+                },
+                "startup": {
+                  "app_init": {
+                    "kind": "constant",
+                    "ns": 5000000000
+                  },
+                  "image_pull": {
+                    "kind": "log_normal",
+                    "median_ns": 8000000000,
+                    "sigma": 0.5
+                  },
+                  "scheduling": {
+                    "kind": "constant",
+                    "ns": 1000000000
+                  }
+                },
+                "termination": {
+                  "endpoint_lag_ms": 1000,
+                  "grace_ms": 30000,
+                  "pre_stop_ms": 0
+                }
+              },
+              {
+                "id": "hpa",
+                "kind": "autoscaler",
+                "max_replicas": 80,
+                "metric": {
+                  "kind": "cpu",
+                  "source": "resource",
+                  "target_pct": 70
+                },
+                "min_replicas": 60,
+                "scale_down_window_ms": 300000
+              }
+            ],
+            "links": [
+              {
+                "from": "buyers",
+                "role": "http",
+                "to": "lb"
+              },
+              {
+                "from": "lb",
+                "role": "http",
+                "to": "checkout"
+              },
+              {
+                "from": "checkout",
+                "role": "stock_store",
+                "to": "pg"
+              },
+              {
+                "from": "dep",
+                "role": "manages",
+                "to": "checkout"
+              },
+              {
+                "from": "hpa",
+                "role": "scales",
+                "to": "dep"
+              }
+            ]
+          },
+          "scenario": {
+            "buyers": {
+              "arrival": {
+                "kind": "uniform",
+                "window_ms": 120000
+              },
+              "count": 95040,
+              "double_click_delay": {
+                "kind": "constant",
+                "ns": 0
+              },
+              "double_click_prob": 0.0,
+              "retry": {
+                "backoff": {
+                  "kind": "none"
+                },
+                "max_attempts": 1
+              },
+              "think_time": {
+                "kind": "constant",
+                "ns": 0
+              },
+              "timeout_ms": 2000
+            },
+            "payment_window_ms": 900000,
+            "skus": [
+              {
+                "id": "sku-0",
+                "per_user_limit": null,
+                "stock": 1000000
+              }
+            ]
+          }
+        },
+        "schema_version": 1,
+        "seed": "000000000000002a",
+        "sim": "flashsale"
+      },
+      "result_hash": "c226639aebfb2c49"
+    },
+    {
+      "engine_version": "0.1.0",
+      "events_processed": 578201,
+      "name": "preset-15-k8s-deploy-smaller-seed42",
+      "output_hash": "76bcfe50d7bc2e0e",
+      "request": {
+        "duration_ms": 120000,
+        "engine": "exact",
+        "options": {
+          "bucket_ms": 100,
+          "max_events": 50000000
+        },
+        "params": {
+          "design": {
+            "boxes": [
+              {
+                "id": "buyers",
+                "kind": "buyers"
+              },
+              {
+                "algorithm": "round_robin",
+                "id": "lb",
+                "kind": "load_balancer"
+              },
+              {
+                "app_time": {
+                  "kind": "constant",
+                  "ns": 8000000
+                },
+                "db_timeout_ms": 2000,
+                "id": "checkout",
+                "idempotency": true,
+                "kind": "checkout",
+                "per_user_limit_check": "none",
+                "pool_size": 2,
+                "replicas": 6,
+                "retry": {
+                  "backoff": {
+                    "kind": "none"
+                  },
+                  "max_attempts": 1
+                },
+                "threads_per_replica": 2
+              },
+              {
+                "commit_time": {
+                  "kind": "exponential",
+                  "mean_ns": 150000
+                },
+                "cpu_cores": 8,
+                "id": "pg",
+                "isolation": "read_committed",
+                "kind": "postgres",
+                "max_connections": 300,
+                "stmt_time": {
+                  "kind": "exponential",
+                  "mean_ns": 50000
+                },
+                "strategy": {
+                  "kind": "conditional_update"
+                }
+              },
+              {
+                "cpu_limit_millis": null,
+                "cpu_request_millis": 1000,
+                "id": "dep",
+                "kind": "deployment",
+                "memory_request_mib": 256,
+                "rollout": {
+                  "at_ms": 30000,
+                  "kind": "rolling_update",
+                  "max_surge_pct": 25,
+                  "max_unavailable_pct": 25,
+                  "set_replicas": 4
+                },
+                "startup": {
+                  "app_init": {
+                    "kind": "constant",
+                    "ns": 5000000000
+                  },
+                  "image_pull": {
+                    "kind": "log_normal",
+                    "median_ns": 8000000000,
+                    "sigma": 0.5
+                  },
+                  "scheduling": {
+                    "kind": "constant",
+                    "ns": 1000000000
+                  }
+                },
+                "termination": {
+                  "endpoint_lag_ms": 1000,
+                  "grace_ms": 30000,
+                  "pre_stop_ms": 0
+                }
+              }
+            ],
+            "links": [
+              {
+                "from": "buyers",
+                "role": "http",
+                "to": "lb"
+              },
+              {
+                "from": "lb",
+                "role": "http",
+                "to": "checkout"
+              },
+              {
+                "from": "checkout",
+                "role": "stock_store",
+                "to": "pg"
+              },
+              {
+                "from": "dep",
+                "role": "manages",
+                "to": "checkout"
+              }
+            ]
+          },
+          "scenario": {
+            "buyers": {
+              "arrival": {
+                "kind": "uniform",
+                "window_ms": 120000
+              },
+              "count": 95040,
+              "double_click_delay": {
+                "kind": "constant",
+                "ns": 0
+              },
+              "double_click_prob": 0.0,
+              "retry": {
+                "backoff": {
+                  "kind": "none"
+                },
+                "max_attempts": 1
+              },
+              "think_time": {
+                "kind": "constant",
+                "ns": 0
+              },
+              "timeout_ms": 2000
+            },
+            "payment_window_ms": 900000,
+            "skus": [
+              {
+                "id": "sku-0",
+                "per_user_limit": null,
+                "stock": 1000000
+              }
+            ]
+          }
+        },
+        "schema_version": 1,
+        "seed": "000000000000002a",
+        "sim": "flashsale"
+      },
+      "result_hash": "6c166e83610782a5"
+    },
+    {
+      "engine_version": "0.1.0",
+      "events_processed": 471562,
+      "name": "preset-16-k8s-liveness-db-seed42",
+      "output_hash": "8e4aa82dbbd9e885",
+      "request": {
+        "duration_ms": 150000,
+        "engine": "exact",
+        "options": {
+          "bucket_ms": 100,
+          "max_events": 50000000
+        },
+        "params": {
+          "design": {
+            "boxes": [
+              {
+                "id": "buyers",
+                "kind": "buyers"
+              },
+              {
+                "algorithm": "round_robin",
+                "id": "lb",
+                "kind": "load_balancer"
+              },
+              {
+                "app_time": {
+                  "kind": "constant",
+                  "ns": 8000000
+                },
+                "db_timeout_ms": 2000,
+                "id": "checkout",
+                "idempotency": true,
+                "kind": "checkout",
+                "per_user_limit_check": "none",
+                "pool_size": 2,
+                "replicas": 6,
+                "retry": {
+                  "backoff": {
+                    "kind": "none"
+                  },
+                  "max_attempts": 1
+                },
+                "threads_per_replica": 512
+              },
+              {
+                "commit_time": {
+                  "kind": "exponential",
+                  "mean_ns": 150000
+                },
+                "cpu_cores": 8,
+                "id": "pg",
+                "isolation": "read_committed",
+                "kind": "postgres",
+                "max_connections": 300,
+                "stmt_time": {
+                  "kind": "exponential",
+                  "mean_ns": 50000
+                },
+                "strategy": {
+                  "kind": "conditional_update"
+                }
+              },
+              {
+                "cpu_limit_millis": null,
+                "cpu_request_millis": 1000,
+                "id": "dep",
+                "kind": "deployment",
+                "memory_request_mib": 256,
+                "rollout": {
+                  "kind": "none"
+                },
+                "startup": {
+                  "app_init": {
+                    "kind": "constant",
+                    "ns": 5000000000
+                  },
+                  "image_pull": {
+                    "kind": "log_normal",
+                    "median_ns": 8000000000,
+                    "sigma": 0.5
+                  },
+                  "scheduling": {
+                    "kind": "constant",
+                    "ns": 1000000000
+                  }
+                },
+                "termination": {
+                  "endpoint_lag_ms": 1000,
+                  "grace_ms": 30000,
+                  "pre_stop_ms": 0
+                }
+              },
+              {
+                "id": "probes",
+                "kind": "health_probes",
+                "liveness": {
+                  "check": "database",
+                  "enabled": true,
+                  "failure_threshold": 3,
+                  "initial_delay_ms": 0,
+                  "period_ms": 10000,
+                  "timeout_ms": 1000
+                },
+                "readiness": {
+                  "check": "process",
+                  "enabled": true,
+                  "failure_threshold": 3,
+                  "initial_delay_ms": 0,
+                  "period_ms": 10000,
+                  "timeout_ms": 1000
+                },
+                "startup": {
+                  "check": "process",
+                  "enabled": false,
+                  "failure_threshold": 3,
+                  "initial_delay_ms": 0,
+                  "period_ms": 10000,
+                  "timeout_ms": 1000
+                }
+              },
+              {
+                "at_ms": 20000,
+                "fault": {
+                  "add": {
+                    "kind": "constant",
+                    "ns": 2000000000
+                  },
+                  "duration_ms": 40000,
+                  "kind": "latency"
+                },
+                "id": "chaos-1",
+                "kind": "chaos",
+                "target": "stock_store"
+              }
+            ],
+            "links": [
+              {
+                "from": "buyers",
+                "role": "http",
+                "to": "lb"
+              },
+              {
+                "from": "lb",
+                "role": "http",
+                "to": "checkout"
+              },
+              {
+                "from": "checkout",
+                "role": "stock_store",
+                "to": "pg"
+              },
+              {
+                "from": "dep",
+                "role": "manages",
+                "to": "checkout"
+              },
+              {
+                "from": "probes",
+                "role": "probes",
+                "to": "dep"
+              }
+            ]
+          },
+          "scenario": {
+            "buyers": {
+              "arrival": {
+                "kind": "uniform",
+                "window_ms": 120000
+              },
+              "count": 95040,
+              "double_click_delay": {
+                "kind": "constant",
+                "ns": 0
+              },
+              "double_click_prob": 0.0,
+              "retry": {
+                "backoff": {
+                  "kind": "none"
+                },
+                "max_attempts": 1
+              },
+              "think_time": {
+                "kind": "constant",
+                "ns": 0
+              },
+              "timeout_ms": 2000
+            },
+            "payment_window_ms": 900000,
+            "skus": [
+              {
+                "id": "sku-0",
+                "per_user_limit": null,
+                "stock": 1000000
+              }
+            ]
+          }
+        },
+        "schema_version": 1,
+        "seed": "000000000000002a",
+        "sim": "flashsale"
+      },
+      "result_hash": "aab62d6b76ac6aec"
+    },
+    {
+      "engine_version": "0.1.0",
+      "events_processed": 1526774,
+      "name": "preset-17-k8s-retry-amplification-seed42",
+      "output_hash": "4e7eee24f0416308",
+      "request": {
+        "duration_ms": 90000,
+        "engine": "exact",
+        "options": {
+          "bucket_ms": 100,
+          "max_events": 50000000
+        },
+        "params": {
+          "design": {
+            "boxes": [
+              {
+                "id": "buyers",
+                "kind": "buyers"
+              },
+              {
+                "algorithm": "round_robin",
+                "id": "lb",
+                "kind": "load_balancer"
+              },
+              {
+                "app_time": {
+                  "kind": "constant",
+                  "ns": 8000000
+                },
+                "db_timeout_ms": 2000,
+                "id": "checkout",
+                "idempotency": true,
+                "kind": "checkout",
+                "per_user_limit_check": "none",
+                "pool_size": 2,
+                "replicas": 4,
+                "retry": {
+                  "backoff": {
+                    "kind": "none"
+                  },
+                  "max_attempts": 1
+                },
+                "threads_per_replica": 2
+              },
+              {
+                "commit_time": {
+                  "kind": "exponential",
+                  "mean_ns": 150000
+                },
+                "cpu_cores": 8,
+                "id": "pg",
+                "isolation": "read_committed",
+                "kind": "postgres",
+                "max_connections": 300,
+                "stmt_time": {
+                  "kind": "exponential",
+                  "mean_ns": 50000
+                },
+                "strategy": {
+                  "kind": "conditional_update"
+                }
+              },
+              {
+                "cpu_limit_millis": null,
+                "cpu_request_millis": 1000,
+                "id": "dep",
+                "kind": "deployment",
+                "memory_request_mib": 256,
+                "rollout": {
+                  "kind": "none"
+                },
+                "startup": {
+                  "app_init": {
+                    "kind": "constant",
+                    "ns": 5000000000
+                  },
+                  "image_pull": {
+                    "kind": "log_normal",
+                    "median_ns": 8000000000,
+                    "sigma": 0.5
+                  },
+                  "scheduling": {
+                    "kind": "constant",
+                    "ns": 1000000000
+                  }
+                },
+                "termination": {
+                  "endpoint_lag_ms": 1000,
+                  "grace_ms": 30000,
+                  "pre_stop_ms": 0
+                }
+              },
+              {
+                "id": "gw",
+                "kind": "gateway",
+                "retry": {
+                  "backoff": {
+                    "kind": "none"
+                  },
+                  "per_try_timeout_ms": 500,
+                  "retries": 2
+                },
+                "timeout_ms": 3000
+              },
+              {
+                "id": "mesh",
+                "kind": "service_mesh",
+                "outlier": {
+                  "base_ejection_ms": 30000,
+                  "consecutive_5xx": 5,
+                  "enabled": true,
+                  "max_ejection_pct": 10
+                },
+                "retry": {
+                  "backoff": {
+                    "kind": "none"
+                  },
+                  "per_try_timeout_ms": 0,
+                  "retries": 2
+                },
+                "retry_budget_pct": 20,
+                "sidecar": {
+                  "cpu_limit_millis": 1000,
+                  "cpu_per_request": {
+                    "kind": "constant",
+                    "ns": 100000
+                  },
+                  "cpu_request_millis": 100,
+                  "max_concurrency": 64,
+                  "max_pending": 64
+                }
+              },
+              {
+                "at_ms": 20000,
+                "fault": {
+                  "add": {
+                    "kind": "constant",
+                    "ns": 1000000000
+                  },
+                  "duration_ms": 30000,
+                  "kind": "latency"
+                },
+                "id": "chaos-1",
+                "kind": "chaos",
+                "target": "stock_store"
+              }
+            ],
+            "links": [
+              {
+                "from": "buyers",
+                "role": "http",
+                "to": "gw"
+              },
+              {
+                "from": "gw",
+                "role": "http",
+                "to": "lb"
+              },
+              {
+                "from": "lb",
+                "role": "http",
+                "to": "checkout"
+              },
+              {
+                "from": "checkout",
+                "role": "stock_store",
+                "to": "pg"
+              },
+              {
+                "from": "dep",
+                "role": "manages",
+                "to": "checkout"
+              },
+              {
+                "from": "mesh",
+                "role": "sidecar",
+                "to": "dep"
+              }
+            ]
+          },
+          "scenario": {
+            "buyers": {
+              "arrival": {
+                "kind": "uniform",
+                "window_ms": 120000
+              },
+              "count": 95040,
+              "double_click_delay": {
+                "kind": "constant",
+                "ns": 0
+              },
+              "double_click_prob": 0.0,
+              "retry": {
+                "backoff": {
+                  "kind": "none"
+                },
+                "max_attempts": 3
+              },
+              "think_time": {
+                "kind": "constant",
+                "ns": 0
+              },
+              "timeout_ms": 2000
+            },
+            "payment_window_ms": 900000,
+            "skus": [
+              {
+                "id": "sku-0",
+                "per_user_limit": null,
+                "stock": 1000000
+              }
+            ]
+          }
+        },
+        "schema_version": 1,
+        "seed": "000000000000002a",
+        "sim": "flashsale"
+      },
+      "result_hash": "a17d55615029e57b"
+    }
+  ]
+}

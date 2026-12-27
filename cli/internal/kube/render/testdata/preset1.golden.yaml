@@ -1,0 +1,584 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  labels:
+    app.kubernetes.io/name: checkout
+    app.kubernetes.io/part-of: failcraft
+    dev.failcraft.box: checkout
+    dev.failcraft.kind: checkout
+    dev.failcraft.sim: flashsale
+  name: checkout-env
+  namespace: failcraft-flashsale
+stringData:
+  FAILCRAFT_CONFIG: '{"box_id":"checkout","replica":0,"checkout":{"app_time":{"kind":"log_normal","median_ns":2000000,"sigma":0.5},"db_timeout_ms":5000,"idempotency":true,"per_user_limit_check":"unique_constraint","pool_size":10,"replicas":2,"retry":{"backoff":{"base_ms":50,"cap_ms":500,"kind":"exponential"},"max_attempts":3},"threads_per_replica":8},"store":{"box_id":"pg","strategy":{"kind":"naive_rmw"},"isolation":"read_committed"},"payment":{"box_id":"pay","url":"http://fc-toxiproxy:18080","timeout_ms":2000}}'
+  FAILCRAFT_DSN: postgres://failcraft_app:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@fc-toxiproxy:15432/failcraft?sslmode=disable&application_name=failcraft-checkout
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  labels:
+    app.kubernetes.io/name: pay
+    app.kubernetes.io/part-of: failcraft
+    dev.failcraft.box: pay
+    dev.failcraft.kind: payment
+    dev.failcraft.sim: flashsale
+  name: pay-env
+  namespace: failcraft-flashsale
+stringData:
+  FAILCRAFT_CONFIG: '{"box_id":"pay","latency":{"kind":"log_normal","median_ns":120000000,"sigma":0.4},"fail_prob":0.02,"error_prob":0,"unknown_outcome_prob":0}'
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  labels:
+    app.kubernetes.io/name: pg
+    app.kubernetes.io/part-of: failcraft
+    dev.failcraft.box: pg
+    dev.failcraft.kind: postgres
+    dev.failcraft.sim: flashsale
+  name: pg-env
+  namespace: failcraft-flashsale
+stringData:
+  POSTGRES_DB: failcraft
+  POSTGRES_PASSWORD: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  POSTGRES_USER: failcraft
+---
+apiVersion: v1
+data:
+  f0: '[{"name":"stock_store-pg","listen":"0.0.0.0:15432","upstream":"pg:5432","enabled":true},{"name":"payment_provider-pay","listen":"0.0.0.0:18080","upstream":"pay:8080","enabled":true}]'
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/name: fc-toxiproxy
+    app.kubernetes.io/part-of: failcraft
+    dev.failcraft.box: ""
+    dev.failcraft.kind: toxiproxy
+    dev.failcraft.sim: flashsale
+  name: fc-toxiproxy-files
+  namespace: failcraft-flashsale
+---
+apiVersion: v1
+data:
+  f0: |
+    pid /tmp/nginx.pid;
+    events { worker_connections 4096; }
+    http {
+      access_log off;
+      resolver kube-dns.kube-system.svc.cluster.local valid=1s ipv6=off;
+      upstream checkout {
+        zone checkout 64k;
+        server checkout-pods.failcraft-flashsale.svc.cluster.local:8080 resolve;
+        keepalive 128;
+      }
+      server {
+        listen 8080;
+        location = /fc-health { return 200; }
+        location / {
+          proxy_pass http://checkout;
+          proxy_http_version 1.1;
+          proxy_set_header Connection "";
+          proxy_read_timeout 120s;
+          proxy_next_upstream off;
+          proxy_ignore_client_abort on;
+        }
+      }
+    }
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/name: lb
+    app.kubernetes.io/part-of: failcraft
+    dev.failcraft.box: lb
+    dev.failcraft.kind: load_balancer
+    dev.failcraft.sim: flashsale
+  name: lb-files
+  namespace: failcraft-flashsale
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/name: checkout
+    app.kubernetes.io/part-of: failcraft
+    dev.failcraft.box: checkout
+    dev.failcraft.kind: checkout
+    dev.failcraft.sim: flashsale
+  name: checkout
+  namespace: failcraft-flashsale
+spec:
+  ports:
+  - name: p8080
+    port: 8080
+    targetPort: 8080
+  selector:
+    app.kubernetes.io/name: checkout
+  type: ClusterIP
+status:
+  loadBalancer: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/name: checkout
+    app.kubernetes.io/part-of: failcraft
+    dev.failcraft.box: checkout
+    dev.failcraft.kind: checkout
+    dev.failcraft.sim: flashsale
+  name: checkout-pods
+  namespace: failcraft-flashsale
+spec:
+  clusterIP: None
+  ports:
+  - name: p8080
+    port: 8080
+    targetPort: 8080
+  selector:
+    app.kubernetes.io/name: checkout
+  type: ClusterIP
+status:
+  loadBalancer: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/name: fc-toxiproxy
+    app.kubernetes.io/part-of: failcraft
+    dev.failcraft.box: ""
+    dev.failcraft.kind: toxiproxy
+    dev.failcraft.sim: flashsale
+  name: fc-toxiproxy
+  namespace: failcraft-flashsale
+spec:
+  ports:
+  - name: p8474
+    port: 8474
+    targetPort: 8474
+  - name: p15432
+    port: 15432
+    targetPort: 15432
+  - name: p18080
+    port: 18080
+    targetPort: 18080
+  selector:
+    app.kubernetes.io/name: fc-toxiproxy
+  type: ClusterIP
+status:
+  loadBalancer: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/name: lb
+    app.kubernetes.io/part-of: failcraft
+    dev.failcraft.box: lb
+    dev.failcraft.kind: load_balancer
+    dev.failcraft.sim: flashsale
+  name: lb
+  namespace: failcraft-flashsale
+spec:
+  ports:
+  - name: p8080
+    nodePort: 30080
+    port: 8080
+    targetPort: 8080
+  selector:
+    app.kubernetes.io/name: lb
+  type: NodePort
+status:
+  loadBalancer: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/name: pay
+    app.kubernetes.io/part-of: failcraft
+    dev.failcraft.box: pay
+    dev.failcraft.kind: payment
+    dev.failcraft.sim: flashsale
+  name: pay
+  namespace: failcraft-flashsale
+spec:
+  ports:
+  - name: p8080
+    port: 8080
+    targetPort: 8080
+  selector:
+    app.kubernetes.io/name: pay
+  type: ClusterIP
+status:
+  loadBalancer: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/name: pg
+    app.kubernetes.io/part-of: failcraft
+    dev.failcraft.box: pg
+    dev.failcraft.kind: postgres
+    dev.failcraft.sim: flashsale
+  name: pg
+  namespace: failcraft-flashsale
+spec:
+  ports:
+  - name: p5432
+    port: 5432
+    targetPort: 5432
+  selector:
+    app.kubernetes.io/name: pg
+  type: ClusterIP
+status:
+  loadBalancer: {}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app.kubernetes.io/name: pg
+    app.kubernetes.io/part-of: failcraft
+    dev.failcraft.box: pg
+    dev.failcraft.kind: postgres
+    dev.failcraft.sim: flashsale
+  name: pg
+  namespace: failcraft-flashsale
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pg
+  serviceName: pg
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pg
+        app.kubernetes.io/part-of: failcraft
+        dev.failcraft.box: pg
+        dev.failcraft.kind: postgres
+        dev.failcraft.sim: flashsale
+    spec:
+      containers:
+      - args:
+        - postgres
+        - -c
+        - max_connections=103
+        - -c
+        - superuser_reserved_connections=3
+        envFrom:
+        - secretRef:
+            name: pg-env
+        image: docker.io/library/postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+        imagePullPolicy: IfNotPresent
+        name: main
+        ports:
+        - containerPort: 5432
+        readinessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -h
+            - 127.0.0.1
+            - -U
+            - failcraft
+            - -d
+            - failcraft
+          failureThreshold: 3
+          initialDelaySeconds: 1
+          periodSeconds: 1
+          timeoutSeconds: 3
+        resources:
+          limits:
+            cpu: "4"
+          requests:
+            memory: 144Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            add:
+            - CHOWN
+            - DAC_OVERRIDE
+            - FOWNER
+            - SETGID
+            - SETUID
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - mountPath: /var/lib/postgresql
+          name: pg-data
+  updateStrategy: {}
+  volumeClaimTemplates:
+  - metadata:
+      name: pg-data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 1Gi
+    status: {}
+status:
+  availableReplicas: 0
+  replicas: 0
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: checkout
+    app.kubernetes.io/part-of: failcraft
+    dev.failcraft.box: checkout
+    dev.failcraft.kind: checkout
+    dev.failcraft.sim: flashsale
+  name: checkout
+  namespace: failcraft-flashsale
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: checkout
+  strategy: {}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: checkout
+        app.kubernetes.io/part-of: failcraft
+        dev.failcraft.box: checkout
+        dev.failcraft.kind: checkout
+        dev.failcraft.sim: flashsale
+    spec:
+      containers:
+      - args:
+        - /checkout
+        env:
+        - name: FAILCRAFT_POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        envFrom:
+        - secretRef:
+            name: checkout-env
+        image: failcraft-services:dev
+        imagePullPolicy: Never
+        name: main
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          exec:
+            command:
+            - /checkout
+            - health
+          failureThreshold: 3
+          initialDelaySeconds: 1
+          periodSeconds: 1
+          timeoutSeconds: 3
+        resources:
+          requests:
+            memory: 160Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+      terminationGracePeriodSeconds: 2
+status: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: fc-toxiproxy
+    app.kubernetes.io/part-of: failcraft
+    dev.failcraft.box: ""
+    dev.failcraft.kind: toxiproxy
+    dev.failcraft.sim: flashsale
+  name: fc-toxiproxy
+  namespace: failcraft-flashsale
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fc-toxiproxy
+  strategy: {}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fc-toxiproxy
+        app.kubernetes.io/part-of: failcraft
+        dev.failcraft.box: ""
+        dev.failcraft.kind: toxiproxy
+        dev.failcraft.sim: flashsale
+    spec:
+      containers:
+      - args:
+        - -host=0.0.0.0
+        - -config=/config/toxiproxy.json
+        image: ghcr.io/shopify/toxiproxy:2.13.0@sha256:5d3dae09bc185dcc5ff6cf43abf6062a4a720aff0c4306a471e773acdcd107aa
+        imagePullPolicy: IfNotPresent
+        name: main
+        ports:
+        - containerPort: 8474
+        - containerPort: 15432
+        - containerPort: 18080
+        resources:
+          requests:
+            memory: 32Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - mountPath: /config/toxiproxy.json
+          name: files
+          readOnly: true
+          subPath: f0
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+      terminationGracePeriodSeconds: 2
+      volumes:
+      - configMap:
+          name: fc-toxiproxy-files
+        name: files
+status: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: lb
+    app.kubernetes.io/part-of: failcraft
+    dev.failcraft.box: lb
+    dev.failcraft.kind: load_balancer
+    dev.failcraft.sim: flashsale
+  name: lb
+  namespace: failcraft-flashsale
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: lb
+  strategy: {}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: lb
+        app.kubernetes.io/part-of: failcraft
+        dev.failcraft.box: lb
+        dev.failcraft.kind: load_balancer
+        dev.failcraft.sim: flashsale
+    spec:
+      containers:
+      - image: docker.io/nginxinc/nginx-unprivileged:1.30-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+        imagePullPolicy: IfNotPresent
+        name: main
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - wget -q -O /dev/null http://127.0.0.1:8080/fc-health || exit 1
+          failureThreshold: 3
+          initialDelaySeconds: 1
+          periodSeconds: 1
+          timeoutSeconds: 3
+        resources:
+          requests:
+            memory: 48Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - mountPath: /etc/nginx/nginx.conf
+          name: files
+          readOnly: true
+          subPath: f0
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+      terminationGracePeriodSeconds: 2
+      volumes:
+      - configMap:
+          name: lb-files
+        name: files
+status: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: pay
+    app.kubernetes.io/part-of: failcraft
+    dev.failcraft.box: pay
+    dev.failcraft.kind: payment
+    dev.failcraft.sim: flashsale
+  name: pay
+  namespace: failcraft-flashsale
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pay
+  strategy: {}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pay
+        app.kubernetes.io/part-of: failcraft
+        dev.failcraft.box: pay
+        dev.failcraft.kind: payment
+        dev.failcraft.sim: flashsale
+    spec:
+      containers:
+      - args:
+        - /fakepay
+        envFrom:
+        - secretRef:
+            name: pay-env
+        image: failcraft-services:dev
+        imagePullPolicy: Never
+        name: main
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          exec:
+            command:
+            - /fakepay
+            - health
+          failureThreshold: 3
+          initialDelaySeconds: 1
+          periodSeconds: 1
+          timeoutSeconds: 3
+        resources:
+          requests:
+            memory: 32Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+      terminationGracePeriodSeconds: 2
+status: {}

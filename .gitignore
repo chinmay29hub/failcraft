@@ -1,0 +1,27 @@
+.DS_Store
+target/
+node_modules/
+.next/
+apps/web/out/
+apps/web/lib/engine-version.generated.ts
+packages/engine-wasm/pkg/
+apps/web/public/engine/
+.turbo/
+playwright-report/
+test-results/
+/bin/
+/tmp/
+/apps/web/.vercel/
+/.vercel/
+cli/internal/assets/dist/*
+!cli/internal/assets/dist/README.md
+cli/e2e/measured-ram.json
+
+# built by go build in cli/
+/cli/pin-images
+
+.pnpm-store/
+/dist/
+/dist-engine/
+/.local/
+/cli/cmd/failcraft/failcraft

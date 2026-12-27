@@ -1,0 +1,39 @@
+---
+kind: dns
+title: "DNS / GSLB"
+category: edge
+summary: "Models failover bounded by DNS TTLs and health-check timing, including resolvers that ignore TTLs."
+real_default: "model only"
+real_alternatives: []
+model_only: true
+available_from: "P2c"
+sources:
+  - title: "Research: edge and traffic layer"
+    url: "research/2026-11-29-tech-edge.md"
+  - title: "RFC 1035: domain names, implementation and specification (TTL)"
+    url: "https://www.rfc-editor.org/rfc/rfc1035"
+  - title: "Amazon Route 53: configuring DNS failover"
+    url: "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html"
+---
+
+## What it models
+
+- TTL-bounded failover: clients keep resolving to a dead endpoint until cached records expire.
+- Resolvers that ignore or extend TTLs.
+- Health-check interval multiplied by failure threshold as the detection delay.
+
+## Settings
+
+Planned: record TTL, share of resolvers that ignore TTL, health-check interval, and failure threshold.
+
+## Failure modes
+
+- After a region or origin fails, a share of buyers keeps hitting it until TTLs expire; error rate decays slowly rather than dropping at once.
+- Aggressive health checks flap; lax ones detect late.
+- Failover moves the whole load onto the survivor at once.
+
+## Real mode
+
+Model only. No real implementation exists. Designs containing it run in simulation; the CLI labels them "simulation only" for real mode.
+
+## Sources

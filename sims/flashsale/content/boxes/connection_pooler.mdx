@@ -1,0 +1,45 @@
+---
+kind: connection_pooler
+title: "Connection pooler"
+category: data
+summary: "Multiplexes many client connections onto few database connections, and shows what transaction-mode pooling breaks."
+real_default: "PgBouncer 1.26"
+real_alternatives: ["ProxySQL 3.0 (MySQL)", "PgDog (later)", "RDS Proxy (model only)"]
+model_only: false
+available_from: "P2b"
+sources:
+  - title: "Research: data layer"
+    url: "research/2026-11-29-tech-data.md"
+  - title: "HikariCP: about pool sizing"
+    url: "https://github.com/brettwooldridge/HikariCP/wiki/About-Pool-Sizing"
+  - title: "Shopify: scaling inventory reservations"
+    url: "https://shopify.engineering/scaling-inventory-reservations"
+---
+
+## What it models
+
+- Pool wait: clients queue when all server connections are busy.
+- Transaction-mode breakages: `SET`, SQL-level `PREPARE`, session advisory locks, `LISTEN` and temp tables do not survive (protocol-level prepared statements work since PgBouncer 1.21).
+- Connection pinning, which disables multiplexing (RDS Proxy; ProxySQL user variables).
+
+## Settings
+
+- `flavor`: pooler implementation (`pgbouncer` for `postgres` or `yugabyte`, `proxysql` for `mysql` or `tidb`, or `rds_proxy` for `postgres` or `mysql`)
+- `mode`: pooling mode: `session` (keeps one server connection per client for the run) or `transaction` (takes a server connection at the first statement and returns it at commit or abort; breaks session advisory locks)
+- `pool_size`: server connections opened lazily against the upstream database's `max_connections` (u32, connections)
+- `max_client_conn`: client connection gate above which callers receive `too_many_clients` (u32, connections)
+- `pin_prob`: per-transaction probability that `proxysql` or `rds_proxy` pins a client connection to its server connection for the rest of the run; must be `0` for `pgbouncer` (f64, 0 to 1)
+
+Links via `upstream` to one SQL store (`postgres`, `mysql`, or `distributed_sql`).
+
+## Failure modes
+
+- Session advisory locks leak across clients in transaction mode, so a lock strategy silently stops working.
+- Pinning makes the pooler a passthrough and connection exhaustion returns.
+- Too-small pools just move the queue from the database to the pooler. Shopify found the real inventory bottleneck was DB connections.
+
+## Real mode
+
+Default: **PgBouncer 1.26** (`edoburu/pgbouncer` image). Alternatives: ProxySQL 3.0 for the MySQL path; PgDog later. RDS Proxy is model only. PgCat (abandoned) and Supavisor are skipped. Included in the 1 to 1.5 GB Postgres, PgBouncer, Valkey and app estimate. Runs on all targets.
+
+## Sources

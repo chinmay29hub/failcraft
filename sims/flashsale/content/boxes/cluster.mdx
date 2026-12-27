@@ -1,0 +1,48 @@
+---
+kind: cluster
+title: "Cluster / nodes"
+category: kubernetes
+summary: "Provides allocatable capacity for pods, and shows Pending pods and node-autoscaling lead time when capacity runs out."
+real_default: "kind v0.33"
+real_alternatives: ["k3d v5.9", "OrbStack", "Docker Desktop", "Rancher Desktop", "Colima", "minikube"]
+model_only: false
+available_from: "P2d"
+sources:
+  - title: "Research: compute, orchestration, resilience"
+    url: "research/2026-11-29-tech-compute.md"
+  - title: "kind: ingress and cloud-provider-kind"
+    url: "https://kind.sigs.k8s.io/docs/user/ingress/"
+  - title: "k3s packaged components"
+    url: "https://docs.k3s.io/installation/packaged-components"
+  - title: "OrbStack Kubernetes"
+    url: "https://docs.orbstack.dev/kubernetes/"
+---
+
+## What it models
+
+- Allocatable CPU and memory per node; pods that do not fit stay Pending.
+- Node autoscaling lead time: Karpenter about 45 to 90 s per node, Cluster Autoscaler 3 to 5 min (vendor figures).
+
+## Settings
+
+- `nodes`: initial cluster node count (default `3`, u32, nodes)
+- `node_cpu_millis`: allocatable CPU capacity per node (default `4000`, u32, millicores)
+- `node_memory_mib`: allocatable memory capacity per node (default `16384`, u32, MiB)
+- `node_autoscaler`: optional node scaler (`none`, `cluster_autoscaler` with `provision_time` / `max_nodes`, or `karpenter` with `provision_time` / `max_nodes`; defaults to `none`)
+
+## Failure modes
+
+- Scale-out requests produce Pending pods; capacity arrives after the lead time, long after a spike peaks.
+- Pods without resource requests make HPA inert (see the autoscaler box).
+
+## Real mode
+
+Default: **kind v0.33** with cloud-provider-kind and metrics-server (upstream fidelity; Docker Desktop's Kubernetes uses kind). The CLI auto-creates it. Alternatives: k3d v5.9 (lower RAM, bundles Traefik, servicelb and metrics-server, less upstream-faithful); bring-your-own OrbStack (proprietary), Docker Desktop, Rancher Desktop, Colima, minikube.
+
+- Node autoscalers (Karpenter, Cluster Autoscaler) are model only; real mode imitates them with fixed nodes plus ResourceQuota, producing Pending pods.
+- kind LoadBalancer services need cloud-provider-kind (sudo on macOS and WSL2). k3d and Rancher Desktop have ServiceLB. The CLI default is port-forward or NodePort.
+- Ingress goes through Gateway API (ingress-nginx is retired).
+- Preflight checks: metrics API (`kubectl top`), LoadBalancer or Gateway available, default StorageClass, allocatable RAM, cgroup v2.
+- RAM (estimates): Docker VM 1 to 2 GB plus 3-node kind 1 to 1.5 GB. Kubernetes target only.
+
+## Sources

@@ -1,0 +1,61 @@
+---
+kind: cache_kv
+title: "Cache / KV store"
+category: data
+summary: "In-memory key-value store used as a cache or as a fast stock store, with single-threaded execution and replication loss modelled."
+real_default: "Valkey 9.1"
+real_alternatives: ["Redis 8.x", "Memcached (page cache only)", "Dragonfly (opt-in, later)", "Garnet (later)"]
+model_only: false
+available_from: "P2b"
+sources:
+  - title: "Research: data layer"
+    url: "research/2026-11-29-tech-data.md"
+  - title: "Research: messaging (locks)"
+    url: "research/2026-11-29-tech-messaging.md"
+  - title: "Valkey 9.1 release"
+    url: "https://valkey.io/blog/valkey-9-1-delivers-improvements-in-security-performance-and-more/"
+  - title: "Redis licenses"
+    url: "https://redis.io/legal/licenses/"
+  - title: "Kleppmann: how to do distributed locking"
+    url: "https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html"
+  - title: "Memcache leases paper, NSDI 2013"
+    url: "https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf"
+---
+
+## What it models
+
+- Single-threaded command execution: a slow Lua script stalls every client.
+- A hot key on one cluster slot (one SKU is one slot).
+- Async replication: a failover loses acknowledged decrements (`WAIT` narrows the window only).
+- Eviction can delete stock keys.
+- Memcached `decr` clamps at 0, so "got the last unit" and "sold out" are indistinguishable. That is why stock does not belong in Memcached.
+- Stock-store role (Lua reservation) or cache role, with cache-stampede protection (leases, XFetch) as a scenario toggle.
+- Locks as strategy: Redis `SET NX PX`. Redlock is unsafe for correctness (Kleppmann): a GC pause plus expiry and no fencing token. Etcd revisions as fencing tokens come later.
+
+## Settings
+
+- `flavor`: key-value engine (`valkey`, `redis`, or `memcached`)
+- `cmd_time`: single-threaded server time per command such as `DECR`, `INCR`, or `SET NX PX` (`Dist`, ns)
+- `script_time`: single-threaded server time per Lua script (`lua_reservation` or lock release), blocking all other commands behind it (`Dist`, ns)
+- `strategy`: stock strategy executed when this box plays `stock_store` (constrained by the capability matrix):
+  - `lua_reservation`: atomic Lua decrement (`valkey` and `redis` only)
+  - `kv_decr`: `DECR` followed by compensating `INCR` on `valkey` or `redis`, or clamping `decr` on `memcached`. `on_zero` (`success` by default, or `sold_out`) is Memcached's reading of a reply of 0: `success` treats it as a sale, so every buyer after the last unit wins too (oversells); `sold_out` refuses it, so the buyer of the last unit is turned away (undersells by one unit). Valkey and Redis go negative and reject `sold_out`
+- `replication`: optional replication mode (defaults to `none`):
+  - `none`: primary only, no replication
+  - `async`: asynchronous replication to `replicas` (u32, 1 to 8 followers) with delay `lag` (`Dist`, ns); a `failover` fault promotes replica 0 and loses unapplied writes
+  - `sync`: like Redis `WAIT`: a stock write replies after one `lag` sample (the server is not blocked), and the replicas hold the write when it is acked, so a `failover` loses no acked write
+
+A `cache_kv` stock store pairs with an `order_store` or `queue_producer` link from the caller for order writes, and can also play `lock_backend` for `redis_lock`.
+
+## Failure modes
+
+- Cache and DB drift (dual writes) gives oversell or undersell; the reconciler repairs it.
+- Failover loses acknowledged writes, so confirmed orders exceed stock.
+- Lock expiry mid-critical-section produces double ownership.
+- Expiry stampede (memcache leases reduced one workload from 17K to 1.3K QPS).
+
+## Real mode
+
+Default: **Valkey 9.1** (BSD-3). Redis 8.x runs in the same box with an alternate image (tri-licensed including AGPLv3, which is OSI; Redis 7.4 to 7.8 are RSAL/SSPL only, so pin 8.0 or later). Memcached for page caching only. Dragonfly is opt-in later (source-available licence since v2.1, 2026-11). Valkey runs on all targets.
+
+## Sources

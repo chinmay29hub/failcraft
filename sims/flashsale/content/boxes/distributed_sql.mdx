@@ -1,0 +1,65 @@
+---
+kind: distributed_sql
+title: "Distributed SQL"
+category: data
+summary: "Horizontally scaled SQL where a hot row still lands on one Raft leader or shard."
+real_default: "YugabyteDB"
+real_alternatives: ["TiDB", "Vitess (opt-in)", "CockroachDB single-node (opt-in)"]
+model_only: false
+available_from: "P2b"
+sources:
+  - title: "Research: data layer"
+    url: "research/2026-11-29-tech-data.md"
+  - title: "Slack: scaling datastores with Vitess"
+    url: "https://slack.engineering/scaling-datastores-at-slack-with-vitess/"
+  - title: "Flipkart on TiDB"
+    url: "https://www.pingcap.com/case-study/flipkart-transforming-database-management-and-reducing-complexity-with-tidb/"
+  - title: "Aurora DSQL SQLAlchemy dialect guide"
+    url: "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/SECTION_program-with-dsql-dialect-for-sqlalchemy.html"
+---
+
+## What it models
+
+- A hot row sits on one Raft leader (TiDB, Yugabyte) or one shard (Vitess); sharding does not help a single hot row.
+- YugabyteDB: wait-on-conflict by default; READ COMMITTED needs a flag, otherwise it silently runs snapshot and returns 40001; statement retries can exhaust on hot rows.
+- TiDB: hot Raft leader, write conflicts, dependency on the PD timestamp service.
+- Vitess: hot-row protection (5 concurrent, 20 queued per row, 1,000 total) and transaction-pool exhaustion.
+- CockroachDB: SERIALIZABLE with mandatory client retries.
+- Flavors in the model: `yugabyte`, `tidb`, `vitess` (MySQL rules; a row that already has 25 transactions, or a tablet with 1,000 waiting in total, rejects the next with `hot_row_protection`; the flow engine truncates the row's lock queue at 25), `cockroachdb` (serializable only), `aurora` (Postgres rules, plus one reader with a uniform 0 to 100 ms lag and a `failover` fault that takes the writer down for a uniform 30 to 60 s; the flow engine uses the 45 s mean), `aurora_dsql` (repeatable read only; optimistic: statements take no row locks and read the transaction's snapshot, and a write aborts at commit with `40001` when its stock row committed since the snapshot, which the checkout retries), `spanner` (serializable; `commit_wait` extends every commit while locks are held).
+- Model only: Aurora (replica lag under 100 ms, failover 30 to 60 s), Aurora DSQL (optimistic, no row locks, so retry amplification on hot rows), AlloyDB, Spanner (commit-wait). The exact engine models Aurora DSQL's optimistic commit conflicts (abort at commit, no lock waits); the flow engine has no DSQL conflict approximation yet, so Aurora DSQL contention is only visible on the exact engine.
+
+## Settings
+
+- `flavor`: distributed SQL engine and dialect rules:
+  - `yugabyte`: PostgreSQL-compatible Raft store with `read_committed_enabled` (bool; when `false`, `read_committed` silently runs as `repeatable_read` and raises 40001 on conflict)
+  - `tidb`: MySQL-compatible Raft store with current reads at `repeatable_read` and shared timestamp-oracle latency `tso_time` (`Dist`, ns) on each transaction's first statement
+- `isolation`: transaction isolation level: `read_committed`, `repeatable_read`, or `serializable` (`tidb` supports `read_committed` and `repeatable_read` only; `yugabyte` models `serializable` as `repeatable_read`)
+- `max_connections`: connection gate across the store (u32, connections)
+- `nodes`: number of cluster nodes across which rows and orders are partitioned (u32, 1 to 1024 nodes)
+- `cores_per_node`: FIFO CPU cores per node for statement and commit work (u32, cores per node)
+- `stmt_time`: CPU time per SQL statement (`Dist`, ns)
+- `commit_time`: CPU time per commit before Raft replication (`Dist`, ns)
+- `raft_rtt`: Raft round-trip wait held after commit while holding the row lock (`Dist`, ns)
+- `strategy`: stock strategy (constrained by the capability matrix):
+  - `naive_rmw`: unlocked read, app round trip, then write
+  - `select_for_update`: `FOR UPDATE` row lock held across the app round trip
+  - `optimistic`: version check with `max_retries` (u32, retries)
+  - `conditional_update`: atomic `UPDATE ... WHERE stock >= 1`
+  - `group_commit`: coalescing writer batching up to `max_batch` (u32, 1 to 4096 requests) or `max_wait_us` (u32, microseconds)
+  - `row_per_unit`: one row per unit using `SKIP LOCKED` (`yugabyte` only) with `on_empty` (`sold_out` or `wait_locked`)
+  - `bucketed`: sharded across `buckets` (u32, 1 to 1024 buckets) with up to `probes` (u32, 1 to `buckets` probes) per attempt
+  - `redis_lock`: distributed lock on a `lock_backend` `cache_kv` with `ttl_ms` (u32, ms) and `fencing` (bool)
+
+## Failure modes
+
+- Conflict retries amplify load on a single hot SKU.
+- Raft leader or shard saturation despite spare nodes elsewhere.
+- Timestamp-service stalls delay all transactions.
+
+## Real mode
+
+Default: **YugabyteDB** (PostgreSQL-compatible). Alternative: **TiDB** (MySQL-compatible; Flipkart BBD). Vitess (amd64-only images, over 4 GB RAM) and CockroachDB (source-available since 24.3; single-node is unthrottled, multi-node without a licence key is throttled after 7 days) are opt-in. Aurora, Aurora DSQL, AlloyDB and Spanner are model only.
+
+RAM (estimates): Yugabyte about 2 GB per node; TiDB minimum cluster 2 to 4 GB (official recommendation 10 GiB). On a 16 GB laptop run one distributed SQL at a time.
+
+## Sources

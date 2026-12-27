@@ -1,0 +1,43 @@
+---
+kind: reconciler
+title: "Reconciler"
+category: services
+summary: "Periodically repairs cache-to-database drift and payment-to-order mismatches."
+real_default: "Failcraft service"
+real_alternatives: []
+model_only: false
+available_from: "P2b"
+sources:
+  - title: "Research notes: Alibaba Cloud reference flash-sale design"
+    url: "research/2026-11-29-research-notes.md"
+  - title: "Alibaba Cloud: flash sales on ApsaraDB for Redis"
+    url: "https://www.alibabacloud.com/help/en/redis/use-cases/use-apsaradb-for-redis-to-build-a-business-system-that-can-handle-flash-sales"
+---
+
+## What it models
+
+- Repairs cache to database drift (for example Redis stock versus the order store).
+- Repairs payment to order mismatches (captured with no order; order with no capture).
+- Schedule versus drift window: how long the system stays wrong between runs.
+- The Alibaba Cloud reference design includes a periodic reconcile after the worker writes the DB.
+
+## Settings
+
+- `interval_ms`: period between reconciliation runs (u32, ms)
+- `repair_stock`: resets drifted `cache_kv` stock keys to initial stock minus live (pending and confirmed) orders on the order store (bool)
+- `repair_payments`: queries unsettled pending orders and cancelled orders with unrefunded captures at the payment provider, then confirms, cancels and restores, or refunds as needed (bool)
+- `settle_after_ms`: minimum age before a pending order is treated as stuck and checked by `repair_payments` (u32, ms)
+
+Connects via `order_store` to the SQL order store, and optionally `stock_store` to `cache_kv` and `payment_provider` to `payment`.
+
+## Failure modes
+
+- Long intervals leave oversell, undersell or orphaned captures visible for a long window.
+- It can overwrite correct state if its source of truth is wrong.
+- Heavy scans compete with checkout for the database.
+
+## Real mode
+
+Default: the Failcraft reconciler service (Go). No alternatives. Runs on all targets.
+
+## Sources

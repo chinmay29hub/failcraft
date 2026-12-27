@@ -1,0 +1,40 @@
+---
+kind: gateway
+title: "Gateway"
+category: kubernetes
+summary: "Kubernetes Gateway API routing and retries in front of services."
+real_default: "Envoy Gateway 1.10"
+real_alternatives: ["Traefik", "NGINX Gateway Fabric 2.9"]
+model_only: false
+available_from: "P2d"
+sources:
+  - title: "Research: edge and traffic layer"
+    url: "research/2026-11-29-tech-edge.md"
+  - title: "Kubernetes: ingress-nginx retirement"
+    url: "https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/"
+  - title: "Envoy Gateway rate limiting"
+    url: "https://gateway.envoyproxy.io/docs/concepts/rate-limiting/"
+---
+
+## What it models
+
+- Gateway API routing (HTTPRoute).
+- Retries, which are standard in HTTPRoute as of Gateway API v1.7.0 (2026-10).
+- Rate limiting, caching and circuit breaking are still vendor-specific policies in Gateway API.
+
+## Settings
+
+- `tech` (optional, `envoy_gateway` default or `traefik`): the real gateway for Kubernetes real mode, so the Kubernetes target installs that controller for the `gateway` box. The model ignores it: both behave the same here. NGINX Gateway Fabric is in the catalogue as out of scope, so `tech` rejects it.
+- `timeout_ms`: overall downstream request deadline at the gateway (default `3000`, u32, ms)
+- `retry`: HTTPRoute retry policy (`retries` default `2`, `per_try_timeout_ms` default `500`, and `backoff` default `none` / `fixed` / `exponential` / `full_jitter`)
+
+## Failure modes
+
+- Gateway retries stack with client and mesh retries and multiply load (1 retry per hop gives 8x at depth 3, per Uber's 2026 write-up).
+- Retrying non-idempotent requests duplicates work unless checkout idempotency is on.
+
+## Real mode
+
+Default: **Envoy Gateway 1.10** (Apache-2.0; local and global rate limit via `envoyproxy/ratelimit` plus Redis). Alternatives: Traefik, NGINX Gateway Fabric 2.9. Ingress goes through Gateway API because ingress-nginx is retired (announced 2025-11-11, repository archived 2026-03). On Docker, the load balancer box (APISIX 3.21 in standalone compose mode) plays the gateway role (APISIX is the research's default API gateway for Docker; the load balancer page lists it as an alternative). Kubernetes path RAM is estimated at 1.5 to 2.5 GB before the app. Cilium gateway is skipped (too heavy for a laptop).
+
+## Sources

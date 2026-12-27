@@ -1,0 +1,10 @@
+[package]
+name = "failcraft-sim-toy"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+failcraft-engine-core = { path = "../../../engine/core" }
+failcraft-schema = { path = "../../../schema" }
+serde_json.workspace = true

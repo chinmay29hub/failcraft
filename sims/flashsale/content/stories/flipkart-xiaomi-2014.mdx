@@ -1,0 +1,43 @@
+---
+slug: flipkart-xiaomi-2014
+title: "Flipkart and Xiaomi Mi3, 2014: sold out in seconds, and the clock problem"
+company: Flipkart
+year: 2014
+summary: "A reported 2.4 second sell-out for the Xiaomi Mi3 shows why a client-side countdown cannot decide when a sale starts."
+presets: [04-conditional-update]
+scenario: null
+tags: [clock-skew, flash-sale, inventory, fairness]
+sources: []
+verified: false
+---
+
+## What happened
+
+**Unverified.** This page rests on secondary reports only. The research notes mark it as a secondary source and record no primary URL, so no link is given here and the figures below should be treated as reported, not confirmed.
+
+Flipkart sold the Xiaomi Mi3 in flash sales in 2014. Reports say about 20,000 units sold out in roughly 2.4 seconds, and more than 300,000 people had registered. The reports also describe a client-side countdown clock whose time did not agree with the server's.
+
+## Why it broke
+
+Two mechanisms matter, and neither depends on Flipkart's internals.
+
+**Demand versus stock.** With registrations roughly fifteen times the stock, the whole sale is decided in the first moments. Whatever the system does on the first requests decides who wins.
+
+**Clock skew.** If the page counts down using the visitor's own clock, some browsers believe the sale has started before others, and before the server does. Winners are decided by clock error and network luck rather than by order of arrival. The robust pattern is a server-authoritative start time, so the server alone decides when a sale is open.
+
+## How they fixed it
+
+Nothing is confirmed in the sources available here. Common industry remedies for these two problems are server-side start times, admission control in front of stock, and registration or draw models. Failcraft presents them as patterns, not as documented Flipkart changes.
+
+## Reproduce it in Failcraft
+
+- Start from `04-conditional-update`, the simplest correct baseline, so that no oversell hides the timing effect.
+- On the Buyers box, set demand to about fifteen times stock (registrations were reportedly about that multiple), enable client clock skew and refresh storms, and compare outcomes with skew off.
+- Watch time to sell out, rejected early requests, and how winners distribute across buyers with different skew.
+- Then try `09-waiting-room` or `10-lottery`, presets that come from other stories, to decouple speed of click from winning.
+
+## Sources
+
+- No primary source URL is recorded in the research for this story. The figures come from secondary reports and are unverified.
+
+> Failcraft is not affiliated with Flipkart. This page summarises public sources; it is not a reproduction of Flipkart's systems.

@@ -1,0 +1,51 @@
+---
+kind: waiting_room
+title: "Waiting room"
+category: edge
+summary: "Admits buyers to the sale at a controlled rate using a chosen fairness mode, protecting the checkout path behind it."
+real_default: "Failcraft service (OpenResty or small service + Valkey)"
+real_alternatives: []
+model_only: false
+available_from: "P2c"
+sources:
+  - title: "Research: edge and traffic layer"
+    url: "research/2026-11-29-tech-edge.md"
+  - title: "Cloudflare: how Waiting Room queues"
+    url: "https://blog.cloudflare.com/how-waiting-room-queues/"
+  - title: "Queue-it: first in first out vs randomization"
+    url: "https://queue-it.com/blog/first-in-first-out-randomization/"
+  - title: "Shopify: scriptable load balancers, part I"
+    url: "https://shopify.engineering/surviving-flashes-of-high-write-traffic-using-scriptable-load-balancers-part-i"
+---
+
+## What it models
+
+- Fairness modes: FIFO, random, fair timestamp (stateless, signed cookie), and shuffled pre-queue (randomised order at the start, then FIFO).
+- Live outflow rate (admission rate into the protected path).
+- Session expiry for admitted users.
+- Overshoot caused by stale global state, as in per-datacentre slot budgets (Cloudflare design).
+- Preset 9 compares Shopify's random-polling unfairness with the fair timestamp queue (Shopify / Kylie Cosmetics 2016).
+
+## Settings
+
+- `mode` (`fifo`, `random`, `fair_timestamp`, `shuffled_prequeue`): queue and admission fairness mode (`shuffled_prequeue` requires `scenario.sale`).
+- `outflow_per_s` (u32, users/s, `1..=1_000_000`): admission outflow budget per second.
+- `max_active` (optional u32, `> 0`): concurrent active-session cap inside checkout.
+- `session_ms` (u32, ms, `> 0`): admitted session TTL before re-queueing.
+- `poll_ms` (u32, ms, `>= 100`): client polling interval in `fair_timestamp` and `random`.
+- `datacenters` (u32, `1..=64`): regional admission nodes with per-DC `max_active` views.
+- `sync_ms` (u32, ms, `> 0`): global active-session sync interval across datacenters.
+- `verify_at_checkout` (bool): checkout rejects requests lacking a valid room session.
+
+## Failure modes
+
+- Random polling is lottery-like and unfair (the `fairness` check drops).
+- Admission rate above the checkout's capacity just moves the overload behind the room.
+- Stale global counters overshoot the admitted limit.
+- Admitted sessions that expire while a buyer is paying force re-queueing.
+
+## Real mode
+
+Default: Failcraft's own implementation: OpenResty or a small service with a Valkey sorted set, a token bucket and a signed admission cookie. No mature open-source waiting room exists (AWS Virtual Waiting Room was archived in 2025-11). No alternatives. Lean edge RAM is estimated at 0.6 to 0.9 GB.
+
+## Sources

@@ -1,0 +1,45 @@
+---
+slug: ticketmaster-eras-2022
+title: "Ticketmaster Eras Tour presale, 2022: bots, codes and a 3.5 billion request spike"
+company: Ticketmaster
+year: 2022
+summary: "Ticketmaster attributed the 3.5 billion requests (4x its previous peak) largely to bots and fans without codes."
+presets: [10-lottery, 09-waiting-room]
+scenario: null
+tags: [bots, waiting-room, lottery, fairness, flash-sale, queueing]
+sources:
+  - title: "Taylor Swift | The Eras Tour Onsale Explained (Ticketmaster)"
+    url: "https://business.ticketmaster.com/press-release/taylor-swift-the-eras-tour-onsale-explained/"
+    kind: primary
+verified: false
+---
+
+## What happened
+
+Ticketmaster reported 3.5 billion total system requests during the Eras Tour presale, four times its previous peak. The research also notes bots. Access was meant to be controlled with Verified Fan codes.
+
+**Unverified:** the research also records a 10-minute purchase hold for Ticketmaster, listed against the same primary source. Failcraft has not confirmed the hold on the cited page, so treat it as reported, not confirmed. That is why the page is marked as having unverified claims.
+
+## Why it broke
+
+The request count reached four times the previous peak, and bots were part of the problem. Verified Fan codes were the access-control design meant to cope with that demand.
+
+Failcraft's reading, not Ticketmaster's: gating who may enter helps only if the gate can itself survive the heaviest load. If code validation and login sit in front of everything, that path becomes the thing under attack, and a request spike at the gate hurts everyone.
+
+## How they fixed it
+
+The research records the numbers and the Verified Fan design, not a list of later engineering changes, so this page does not describe any. The public page is an explanation of the onsale rather than an engineering write-up.
+
+The reported 10-minute hold is a separate lever: a short reservation window returns unpaid stock to the pool quickly.
+
+## Reproduce it in Failcraft
+
+- Start with `10-lottery` (lottery or draw plus invite tokens and a bot filter). Set demand many times the stock and raise the bot share on the Bots box. Watch bots ignoring per-user limits and whether filtering before the draw protects real buyers.
+- Switch to `09-waiting-room` and try FIFO against random and the shuffled pre-queue. Watch admission rate and who gets in.
+- Make the token or code check slow and see the admission path become the bottleneck.
+
+## Sources
+
+- [Taylor Swift | The Eras Tour Onsale Explained](https://business.ticketmaster.com/press-release/taylor-swift-the-eras-tour-onsale-explained/) (primary; the 10-minute hold is unverified against it)
+
+> Failcraft is not affiliated with Ticketmaster. This page summarises public sources; it is not a reproduction of Ticketmaster's systems.

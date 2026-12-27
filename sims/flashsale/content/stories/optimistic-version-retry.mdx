@@ -1,0 +1,44 @@
+---
+slug: optimistic-version-retry
+title: "Optimistic version column: correct, until the retries pile up"
+company: Industry pattern
+year: null
+summary: "Checkout writes only if the row version is unchanged and retries when it loses; no unit oversells, but on one hot row most work is wasted retries."
+presets: [03-optimistic-retry]
+scenario: null
+tags: [optimistic-locking, retries, hot-row, contention, backoff]
+sources: []
+verified: false
+---
+
+## What happened
+
+This page is a design pattern, not a single documented incident, and the research notes list no first-party source for it, so it carries no date and is marked unverified. The research describes the failure as a retry storm on a hot row.
+
+## Why it broke
+
+Optimistic locking skips the row lock. Checkout reads the stock and its version number, then writes back only if the version is still the same. If another checkout got there first, the write changes nothing and checkout must start over.
+
+With a few buyers this is cheap. In a flash sale, hundreds of buyers read the same version at the same moment. One wins, the rest lose and retry, and the next round repeats it. Every lost round costs a database read, a write and a retry delay, so the sale spends most of its capacity redoing work.
+
+It stays correct. Losing a race never double-sells a unit. The damage is time: buyers wait through repeated attempts.
+
+## How they fixed it
+
+The common answers are to cap the retries, add exponential backoff with jitter so retries spread out, or stop competing for one row: use a single atomic conditional update (preset 04), batch the writes (preset 05), or split the stock (presets 06 and 07).
+
+## Reproduce it in Failcraft
+
+Run `03-optimistic-retry` on the default scenario: 2,000 buyers spike over 2 seconds for 500 units, seed 42. The engine run produced these numbers:
+
+- Oversold: 0. All 500 units confirmed, so the check passes.
+- Buyer latency is the cost: median 5.36 s, p95 5.74 s, p99 5.75 s.
+- Fairness 96.4 percent, 11,934 events processed.
+
+The design allows 5 optimistic retries in Postgres and 3 checkout attempts with 50 to 500 ms exponential backoff. Changing `max_retries` on the Postgres box trades fairness for time. With 0 retries the median is 3.32 s but fairness drops to 63.4 percent; with 1 it is 4.30 s and 81.6 percent; with 5 it is 5.36 s and 96.4 percent; with 20 it is 5.52 s and 95.6 percent. Compare against `04-conditional-update` on the same buyers: also 0 oversold, median 3.58 s, fairness 98.6 percent, with no retry loop.
+
+## Sources
+
+No URL source exists for this item in the research notes. The explanation above is general reasoning, not a documented incident.
+
+> Failcraft is not affiliated with any company named on this page. This page summarises general engineering practice; it is not a reproduction of any company's systems.

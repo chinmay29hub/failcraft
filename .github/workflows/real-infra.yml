@@ -1,0 +1,155 @@
+name: real-infra
+
+# Heavy, manual only: runs real containers. Pick which suite in the Run workflow dialog.
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Which suite to run
+        type: choice
+        options: [both, real-mode, catalogue-real]
+        default: both
+
+permissions:
+  contents: read
+
+jobs:
+  # Manual (spec §9): fails when a preset's key effect stops reproducing on real containers.
+  real-mode:
+    if: inputs.suite != 'catalogue-real'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
+        with:
+          targets: wasm32-unknown-unknown, wasm32-wasip1
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Resolve wasm-bindgen version
+        id: wb
+        run: echo "version=$(awk '/^name = "wasm-bindgen"$/ {f=1; next} f && /^version = / {gsub(/"/,"",$3); print $3; exit}' Cargo.lock)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache wasm-bindgen-cli
+        id: wb-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-cli-${{ runner.os }}-${{ steps.wb.outputs.version }}
+
+      - name: Install wasm-bindgen-cli
+        if: steps.wb-cache.outputs.cache-hit != 'true'
+        env:
+          WB: ${{ steps.wb.outputs.version }}
+        run: cargo install wasm-bindgen-cli --locked --version "$WB"
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: |
+            cli/go.sum
+            services/go.sum
+
+      - name: Restore accuracy history
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/nightly/accuracy-history.jsonl
+          key: accuracy-history-${{ github.run_id }}
+          restore-keys: accuracy-history-
+
+      - run: make cli-assets services-image go-integration nightly-real NIGHTLY_DIR="${{ runner.temp }}/nightly"
+
+      - name: Publish accuracy summary
+        if: always()
+        run: |
+          summary="${{ runner.temp }}/nightly/summary.md"
+          if [ -f "$summary" ]; then cat "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Save accuracy history
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/nightly/accuracy-history.jsonl
+          key: accuracy-history-${{ github.run_id }}
+
+      - name: Upload accuracy files
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: accuracy-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/nightly/
+            !${{ runner.temp }}/nightly/home/
+          retention-days: 90
+
+  # Manual: the P9 catalogue's conformance cases that have a real implementation (testdata/conformance/flashsale-catalogue.json,
+  # selected by Design.Unsupported) plus the distributed SQL swaps. Heavy designs (distributed SQL, Kafka) are included
+  # (FAILCRAFT_E2E_HEAVY=1); Vitess needs amd64 (native here). One stack at a time.
+  catalogue-real:
+    if: inputs.suite != 'real-mode'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      FAILCRAFT_E2E_HEAVY: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
+        with:
+          targets: wasm32-unknown-unknown, wasm32-wasip1
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Resolve wasm-bindgen version
+        id: wb
+        run: echo "version=$(awk '/^name = "wasm-bindgen"$/ {f=1; next} f && /^version = / {gsub(/"/,"",$3); print $3; exit}' Cargo.lock)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache wasm-bindgen-cli
+        id: wb-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-cli-${{ runner.os }}-${{ steps.wb.outputs.version }}
+
+      - name: Install wasm-bindgen-cli
+        if: steps.wb-cache.outputs.cache-hit != 'true'
+        env:
+          WB: ${{ steps.wb.outputs.version }}
+        run: cargo install wasm-bindgen-cli --locked --version "$WB"
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: |
+            cli/go.sum
+            services/go.sum
+
+      - name: Catalogue conformance and distributed SQL swaps on real infrastructure
+        run: |
+          make cli-assets patroni-image services-image
+          cd cli && go test -tags e2e -count=1 -timeout 110m -v \
+            -run 'TestCatalogueConformanceOnRealInfra|TestTiDBPreset4Swap|TestVitessPreset4Swap|TestYugabytePreset4Swap|TestCockroach' ./e2e/...

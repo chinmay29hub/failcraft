@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "sim": "flashsale",
+  "id": "published",
+  "name": "Published defaults",
+  "source": "published",
+  "created": "2026-11-29T00:00:00Z",
+  "components": [
+    {
+      "kind": "postgres",
+      "stmt_time": {
+        "kind": "exponential",
+        "mean_ns": 300000
+      },
+      "commit_time": {
+        "kind": "exponential",
+        "mean_ns": 1000000
+      },
+      "method": "Failcraft defaults: no cited benchmark states these numbers yet.",
+      "sources": [
+        {
+          "title": "PostgreSQL: transaction isolation",
+          "url": "https://www.postgresql.org/docs/current/transaction-iso.html"
+        },
+        {
+          "title": "Research: data layer",
+          "url": "research/2026-11-29-tech-data.md"
+        },
+        {
+          "title": "PostgreSQL 19 released",
+          "url": "https://www.postgresql.org/about/news/postgresql-19-released-3449/"
+        },
+        {
+          "title": "Shopify: scaling inventory reservations",
+          "url": "https://shopify.engineering/scaling-inventory-reservations"
+        },
+        {
+          "title": "Alibaba AliSQL 5.6.32 changes",
+          "url": "https://github.com/alibaba/AliSQL/wiki/Changes-in-AliSQL-5.6.32-(2016-10-14)"
+        }
+      ]
+    }
+  ]
+}
