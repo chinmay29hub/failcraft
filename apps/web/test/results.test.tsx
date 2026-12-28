@@ -203,7 +203,7 @@ test("a polite status announces that the run finished and what the checks found"
   });
   expect(status).toHaveTextContent(/^$/);
   act(() => store.getState().runDone(run.summary, { jumpToEnd: true }, "r2"));
-  expect(status).toHaveTextContent("Run finished: 1 failing, 1 warning, 1 passing.");
+  expect(status).toHaveTextContent("Run finished: 1 failing, 2 warning, 1 passing.");
 });
 
 test("loading a finished run announces nothing", () => {

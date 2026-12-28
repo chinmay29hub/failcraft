@@ -67,17 +67,20 @@ fn p07_bucketed_false_sold_out_and_its_fix() {
 }
 
 #[test]
-fn p08_redis_queue_passes_every_check_and_answers_fastest() {
-    // Patch pay.fail_prob = 0.0 per Ruling P2b-19 so the 20 us D3 Restore->INCR window doesn't trip
-    // a spurious 1-unit Undersold under seed 42; 08-redis-queue.json remains intact.
-    let (_, s8) = go(
-        "08-redis-queue",
-        "alibaba-2012-mini",
-        &[("/boxes/8/fail_prob", json!(0.0))],
-    );
+fn p08_redis_queue_answers_fastest_but_false_sold_outs() {
+    // The preset as shipped (pay.fail_prob = 0.02): a payment failure returns a unit through the
+    // Restore->INCR window, and buyers arriving in that window are told sold out while the unit
+    // is in flight. That Undersold FAIL is the preset's documented trade-off (the scenarios page
+    // says to expect it); every other check passes. (This test used to patch fail_prob to 0 and
+    // assert all-pass, which disagreed with the live preset.)
+    let (_, s8) = go("08-redis-queue", "alibaba-2012-mini", &[]);
     let (_, s4) = go("04-conditional-update", "alibaba-2012-mini", &[]);
+    assert_eq!(s8.checks[1].status, CheckStatus::Fail, "{:?}", s8.checks);
     assert!(
-        s8.checks[..5].iter().all(|c| c.status == CheckStatus::Pass),
+        s8.checks
+            .iter()
+            .enumerate()
+            .all(|(i, c)| i == 1 || c.status == CheckStatus::Pass),
         "{:?}",
         s8.checks
     );

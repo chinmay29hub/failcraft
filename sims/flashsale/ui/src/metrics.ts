@@ -17,6 +17,23 @@ export function metricId(name: string, labels?: Record<string, string>): string 
 
 export const TARGETS = { latencyP99Ms: 500, poolWaitP95Ms: 100 };
 
+/**
+ * Latency as a warn-only check (never a correctness FAIL): the six engine checks judge
+ * correctness, this judges speed against the p99 target. UI-derived from the summary so
+ * engine goldens/schema stay unchanged.
+ */
+export function latencyCheck(p99Ns: number): {
+  status: "pass" | "warn";
+  value: string;
+  targetMs: number;
+} {
+  return {
+    status: p99Ns > TARGETS.latencyP99Ms * 1e6 ? "warn" : "pass",
+    value: fmtDuration(p99Ns),
+    targetMs: TARGETS.latencyP99Ms,
+  };
+}
+
 /** Index of the last bucket with `start_ns <= t_ns`, or -1. Binary search: runs every frame. */
 export function bucketAt(buckets: BucketSnapshot[], t_ns: number): number {
   let lo = 0;

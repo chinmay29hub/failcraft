@@ -1,6 +1,6 @@
 "use client";
 
-import { CHECK_LABEL, CHECK_ORDER, checkValue } from "@failcraft/sim-flashsale-ui";
+import { CHECK_LABEL, CHECK_ORDER, checkValue, latencyCheck } from "@failcraft/sim-flashsale-ui";
 import { Circle, CircleCheck, OctagonX, Play, X } from "lucide-react";
 import { useEffect, useReducer, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -79,7 +79,14 @@ export function ResultHeadline({
         )}
       </div>
     );
-  if (!first)
+  if (!first) {
+    const latency = latencyCheck(parsed.latency.p99_ns);
+    const warnings = [
+      ...checks.filter((c) => c.status === "warn").map((c) => CHECK_LABEL[c.id]),
+      ...(latency.status === "warn"
+        ? [`latency p99 ${latency.value} over the ${latency.targetMs}ms target`]
+        : []),
+    ];
     return (
       <div
         role="status"
@@ -87,11 +94,14 @@ export function ResultHeadline({
       >
         <CircleCheck aria-hidden="true" className="size-6 text-green" />
         <p className="text-xl leading-[26px] font-semibold tracking-[-0.4px]">
-          <span className="text-green">PASS</span> All {checks.length} checks passed. Nothing was
-          oversold.
+          <span className="text-green">PASS</span>{" "}
+          {warnings.length > 0
+            ? `Correct, with ${warnings.length} warning${warnings.length > 1 ? "s" : ""}: ${warnings.join("; ")}.`
+            : `All ${checks.length} checks passed. Nothing was oversold.`}
         </p>
       </div>
     );
+  }
   const others = failing.length - 1;
   return (
     <div role="status" className={cn(shell, "bg-red-bg shadow-[0_0_0_1px_var(--red-line)]")}>
