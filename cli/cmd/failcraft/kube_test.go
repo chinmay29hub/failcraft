@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -95,6 +96,7 @@ type kubeEnv struct {
 	openErr   error
 	objects   func(ns string) []runtime.Object // the fake cluster's objects; default clusterObjects
 	helmCalls int
+	mu        sync.Mutex // guards stops/events: forwards and relays run on their own goroutines
 	stops     int
 	sawState  bool
 	sawRel    bool
@@ -152,7 +154,7 @@ func newKubeEnv(t *testing.T) *kubeEnv {
 	}
 	e.a.kube.forward = func(_ context.Context, _ *kube.Cluster, pod string, port int) (string, func(), error) {
 		e.ev(fmt.Sprintf("forward %s:%d", pod, port))
-		return fakeForward, func() { e.stops++ }, nil
+		return fakeForward, func() { e.mu.Lock(); e.stops++; e.mu.Unlock() }, nil
 	}
 	e.a.kube.connect = func(_ context.Context, dsn string) (*pgx.Conn, error) {
 		u, err := url.Parse(dsn)
@@ -185,6 +187,8 @@ func newKubeEnv(t *testing.T) *kubeEnv {
 }
 
 func (e *kubeEnv) ev(s string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	e.mark()
 	e.events = append(e.events, s)
 }

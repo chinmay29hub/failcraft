@@ -27,8 +27,11 @@ type storeRelay struct {
 	stopFwd  func()
 	gen      int
 
-	ln   net.Listener
-	once sync.Once
+	ln     net.Listener
+	once   sync.Once
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	conns  map[net.Conn]struct{}
 }
 
 // startStoreRelay forwards to the first ready pod and listens on a free local port.
@@ -54,7 +57,11 @@ func startStoreRelay(ctx context.Context, pods func(context.Context) ([]string, 
 		return nil, "", err
 	}
 	r.ln = ln
-	go r.accept(context.WithoutCancel(ctx))
+	r.conns = map[net.Conn]struct{}{}
+	actx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	r.cancel = cancel
+	r.wg.Add(1)
+	go r.accept(actx)
 	return r, ln.Addr().String(), nil
 }
 
@@ -109,31 +116,63 @@ func (r *storeRelay) dial(ctx context.Context) (net.Conn, error) {
 	}
 }
 
+func (r *storeRelay) track(c net.Conn) {
+	r.mu.Lock()
+	r.conns[c] = struct{}{}
+	r.mu.Unlock()
+}
+
+func (r *storeRelay) untrack(c net.Conn) {
+	r.mu.Lock()
+	delete(r.conns, c)
+	r.mu.Unlock()
+}
+
 func (r *storeRelay) accept(ctx context.Context) {
+	defer r.wg.Done()
 	for {
 		c, err := r.ln.Accept()
 		if err != nil {
 			return
 		}
+		r.wg.Add(1)
 		go func() {
+			defer r.wg.Done()
+			r.track(c)
+			defer r.untrack(c)
 			up, err := r.dial(ctx)
 			if err != nil {
 				_ = c.Close()
 				return
 			}
-			go func() { _, _ = io.Copy(up, c); _ = up.Close() }()
+			r.track(up)
+			defer r.untrack(up)
+			done := make(chan struct{})
+			go func() { _, _ = io.Copy(up, c); _ = up.Close(); close(done) }()
 			_, _ = io.Copy(c, up)
 			_ = c.Close()
 			_ = up.Close()
+			<-done
 		}()
 	}
 }
 
+// stop shuts the relay down and waits for its goroutines, so no dial, refresh or copy
+// outlives it (callers may then tear down what pods/forward close over).
 func (r *storeRelay) stop() {
 	r.once.Do(func() {
+		r.cancel()
 		_ = r.ln.Close()
 		r.mu.Lock()
+		for c := range r.conns {
+			_ = c.Close()
+		}
+		r.mu.Unlock()
+		r.wg.Wait()
+		r.mu.Lock()
 		defer r.mu.Unlock()
-		r.stopFwd()
+		if r.stopFwd != nil {
+			r.stopFwd()
+		}
 	})
 }

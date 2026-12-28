@@ -55,8 +55,8 @@ func TestStoreRelayReforwardsToReplacementPod(t *testing.T) {
 			defer mu.Unlock()
 			forwards++
 			up := map[string]string{"pod-1": addr1, "pod-2": addr2}[pod]
-			return up, func() { stops++ }, nil
-		}, func(context.Context) { replaced++ })
+			return up, func() { mu.Lock(); stops++; mu.Unlock() }, nil
+		}, func(context.Context) { mu.Lock(); replaced++; mu.Unlock() })
 	if err != nil {
 		t.Fatal(err)
 	}
