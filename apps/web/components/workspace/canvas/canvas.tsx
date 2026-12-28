@@ -307,6 +307,14 @@ function CanvasInner() {
           nodesConnectable={editable}
           deleteKeyCode={editable ? DELETE_KEYS : null}
           multiSelectionKeyCode={MULTI_KEYS}
+          // Plain scroll scrolls the page, not the canvas; ctrl/cmd-scroll and pinch still zoom.
+          zoomOnScroll={false}
+          panOnScroll={false}
+          preventScrolling={false}
+          // Read-only (mobile): no drag-pan/pinch, so vertical touch scrolls the page;
+          // toolbar zoom/fit and tapping a box to inspect still work.
+          panOnDrag={editable}
+          zoomOnPinch={editable}
           fitView
           fitViewOptions={FIT}
           minZoom={MIN_ZOOM}
@@ -317,7 +325,8 @@ function CanvasInner() {
         {showTokens && <TokenLayer onState={onLayerState} />}
         {!editable && (
           <p className="absolute top-3 right-4 left-4 z-10 rounded-md bg-bg-100 px-3 py-2 text-[13px] text-gray-900 shadow-[var(--line)]">
-            Editing the layout needs a wider screen. You can still switch strategy, run and inspect.
+            Read-only: editing the design needs a wider screen. Switch strategy, run, or tap a box
+            to inspect.
           </p>
         )}
       </div>

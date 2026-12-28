@@ -256,7 +256,10 @@ export function CompareTab({
     return (
       <div className="flex flex-col gap-2">
         <GitCompare aria-hidden="true" className="size-6 text-gray-900" />
-        <p className="max-w-[720px] text-base leading-6">
+        <h2 className="text-xl leading-[26px] font-semibold tracking-[-0.4px] text-gray-1000">
+          Compare runs
+        </h2>
+        <p className="max-w-[720px] text-base leading-6 text-gray-1000">
           Compare needs at least two saved runs. Run a design twice with one setting changed, or
           import a run file.
         </p>

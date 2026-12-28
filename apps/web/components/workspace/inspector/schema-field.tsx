@@ -123,7 +123,12 @@ export function SchemaField(props: SchemaFieldProps) {
 
   const branches = kindBranches(s);
   if (branches) {
-    const current = (value as { kind?: string } | undefined)?.kind;
+    // An omitted tagged union takes its "none" variant (the schema default, e.g. replication):
+    // show it selected instead of leaving the segmented control blank.
+    const kinds = branches.map(kindOf);
+    const current =
+      (value as { kind?: string } | undefined)?.kind ??
+      (kinds.includes("none") ? "none" : undefined);
     const branch = branches.find((b) => kindOf(b) === current);
     const fields = Object.entries((branch?.properties ?? {}) as Record<string, JsonSchema>).filter(
       ([name]) => name !== "kind",
