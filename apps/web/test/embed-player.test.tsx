@@ -38,9 +38,10 @@ afterEach(() => {
   history.replaceState(null, "", location.pathname);
 });
 
-/** Renders the player, waits for it to start, then streams and finishes the fixture run. */
+/** Renders the player, presses Run, then streams and finishes the fixture run. */
 async function play(fake = fakeClient()) {
   render(<EmbedPlayer client={() => fake.client} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Run simulation" }));
   await waitFor(() => expect(fake.started).toBe(true));
   const { buckets, summary } = fixtureRun(presetDoc());
   fake.onUpdates([{ type: "metrics", buckets }]);
@@ -75,6 +76,7 @@ test("the player lands on the final state under reduced motion", async () => {
 test("the player shows the engine error", async () => {
   const fake = fakeClient({ engine_version: "0.1.0", sims: ["toy.single-queue"] });
   render(<EmbedPlayer client={() => fake.client} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Run simulation" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "This engine build (v0.1.0) has no FlashSale simulation.",
   );
@@ -84,7 +86,7 @@ test("the player shows the engine error", async () => {
 test("the player opens the workspace in a new tab", async () => {
   await play();
   const link = await screen.findByRole("link", { name: /Open in Failcraft/ });
-  expect(link).toHaveAttribute("href", "/sim/flashsale/#preset=01-naive-rmw&autorun=1");
+  expect(link).toHaveAttribute("href", "/sim/flashsale/#preset=01-naive-rmw");
   expect(link).toHaveAttribute("target", "_blank");
   expect(link).toHaveAttribute("rel", "noopener");
   // jsdom's name computation drops the space a browser keeps between inline spans.
@@ -113,4 +115,12 @@ test("the player runs without crypto.randomUUID (a frame in an http page)", asyn
   } finally {
     Object.defineProperty(crypto, "randomUUID", { value: uuid, configurable: true });
   }
+});
+
+test("the player waits for Run: opening it starts nothing", async () => {
+  const fake = fakeClient();
+  render(<EmbedPlayer client={() => fake.client} />);
+  expect(await screen.findByRole("button", { name: "Run simulation" })).toBeVisible();
+  expect(screen.getByText(/Nothing has run yet/)).toBeVisible();
+  expect(fake.started).toBe(false);
 });

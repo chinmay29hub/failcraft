@@ -6,6 +6,10 @@ import { canvasReady, naive, notice } from "./helpers";
 test("the embed plays a preset with key metrics and no site chrome", async ({ page }) => {
   await page.goto("/embed/#preset=01-naive-rmw");
   await expect(page.locator("[data-site-chrome]").first()).toBeHidden();
+  // Opening the embed starts nothing: it waits for the visitor to press Run.
+  await expect(page.getByText(/Nothing has run yet/)).toBeVisible();
+  await expect(page.getByTestId("stat-orders-value")).toHaveText("—");
+  await page.getByRole("button", { name: "Run simulation" }).click();
   await expect(page.getByTestId("stat-orders-value")).not.toHaveText("—", { timeout: 30_000 });
   await page.getByRole("button", { name: "Pause" }).click();
   await expect(page.getByRole("button", { name: "Play" })).toBeVisible();
@@ -14,6 +18,7 @@ test("the embed plays a preset with key metrics and no site chrome", async ({ pa
 test("the embed respects reduced motion", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/embed/#preset=01-naive-rmw");
+  await page.getByRole("button", { name: "Run simulation" }).click();
   await expect(page.getByText("10.000s / 10.000s")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("stat-oversold-value")).toHaveText(/^[1-9]/);
   await expect(page.getByRole("button", { name: "Play" })).toBeVisible();
@@ -23,6 +28,7 @@ test("the embed works inside an iframe on another origin", async ({ page, baseUR
   await page.setContent(
     `<iframe title="player" width="640" height="460" src="${baseURL}/embed/?preset=01-naive-rmw"></iframe>`,
   );
+  await page.frameLocator("iframe").getByRole("button", { name: "Run simulation" }).click();
   await expect(page.frameLocator("iframe").getByTestId("stat-orders-value")).not.toHaveText("—", {
     timeout: 30_000,
   });
@@ -80,6 +86,7 @@ for (const [w, h] of SIZES) {
       `<iframe title="player" width="${w}" height="${h}" style="border:0" src="${baseURL}/embed/#preset=01-naive-rmw"></iframe>`,
     );
     const frame = page.frameLocator("iframe");
+    await frame.getByRole("button", { name: "Run simulation" }).click();
     await expect(frame.getByTestId("stat-orders-value")).not.toHaveText("—", { timeout: 30_000 });
     await expect(frame.getByRole("button", { name: /^(Play|Pause)$/ })).toBeVisible();
     const [sw, cw] = await page
@@ -95,6 +102,7 @@ test("the embed is keyboard operable and its page is noindex with a canonical", 
   await page.goto("/embed/#preset=01-naive-rmw");
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", /\/embed\/$/);
+  await page.getByRole("button", { name: "Run simulation" }).click();
   await expect(page.getByTestId("stat-orders-value")).not.toHaveText("—", { timeout: 30_000 });
   const play = page.getByRole("button", { name: /^(Play|Pause)$/ });
   await play.focus();
@@ -173,6 +181,7 @@ test("the snippet pasted into a page on another origin loads and runs", async ({
     await page.goto("http://127.0.0.1:4180/");
     const frame = page.frameLocator("iframe");
     await expect(frame.getByRole("heading", { level: 1 })).toBeVisible();
+    await frame.getByRole("button", { name: "Run simulation" }).click();
     await expect(frame.getByTestId("stat-orders-value")).not.toHaveText("—", { timeout: 30_000 });
   } finally {
     server.close();

@@ -71,3 +71,21 @@ test("Report's download labels a flow run's file as flow", async () => {
     encode.mockRestore();
   }
 });
+
+test("Ctrl+Z undoes a design edit, but not while typing in a field", async () => {
+  const user = userEvent.setup();
+  render(<Workspace controller={fakeCtl()} />);
+  const exact = screen.getByRole("radio", { name: "Exact" });
+  expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled();
+  await user.click(screen.getByRole("radio", { name: "Flow (estimated)" }));
+  expect(exact).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "Undo" })).toBeEnabled();
+  await user.keyboard("{Control>}z{/Control}");
+  expect(exact).toBeChecked();
+  await user.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+  expect(exact).not.toBeChecked();
+  const field = document.body.appendChild(document.createElement("input"));
+  field.focus();
+  await user.keyboard("{Control>}z{/Control}");
+  expect(exact).not.toBeChecked();
+});

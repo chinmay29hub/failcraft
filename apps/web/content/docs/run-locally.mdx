@@ -18,11 +18,24 @@ description: Real mode runs a design on real software on your machine. It is in 
 
 Command names may change before release.
 
+## Build the CLI from source
+
+Until the first release there is no download. Build the CLI yourself (needs Go, Docker, Node, pnpm and Rust with the `wasm32-wasip1` target, because `make cli` also builds the wasm engine):
+
+```bash
+rustup target add wasm32-wasip1
+make cli services-image
+./bin/failcraft doctor flashsale
+./bin/failcraft up flashsale --design 1
+```
+
+The `failcraft up flashsale` command shown in the lab works the same once `failcraft` is on your `PATH`.
+
 ## Targets
 
 - **Docker** (the default).
 - **Your own local instances,** through connection strings.
-- **Local Kubernetes:** Failcraft creates a kind cluster or uses an existing local cluster.
+- **Local Kubernetes:** Failcraft creates its own kind cluster and uses only that. It never touches your kubeconfig or any other cluster.
 
 Not every technology runs on every target. See the [real-mode catalogue](/docs/real-catalogue).
 

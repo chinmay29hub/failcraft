@@ -35,7 +35,7 @@ The reported hold and waitlist work at a different layer. A time-limited hold re
 ## Reproduce it in Failcraft
 
 - Preset `06-row-per-unit` includes TTL reservations. Set a hold of 15 minutes, a payment latency longer than the hold, and watch expiry release stock while late payments appear.
-- Put `09-waiting-room` in front and compare it with an overloaded design with no admission control. Watch goodput: accepted requests that complete in time.
+- Open `09-waiting-room`, then compare it with `06-row-per-unit` (an overloaded design with no admission control). Watch goodput: accepted requests that complete in time.
 - On the Buyers box, turn on an aggressive retry policy and see how it multiplies load during overload, then add jittered backoff.
 
 ## Sources

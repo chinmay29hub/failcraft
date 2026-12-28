@@ -35,7 +35,6 @@ test("embedLoad refuses saved-run and saved-design ids", async () => {
     expect(r.notice).toEqual({ tone: "error", text: "Embeds open presets and share links only." });
     expect(r.notice?.text).toBe(EMBED_ONLY);
     expect(r.doc.preset).toBe("01-naive-rmw");
-    expect(r.autoRun).toBe(false);
   }
   expect(
     [deps.getRun, deps.getDesign, deps.recentDesigns].every((f) => f.mock.calls.length === 0),
@@ -46,7 +45,6 @@ test("embedLoad opens the default preset for an empty fragment without touching 
   const deps = noDeps();
   const r = await embedLoad({ kind: "none" }, deps);
   expect(r.doc.preset).toBe("01-naive-rmw");
-  expect(r.autoRun).toBe(true);
   expect(r.notice).toBeUndefined();
   expect(deps.recentDesigns).not.toHaveBeenCalled();
 });
@@ -54,7 +52,6 @@ test("embedLoad opens the default preset for an empty fragment without touching 
 test("embedLoad plays a preset and reports an unknown one", async () => {
   const ok = await embedLoad({ kind: "preset", id: "04-conditional-update" }, noDeps());
   expect(ok.doc.preset).toBe("04-conditional-update");
-  expect(ok.autoRun).toBe(true);
   const bad = await embedLoad({ kind: "preset", id: "nope" }, noDeps());
   expect(bad.notice).toEqual({ tone: "error", text: 'Unknown preset "nope".' });
   expect(bad.doc.preset).toBe("01-naive-rmw");
@@ -62,7 +59,7 @@ test("embedLoad plays a preset and reports an unknown one", async () => {
 
 test("embedHref links back to the workspace with the same state", () => {
   expect(embedHref({ kind: "preset", id: "01-naive-rmw", scenario: "alibaba-2012-mini" })).toBe(
-    "/sim/flashsale/#preset=01-naive-rmw&scenario=alibaba-2012-mini&autorun=1",
+    "/sim/flashsale/#preset=01-naive-rmw&scenario=alibaba-2012-mini",
   );
   expect(embedHref({ kind: "share", payload: "abc" })).toBe("/sim/flashsale/#d=abc");
   expect(embedHref({ kind: "run", id: "x" })).toBe("/sim/flashsale/");

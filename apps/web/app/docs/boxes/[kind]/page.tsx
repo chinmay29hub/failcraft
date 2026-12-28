@@ -52,7 +52,7 @@ export default async function Page({ params }: { params: Promise<{ kind: string 
       />
       <DocsTitle>{box.title}</DocsTitle>
       <DocsDescription>{box.summary}</DocsDescription>
-      <div className="flex flex-wrap items-center gap-2 text-[13px] text-gray-900">
+      <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px] leading-5 text-gray-900">
         <Badge>{CATEGORY_LABELS[box.category]}</Badge>
         {box.model_only && <Badge>Model only</Badge>}
         <span className="font-mono">Real mode: {box.real_default}</span>

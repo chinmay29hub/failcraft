@@ -15,16 +15,18 @@ export function SiteFooter() {
             <span className="text-[13px] text-gray-900">Apache-2.0</span>
           </div>
           <nav aria-label="Footer">
-            <ul className="flex flex-wrap gap-x-5 text-sm text-gray-900">
+            <ul className="flex flex-wrap gap-x-6 text-sm text-gray-900">
               {NAV_LINKS.map((l) => (
                 <li key={l.href}>
                   {l.external ? (
                     <a
                       href={l.href}
-                      rel="noreferrer"
-                      className="inline-flex min-h-11 items-center hover:text-gray-1000"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-11 items-center rounded-md hover:text-gray-1000"
                     >
                       {l.label}
+                      <span className="sr-only"> (opens in a new tab)</span>
                     </a>
                   ) : (
                     <Link

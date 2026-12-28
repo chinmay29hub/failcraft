@@ -17,12 +17,18 @@ export type EngineStatus =
 export interface RunController {
   run(): void;
   cancel(): void;
-  checkEngine(): Promise<EngineStatus>;
+  /**
+   * With `lazy`, the current engine is assumed fine until a run (or a non-lazy check) first
+   * touches the worker, so merely opening the workspace never downloads the wasm.
+   */
+  checkEngine(lazy?: boolean): Promise<EngineStatus>;
 }
 
 export interface RunControllerDeps {
   client: () => EngineClient;
   schedule?: (f: () => void) => void;
+  /** A run is starting: warm what its save will need. */
+  onStart?: () => void;
   reducedMotion?: () => boolean;
   onDone?: (r: {
     runId: string;
@@ -46,12 +52,15 @@ export function createRunController(
   const reduced = deps.reducedMotion ?? prefersReducedMotion;
   /** The run in flight; cancelling or finishing clears it, which turns late callbacks into no-ops. */
   let active: { runId: string; handle?: RunHandle; flush(): void } | undefined;
+  /** Set once a run or a full check created the client (and so the worker). */
+  let touched = false;
   let verifiedArchive: { version: string; client: EngineClient } | undefined;
 
   const controller: RunController = {
     run() {
       const s = store.getState();
       if (s.run.status === "running" || s.notice?.action === "rerun-current") return;
+      if (s.notice) s.setNotice(null); // A fixed design must not keep the old error up.
       const [issue] = designIssues(s);
       if (issue) {
         s.setNotice({ tone: "error", text: issue.message });
@@ -86,6 +95,8 @@ export function createRunController(
       };
       active = { runId, flush };
 
+      touched = true;
+      deps.onStart?.();
       s.runStarted(toRunRequest(doc), runId);
       if (!reduced()) store.getState().play();
 
@@ -142,8 +153,10 @@ export function createRunController(
       store.getState().runCancelled(a.runId);
     },
 
-    async checkEngine() {
+    async checkEngine(lazy) {
       const version = store.getState().engineVersion;
+      if (lazy && !touched && version === ENGINE_VERSION) return { ok: true, version };
+      touched = true;
       const refuseArchive = () => {
         const notice = unavailableEngineNotice(version);
         store.setState({ engineVersion: ENGINE_VERSION, notice });

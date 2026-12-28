@@ -13,11 +13,13 @@ const pads = (title: string) => [
 ];
 const TITLE_MAX = 48; // the layout's " · Failcraft" template adds 12 characters, keeping <title> <= 60
 
-/** Drops a ": subtitle" and cuts at a word boundary so the rendered <title> fits search results. */
+/** Keeps the full title when it fits; else drops a ": subtitle" (unless that leaves a stub) and cuts at a word boundary. */
 export function seoTitle(title: string): string {
+  if (title.length <= TITLE_MAX) return title;
   const head = title.split(": ")[0] as string;
-  if (head.length <= TITLE_MAX) return head;
-  const cut = head.slice(0, TITLE_MAX - 1);
+  const base = head.length >= 20 ? head : title;
+  if (base.length <= TITLE_MAX) return base;
+  const cut = base.slice(0, TITLE_MAX - 1);
   return `${cut.slice(0, cut.lastIndexOf(" ")).replace(/[,;:\s]+$/, "")}…`;
 }
 

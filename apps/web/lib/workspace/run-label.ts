@@ -5,7 +5,9 @@ import type { RunMeta } from "./storage";
 /** Oversold count and inventory strategy of a stored run, for list rows; null when unknown. */
 export function runFacts(r: RunMeta): { oversold: number | null; strategy: string | null } {
   const s = r.summary.sim_summary == null ? null : parseSummary(r.summary.sim_summary);
-  const oversold = s?.checks.find((c) => c.id === "oversold")?.value ?? null;
+  const raw = s?.checks.find((c) => c.id === "oversold")?.value;
+  // Flow-engine values are fractional; floor like `fmtCount` so every tab shows the same integer.
+  const oversold = raw == null ? null : Math.floor(raw);
   const boxes = (r.doc.request.params as FlashSaleParams).design?.boxes ?? [];
   const kind = boxes
     .map((b) => (b as { strategy?: { kind?: string } }).strategy?.kind)

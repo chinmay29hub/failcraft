@@ -33,6 +33,8 @@ export function toNodes(s: {
   bucket?: BucketSnapshot;
   hot: Set<string>;
   selection: Selection;
+  /** Extra multi-selected ids ("n:<box id>"), beyond the single store selection. */
+  picked?: Set<string>;
   engine?: "exact" | "flow";
 }): Node<BoxNodeData, "box">[] {
   const p = params(s.doc);
@@ -48,7 +50,9 @@ export function toNodes(s: {
       type: "box",
       position: s.doc.layout[box.id] ?? { x: 0, y: 0 },
       ariaLabel: `${label} ${box.id}`,
-      selected: s.selection?.kind === "box" && s.selection.id === box.id,
+      selected:
+        (s.selection?.kind === "box" && s.selection.id === box.id) ||
+        !!s.picked?.has(`n:${box.id}`),
       data: {
         box,
         label,
@@ -68,10 +72,16 @@ export function toNodes(s: {
   });
 }
 
-export function toEdges(design: Design, hot: Set<string>, selection: Selection): Edge[] {
+export function toEdges(
+  design: Design,
+  hot: Set<string>,
+  selection: Selection,
+  picked?: Set<string>,
+): Edge[] {
   return design.links.map((l) => {
     const key = linkKey(l);
-    const selected = selection?.kind === "link" && selection.key === key;
+    const selected =
+      (selection?.kind === "link" && selection.key === key) || !!picked?.has(`e:${key}`);
     return {
       id: key,
       source: l.from,
@@ -85,13 +95,53 @@ export function toEdges(design: Design, hot: Set<string>, selection: Selection):
   });
 }
 
+/** The engine rejects a bots box without `scenario.bots` and the reverse, so the two move together. */
+const DEFAULT_BOTS = {
+  count: 20,
+  accounts_per_bot: 25,
+  arrival: { kind: "spike", window_ms: 1000 },
+  attempts_per_account: 3,
+  gap: { kind: "constant", ns: 50_000_000 },
+  solve_prob: 0.3,
+  adapt: true,
+};
+
+/** Seeds `scenario.bots` when a Bots box exists without it, and drops it once the last box is gone. */
+export function syncBots(store: StoreApi<WorkspaceState>): void {
+  const p = params(store.getState().doc);
+  const has = p.design.boxes.some((b) => b.kind === "bots");
+  if (has === (p.scenario.bots != null)) return;
+  store
+    .getState()
+    .setRequestField(["params", "scenario", "bots"], has ? structuredClone(DEFAULT_BOTS) : null);
+}
+
+/** The multi-selection after a batch of select/remove changes; the store keeps only the last pick. */
+export function pickedAfter(
+  prev: Set<string>,
+  changes: (NodeChange | EdgeChange)[],
+  prefix: "n" | "e",
+): Set<string> {
+  const next = new Set(prev);
+  for (const c of changes) {
+    if (c.type === "select")
+      c.selected ? next.add(`${prefix}:${c.id}`) : next.delete(`${prefix}:${c.id}`);
+    else if (c.type === "remove") next.delete(`${prefix}:${c.id}`);
+  }
+  return next;
+}
+
 /** The store, not React Flow, owns nodes: translate its changes into store actions. */
 export function routeNodeChanges(store: StoreApi<WorkspaceState>, changes: NodeChange[]): void {
   const s = store.getState();
   for (const c of changes) {
-    if (c.type === "position" && c.position) s.moveBox(c.id, c.position);
-    else if (c.type === "remove") s.removeBox(c.id);
-    else if (c.type === "select") deselectAware(store, { kind: "box", id: c.id }, c.selected);
+    if (c.type === "position") {
+      if (c.position) s.moveBox(c.id, c.position, c.dragging);
+      if (c.dragging === false) s.endDrag();
+    } else if (c.type === "remove") {
+      s.removeBox(c.id);
+      syncBots(store);
+    } else if (c.type === "select") deselectAware(store, { kind: "box", id: c.id }, c.selected);
   }
 }
 

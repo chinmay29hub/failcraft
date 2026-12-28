@@ -35,7 +35,7 @@ The follow-up design, described in part II, was a stateless fair queue. Each use
 
 ## Reproduce it in Failcraft
 
-- Start from preset `09-waiting-room`, which puts edge admission in front of a stock strategy.
+- Open `09-waiting-room` (edge admission in front of a stock strategy) and compare it with `06-row-per-unit`. Read the Waiting room and Rate limiter box docs for the modes described below.
 - Set the Buyers box to a flash-sale burst and compare the waiting room's modes: random (the 2016 polling behaviour) against fair timestamp (the signed-cookie design) and FIFO.
 - Watch two things: database write load staying under the cap, and the fairness view, where arrival order should predict admission order under the fair modes but not under random polling.
 - Add the Rate limiter box alone (no queue) to see why a plain rejection is worse for shoppers than a queue page.

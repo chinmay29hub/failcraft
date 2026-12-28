@@ -2,14 +2,15 @@
 
 import { CHECK_LABEL, CHECK_ORDER, checkValue } from "@failcraft/sim-flashsale-ui";
 import { Circle, CircleCheck, OctagonX, Play, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useReducer, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { useWorkspaceTabs } from "@/components/workspace/workspace";
+import { type GuideProgress, useWorkspaceTabs } from "@/components/workspace/workspace";
 import { useWorkspace, useWorkspaceStore } from "@/components/workspace/workspace-provider";
 import { cn } from "@/lib/utils";
 import { frontierNs } from "@/lib/workspace/playback";
 import { isStale } from "@/lib/workspace/store";
+import { showWhereItBroke } from "@/lib/workspace/where";
 
 /** What the run found, in a sentence: the first failing check, else "all pass", else how to start. */
 export function ResultHeadline({
@@ -28,6 +29,7 @@ export function ResultHeadline({
     playing: s.playback.playing,
     preset: s.doc.preset,
   }));
+  const [note, setNote] = useState<string | null>(null);
   const checks = parsed
     ? CHECK_ORDER.flatMap((id) => parsed.checks.filter((c) => c.id === id))
     : [];
@@ -50,14 +52,12 @@ export function ResultHeadline({
         )}
       </div>
     );
-  // The verdict is for the whole run: until playback reaches the end, say so instead of PASS.
-  if (status === "running" || (parsed && !atEnd))
+  // The verdict is for the whole run: while it plays, say so instead of PASS. Paused, show it.
+  if (status === "running" || (parsed && !atEnd && playing))
     return (
       <p role="status" className={cn(shell, "bg-accent-bg shadow-[0_0_0_1px_var(--accent-line)]")}>
         <span className="text-xl leading-[26px] font-semibold">
-          {status === "running" || playing
-            ? "Running the sale…"
-            : "Paused. The verdict shows at the end."}
+          {status === "running" ? "Running the sale…" : "Replaying the run…"}
         </span>
       </p>
     );
@@ -67,9 +67,16 @@ export function ResultHeadline({
         <div>
           <p className="text-xl leading-[26px] font-semibold tracking-[-0.4px]">No results yet</p>
           <p className="mt-1 text-sm text-gray-900">
-            Press Run to see whether this design oversells, and where it breaks.
+            Nothing has run yet. Press Run to see whether this design oversells, and where it
+            breaks.
           </p>
         </div>
+        {onRun && (
+          <Button onClick={onRun}>
+            <Play aria-hidden="true" />
+            Run
+          </Button>
+        )}
       </div>
     );
   if (!first)
@@ -109,10 +116,25 @@ export function ResultHeadline({
         )}
         <Button
           variant="outline"
-          onClick={() => store.getState().setFocus({ check: first.id, group: 0 })}
+          onClick={() => {
+            const found = showWhereItBroke(store, first.id);
+            setNote(
+              found
+                ? null
+                : `${CHECK_LABEL[first.id]} is a whole-run total, so there is no single moment to jump to.`,
+            );
+            if (!found) return;
+            document.getElementById("timeline")?.scrollIntoView({ block: "center" });
+            document.getElementById("events-panel")?.focus({ preventScroll: true });
+          }}
         >
           Show where it broke
         </Button>
+        {note && (
+          <p role="status" className="basis-full text-[13px] text-gray-900">
+            {note}
+          </p>
+        )}
       </div>
     </div>
   );
@@ -128,23 +150,42 @@ const read = () => {
   }
 };
 
-/** Three dismissible first-run steps. Each step ticks off as the user does it. */
+/**
+ * Three dismissible first-run steps. A step ticks when the visitor does it: run once, run a
+ * second strategy, open Compare. The first open step is the one to do next.
+ */
 export function GuideStrip({ onRun }: { onRun(): void }) {
-  const { tab, setTab, compared } = useWorkspaceTabs();
+  const { tab, setTab, compared, guide } = useWorkspaceTabs();
   const preset = useWorkspace((s) => s.doc.preset);
   const ran = useWorkspace((s) => s.run.status === "done");
   // Rendered on the server; a pre-hydration script + globals.css hide it when dismissed, so no layout shift.
   const [hidden, setHidden] = useState(false);
-  const [start] = useState(preset);
-  const [seen, setSeen] = useState({ ran: false, switched: false, compared: false });
+  // Progress is kept by <Workspace>, so it survives a visit to another tab (this strip unmounts there).
+  const [own] = useState<GuideProgress>(() => ({ ranPresets: [], doneRuns: [] }));
+  const progress = guide ?? own;
+  const [, bump] = useReducer((n: number) => n + 1, 0);
+  const [compareSeen, setCompareSeen] = useState(false);
+  const runId = useWorkspace((s) => s.run.runId);
   useEffect(() => setHidden(read()), []);
   useEffect(() => {
-    setSeen((p) => ({
-      ran: p.ran || ran,
-      switched: p.switched || preset !== start,
-      compared: p.compared || !!compared || tab === "compare",
-    }));
-  }, [ran, preset, start, tab, compared]);
+    // Presets that finished a run this visit. A link that opens on another preset is not "switching".
+    if (ran && runId && !progress.doneRuns.includes(runId)) {
+      progress.doneRuns.push(runId);
+      if (preset && !progress.ranPresets.includes(preset)) progress.ranPresets.push(preset);
+      bump();
+    }
+  }, [ran, runId, preset, progress]);
+  useEffect(() => {
+    if (compared || tab === "compare") setCompareSeen(true);
+  }, [compared, tab]);
+  const ranPresets = progress.ranPresets;
+  const doneRuns = progress.doneRuns;
+  const seen = {
+    ran: ranPresets.length >= 1,
+    switched: ranPresets.length >= 2,
+    // shortcut: counts runs finished this visit, not saved ones; upgrade if Compare exposes its run count.
+    compared: compareSeen && doneRuns.length >= 2,
+  };
   if (hidden) return null;
   const dismiss = () => {
     try {
@@ -157,7 +198,7 @@ export function GuideStrip({ onRun }: { onRun(): void }) {
     {
       done: seen.switched,
       label: "Break it or fix it",
-      hint: "Pick another strategy.",
+      hint: "Run a different strategy.",
       act: () => document.getElementById("strategy-select")?.focus(),
     },
     {
@@ -167,6 +208,7 @@ export function GuideStrip({ onRun }: { onRun(): void }) {
       act: () => setTab("compare"),
     },
   ];
+  const next = steps.findIndex((s) => !s.done);
   return (
     <Card data-testid="guide" aria-label="Getting started" className="px-6 py-5">
       <div className="flex items-start justify-between gap-4">
@@ -182,7 +224,11 @@ export function GuideStrip({ onRun }: { onRun(): void }) {
             <button
               type="button"
               onClick={s.act}
-              className="flex w-full items-start gap-3 rounded-lg px-3 py-2 text-left hover:bg-gray-100"
+              aria-current={i === next ? "step" : undefined}
+              className={cn(
+                "flex w-full items-start gap-3 rounded-lg px-3 py-2 text-left hover:bg-gray-100",
+                i === next && "bg-accent-bg shadow-[0_0_0_1px_var(--accent-line)]",
+              )}
             >
               {s.done ? (
                 <CircleCheck aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-green" />
@@ -193,6 +239,7 @@ export function GuideStrip({ onRun }: { onRun(): void }) {
                 <span className="block text-sm font-medium">
                   {i + 1}. {s.label}
                   {s.done && <span className="sr-only"> (done)</span>}
+                  {i === next && <span className="sr-only"> (next step)</span>}
                 </span>
                 <span className="block text-[13px] text-gray-900">{s.hint}</span>
               </span>

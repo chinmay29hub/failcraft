@@ -7,6 +7,8 @@ import s05 from "../../../../testdata/flashsale/presets/05-group-commit.json";
 import s06 from "../../../../testdata/flashsale/presets/06-row-per-unit.json";
 import s07 from "../../../../testdata/flashsale/presets/07-bucketed.json";
 import s08 from "../../../../testdata/flashsale/presets/08-redis-queue.json";
+import s09 from "../../../../testdata/flashsale/presets/09-waiting-room.json";
+import s10 from "../../../../testdata/flashsale/presets/10-lottery.json";
 import s11 from "../../../../testdata/flashsale/presets/11-k8s-hpa-spike.json";
 import s12 from "../../../../testdata/flashsale/presets/12-k8s-rolling-headroom.json";
 import s13 from "../../../../testdata/flashsale/presets/13-k8s-sidecar-limit.json";
@@ -41,6 +43,8 @@ const presetFiles = [
   ["06-row-per-unit", s06],
   ["07-bucketed", s07],
   ["08-redis-queue", s08],
+  ["09-waiting-room", s09],
+  ["10-lottery", s10],
   ["11-k8s-hpa-spike", s11],
   ["12-k8s-rolling-headroom", s12],
   ["13-k8s-sidecar-limit", s13],
@@ -91,7 +95,7 @@ test("boxDefaults come from preset 04 and newBox copies them", () => {
   expect(boxDefaults("checkout")).toEqual(checkout);
 });
 
-test("presets list fifteen ids in order, with scenarios", () => {
+test("presets list seventeen ids in order, with scenarios", () => {
   expect(PRESETS.map((p) => p.id)).toEqual(presetFiles.map(([id]) => id));
   expect(Object.keys(SCENARIOS)).toEqual([
     "alibaba-2012-mini",
@@ -183,4 +187,12 @@ test("GIANT lists three cases with known presets and scenarios", () => {
       "flow",
     );
   }
+});
+
+test("a new service mesh does not throttle and a new lottery closes before the run ends", () => {
+  const mesh = boxDefaults("service_mesh") as { sidecar: Record<string, number> };
+  expect(mesh.sidecar.max_concurrency).toBe(1000);
+  expect(mesh.sidecar.max_pending).toBe(1000);
+  expect(mesh.sidecar.cpu_limit_millis).toBeGreaterThan(0);
+  expect(boxDefaults("lottery").entry_window_ms).toBe(2000);
 });

@@ -23,11 +23,16 @@ import { createWorkspaceStore, type WorkspaceState } from "@/lib/workspace/store
 
 const IDS: StatId[] = ["orders", "oversold", "stock_left", "p99"];
 
-type Ready = { store: StoreApi<WorkspaceState>; href: string; rerunCurrent(): void };
+type Ready = {
+  store: StoreApi<WorkspaceState>;
+  href: string;
+  rerunCurrent(): void;
+  run(): void;
+};
 
 /**
- * A minimal player for `/embed/`: opens a preset or share link (never storage), plays it once and
- * links back to the workspace. Reduced motion: the controller skips autoplay and lands on the end.
+ * A minimal player for `/embed/`: opens a preset or share link (never storage), runs it only when
+ * the visitor presses Run, and links back to the workspace. Reduced motion: the controller skips autoplay and lands on the end.
  */
 export function EmbedPlayer({
   client = getEngineClient,
@@ -53,6 +58,13 @@ export function EmbedPlayer({
         client: () => client(store.getState().engineVersion),
       });
       cancel = ctl.cancel;
+      const run = async () => {
+        const status = await ctl.checkEngine();
+        if (!live) return;
+        if (status.ok === true) ctl.run();
+        else if (status.ok === false && !store.getState().notice?.action)
+          setEngineError(status.reason);
+      };
       setReady({
         store,
         href: embedHref(state),
@@ -61,13 +73,11 @@ export function EmbedPlayer({
           setEngineError(null);
           ctl.run();
         },
+        run() {
+          setEngineError(null);
+          void run();
+        },
       });
-      if (!r.autoRun) return;
-      const status = await ctl.checkEngine();
-      if (!live) return;
-      if (status.ok === true) ctl.run();
-      else if (status.ok === false && !store.getState().notice?.action)
-        setEngineError(status.reason);
     })();
     return () => {
       live = false;
@@ -78,7 +88,12 @@ export function EmbedPlayer({
   if (!ready) return <div aria-busy="true" className="min-h-dvh bg-bg-100" />;
   return (
     <WorkspaceProvider store={ready.store}>
-      <Player href={ready.href} onRerun={ready.rerunCurrent} engineError={engineError} />
+      <Player
+        href={ready.href}
+        onRerun={ready.rerunCurrent}
+        onRun={ready.run}
+        engineError={engineError}
+      />
     </WorkspaceProvider>
   );
 }
@@ -86,10 +101,12 @@ export function EmbedPlayer({
 function Player({
   href,
   onRerun,
+  onRun,
   engineError,
 }: {
   href: string;
   onRerun(): void;
+  onRun(): void;
   engineError: string | null;
 }) {
   const store = useWorkspaceStore();
@@ -166,6 +183,12 @@ function Player({
         className="grid grid-cols-1 gap-3 min-[280px]:grid-cols-2 sm:grid-cols-4"
       />
       <div className="flex flex-wrap items-center gap-3">
+        {v.status === "idle" && (
+          <Button onClick={onRun}>
+            <Play aria-hidden="true" />
+            Run simulation
+          </Button>
+        )}
         <Button
           variant="outline"
           size="icon"
@@ -193,6 +216,8 @@ function Player({
             )
           ) : v.status === "running" ? (
             <span className="text-gray-900">Running…</span>
+          ) : v.status === "idle" ? (
+            <span className="text-gray-900">Nothing has run yet. Press Run to simulate.</span>
           ) : null}
         </span>
       </div>

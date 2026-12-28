@@ -38,7 +38,7 @@ test("breadcrumb renders into the top bar slot and lists presets and recent desi
   expect(within(menu).getByText("Presets")).toBeInTheDocument();
   expect(within(menu).getByText("Your designs")).toBeInTheDocument();
   const presets = within(menu).getAllByRole("menuitemradio");
-  expect(presets).toHaveLength(15);
+  expect(presets).toHaveLength(17);
   expect(within(menu).getByRole("menuitemradio", { name: "naive-checkout" })).toBeChecked();
   expect(within(menu).getByRole("menuitemradio", { name: "select-for-update" })).not.toBeChecked();
 

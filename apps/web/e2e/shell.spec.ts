@@ -11,7 +11,7 @@ test("landing renders the design system", async ({ page }) => {
     "rgb(0, 0, 0)",
   );
   expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toContain("Geist");
-  const cta = main.getByRole("link", { name: "Run the flash sale" });
+  const cta = main.getByRole("link", { name: "Try the flash sale" });
   expect(await cta.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(
     "rgb(34, 211, 238)",
   );

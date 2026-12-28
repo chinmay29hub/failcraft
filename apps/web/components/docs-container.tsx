@@ -2,6 +2,7 @@
 
 import { useDocsPage } from "fumadocs-ui/layouts/docs/page";
 import type { ComponentProps } from "react";
+import { DocsExtras } from "@/components/docs-extras";
 import { cn } from "@/lib/utils";
 
 /**
@@ -19,12 +20,14 @@ export function DocsContainer(props: ComponentProps<"article">) {
         {...props}
         id="nd-page"
         className={cn(
-          "flex flex-col min-w-0 w-full max-w-[900px] px-4 py-6 gap-4 md:px-6 md:pt-8 xl:px-8 xl:pt-14",
+          "flex flex-col min-w-0 w-full max-w-[900px] px-4 pt-6 pb-24 gap-4 md:px-6 md:pt-8 xl:px-8 xl:pt-14",
+          "[&>div:last-child:not(.prose)]:mt-16",
           "md:in-data-[sidebar-collapsed=true]:pt-16 xl:in-data-[sidebar-collapsed=true]:pt-14",
           full && "max-w-[1168px]",
           props.className,
         )}
       >
+        <DocsExtras />
         {props.children}
       </article>
     </div>

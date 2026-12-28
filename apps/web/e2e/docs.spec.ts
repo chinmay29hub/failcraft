@@ -13,7 +13,7 @@ const LABELS = {
 
 test("docs render inside the Failcraft theme", async ({ page }) => {
   await page.goto("/docs/");
-  await expect(page.getByRole("heading", { level: 1, name: "Failcraft docs" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Documentation" })).toBeVisible();
   await expect(page.locator("main")).toHaveCount(1);
   expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
     "rgb(0, 0, 0)",

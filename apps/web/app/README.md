@@ -4,7 +4,7 @@ Next.js App Router routes. Everything is statically exported, so pages are serve
 
 ## Routes
 
-- `page.tsx` - home page; deep links into the workspace (`#preset=...&autorun=1`).
+- `page.tsx` - home page; deep links into the workspace (`#preset=...`; opening a link never runs it).
 - `layout.tsx`, `globals.css`, `not-found.tsx`, `icon.svg` - root shell, global styles, 404, favicon.
 - `scenarios/` - scenario library; each card opens the workspace on a preset or scenario.
 - `sim/flashsale/` - the workspace (design canvas, runs, compare, experiments, report).

@@ -5,7 +5,7 @@ import { boxes, stories } from "./content";
 test("top bar links reach real pages", async ({ page }) => {
   for (const [name, h1] of [
     ["Run a scenario", "Scenario library"],
-    ["Learn", "Failcraft docs"],
+    ["Learn", "Documentation"],
   ]) {
     await page.goto("/");
     await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name }).click();

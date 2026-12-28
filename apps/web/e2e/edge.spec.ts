@@ -37,7 +37,7 @@ test.describe("damaged storage", () => {
   test("a corrupted saved design opens the default preset with a notice", async ({ page }) => {
     const errs = trackErrors(page);
     await page.goto("/sim/flashsale/");
-    await expect(oversold(page)).toContainText(/FAIL|PASS/, { timeout: 30_000 });
+    await runAndWait(page);
     await putRaw(page, "designs", {
       id: "bad1",
       sim: "flashsale",
@@ -58,7 +58,7 @@ test.describe("damaged storage", () => {
   }) => {
     const errs = trackErrors(page);
     await page.goto("/sim/flashsale/");
-    await expect(oversold(page)).toContainText(/FAIL|PASS/, { timeout: 30_000 });
+    await runAndWait(page);
     await putRaw(page, "designs", {
       id: "bad2",
       sim: "flashsale",
@@ -81,7 +81,7 @@ test.describe("damaged storage", () => {
   }) => {
     const errs = trackErrors(page);
     await page.goto("/sim/flashsale/");
-    await expect(oversold(page)).toContainText(/FAIL|PASS/, { timeout: 30_000 });
+    await runAndWait(page);
     await putRaw(page, "runs", {
       id: "badrun",
       sim: "flashsale",
@@ -131,7 +131,7 @@ test.describe("damaged storage", () => {
       Object.defineProperty(window, "indexedDB", { value: undefined });
     });
     await page.goto(naive);
-    await expect(oversold(page)).toContainText(/FAIL|PASS/, { timeout: 30_000 });
+    await runAndWait(page);
     await expect(page.getByText("Storage is unavailable")).toBeVisible();
     expect(errs).toEqual([]);
   });
@@ -168,8 +168,17 @@ test.describe("bad fragments", () => {
   });
 });
 
-const done = (page: Page) => expect(oversold(page)).toContainText(/FAIL|PASS/, { timeout: 30_000 });
 const runBtn = (page: Page) => page.getByRole("button", { name: "Run", exact: true }).first();
+/** Nothing runs on open: starts a run when the page is idle, then waits for the verdict. */
+const done = async (page: Page) => {
+  const run = runBtn(page);
+  await run.or(page.getByRole("button", { name: "Pause", exact: true }).first()).waitFor();
+  if (await run.isVisible()) {
+    await expect(run).toBeEnabled();
+    await run.click();
+  }
+  await expect(oversold(page)).toContainText(/FAIL|PASS/, { timeout: 30_000 });
+};
 
 test.describe("runs under stress", () => {
   test("pressing Run twice quickly and spamming the shortcut gives one clean run", async ({
@@ -201,6 +210,7 @@ test.describe("runs under stress", () => {
   test("reload in the middle of a run starts clean and finishes", async ({ page }) => {
     const errs = trackErrors(page);
     await page.goto(naive);
+    await runBtn(page).click();
     await page.waitForTimeout(400);
     await page.reload();
     await done(page);
@@ -217,10 +227,13 @@ test.describe("runs under stress", () => {
     await expect(heading(page)).toHaveText("conditional-update");
     await page.goBack();
     await expect(heading(page)).toHaveText("naive-checkout");
+    // Navigating loads the design only: no stale verdict, and nothing runs by itself.
+    await expect(oversold(page)).toHaveCount(0);
     await done(page);
     await expect(oversold(page)).toContainText("FAIL");
     await page.goForward();
     await expect(heading(page)).toHaveText("conditional-update");
+    await expect(oversold(page)).toHaveCount(0);
     await done(page);
     await expect(oversold(page)).toContainText("PASS");
     expect(errs).toEqual([]);
@@ -281,7 +294,7 @@ test.describe("runs list and compare", () => {
     await page.goto(naive);
     await done(page);
     for (const id of ["02-select-for-update", "03-optimistic-retry", "04-conditional-update"]) {
-      await page.goto(`/sim/flashsale/#preset=${id}&autorun=1`);
+      await page.goto(`/sim/flashsale/#preset=${id}`);
       await done(page);
     }
     await page.getByRole("button", { name: /^seed / }).click();
@@ -358,10 +371,11 @@ test.describe("engine and renderer failures", () => {
     const errs = trackErrors(page);
     await page.route(/\.wasm$/, (r) => r.fulfill({ status: 404, body: "nope" }));
     await page.goto("/sim/flashsale/#preset=01-naive-rmw");
-    await expect(page.getByText(/Engine failed to start.*Reload the page/)).toBeVisible({
+    // The engine loads on the first Run, not on page load.
+    await runBtn(page).click();
+    await expect(page.getByText(/failcraft_engine_wasm_bg\.wasm/).first()).toBeVisible({
       timeout: 20_000,
     });
-    await expect(runBtn(page)).toBeDisabled();
     expect(errs).toEqual([]);
   });
 

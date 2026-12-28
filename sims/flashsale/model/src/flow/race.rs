@@ -40,22 +40,27 @@ pub(crate) fn race(strategy: &StockStrategy, iso: Isolation) -> Race {
 
 /// The race window `w` (s). `pre_snapshot_s`: the time from the txn's snapshot (its first
 /// statement) to the submit of its locking statement; 0 when that statement is the first.
-/// `occ_hold_s`: Aurora DSQL's optimistic txns have no lock, so their window runs on to the
-/// commit: the mean time from the write's submit to the commit (0 for lock-based stores).
+/// `hold_s`: the mean time from the write's submit to the commit. Aurora DSQL's optimistic txns
+/// have no lock, so their window runs on to the commit; a lost update's write lands at the
+/// commit. 0 otherwise.
 pub(crate) fn window_s(
     race: Race,
+    stmt_s: f64,
     app_mean_s: f64,
     cpu_wait_s: f64,
     lock_wait_s: f64,
     pre_snapshot_s: f64,
-    occ_hold_s: f64,
+    hold_s: f64,
 ) -> f64 {
     match race {
         Race::None => 0.0,
         // from the `Read` to the lock grant
-        Race::LostUpdate | Race::Rerun => app_mean_s + cpu_wait_s + lock_wait_s,
+        Race::Rerun => app_mean_s + cpu_wait_s + lock_wait_s,
+        // a read committed snapshot is per statement and the write lands at the commit: from the
+        // `Read`'s submit through the whole locked section
+        Race::LostUpdate => stmt_s + cpu_wait_s + app_mean_s + lock_wait_s + hold_s,
         // from the first statement's snapshot to the lock grant
-        Race::Abort => pre_snapshot_s + lock_wait_s + occ_hold_s,
+        Race::Abort => pre_snapshot_s + lock_wait_s + hold_s,
     }
 }
 
@@ -128,25 +133,17 @@ mod tests {
         let cu = StockStrategy::ConditionalUpdate {};
         let sfu = StockStrategy::SelectForUpdate {};
         let naive = StockStrategy::NaiveRmw {};
-        assert_eq!(
-            window_s(race(&cu, RC), 0.002, 0.0001, 0.003, 0.001, 0.0),
-            0.0
-        );
-        assert_eq!(
-            window_s(race(&sfu, RC), 0.002, 0.0001, 0.003, 0.001, 0.0),
-            0.0
-        );
-        assert_eq!(
-            window_s(race(&naive, RC), 0.002, 0.0001, 0.003, 0.0, 0.0),
-            0.0051
-        );
+        let w = |strategy, iso, pre, hold| {
+            window_s(race(strategy, iso), 0.0003, 0.002, 0.0001, 0.003, pre, hold)
+        };
+        assert_eq!(w(&cu, RC, 0.001, 0.0), 0.0);
+        assert_eq!(w(&sfu, RC, 0.001, 0.0), 0.0);
+        // read to commit: both statements' share, app, lock wait and the locked section
+        assert!((w(&naive, RC, 0.0, 0.0016) - 0.007).abs() < 1e-12);
         // snapshot at the UPDATE: the lock wait only
-        assert_eq!(window_s(race(&cu, RR), 0.002, 0.0, 0.003, 0.0, 0.0), 0.003);
+        assert!((w(&cu, RR, 0.0, 0.0) - 0.003).abs() < 1e-12);
         // optimistic (DSQL): the window runs to the commit, the hold adds
-        assert_eq!(
-            window_s(race(&cu, RR), 0.002, 0.0, 0.0, 0.001, 0.004),
-            0.005
-        );
+        assert!((w(&cu, RR, 0.001, 0.004) - 0.008).abs() < 1e-12);
     }
 
     #[test]

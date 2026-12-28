@@ -51,7 +51,7 @@ function Table({
       aria-label={caption}
       tabIndex={0}
     >
-      <table className="w-full table-auto text-sm wrap-anywhere">
+      <table className="w-full min-w-[34rem] table-auto text-sm print:min-w-0">
         <caption className="sr-only">{caption}</caption>
         <thead className="table-header-group border-b border-gray-400">
           <tr>

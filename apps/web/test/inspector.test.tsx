@@ -6,6 +6,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { Connections } from "@/components/workspace/inspector/connections";
 import { Inspector } from "@/components/workspace/inspector/inspector";
 import { SchemaField } from "@/components/workspace/inspector/schema-field";
+import { NumberField } from "@/components/workspace/inspector/widgets";
 import { canonical, toRunRequest } from "@/lib/workspace/doc";
 import { params } from "@/lib/workspace/load";
 import { createWorkspaceStore } from "@/lib/workspace/store";
@@ -70,12 +71,12 @@ test("isolation is a labelled segmented radio group", async () => {
   expect(pgBox(store.getState().doc.request).isolation).toBe("serializable");
 });
 
-test("segmented items keep their focus ring inside the clipped group", () => {
+test("segmented options wrap instead of clipping", () => {
   setup(PG);
   for (const r of screen.getAllByRole("radio", {
     name: /Serializable|Read committed|Repeatable read/,
   })) {
-    expect(r).toHaveClass("focus-visible:outline-offset-[-2px]");
+    expect(r.parentElement).toHaveClass("flex-wrap");
   }
 });
 
@@ -86,7 +87,8 @@ test("NumberField rejects bad input and commits nothing", async () => {
   expect(replicas).toHaveValue(String(original));
   const cases = [
     ["1.5", "Whole numbers only."],
-    ["-1", "Minimum is 0."],
+    ["-1", "Minimum is 1."],
+    ["0", "Minimum is 1."],
     ["4294967296", "Maximum is 4,294,967,295."],
     ["x", "Enter a number."],
   ];
@@ -127,20 +129,52 @@ test("Dist editor converts ms exactly", async () => {
   expect((pgBox(store.getState().doc.request).stmt_time as { ns: number }).ns).toBe(1_234_567);
 });
 
-test("Dist kinds start from the representative and uniform blocks min above max", async () => {
+test("Dist kinds keep their parameters, and min may pass max until it is fixed", async () => {
   const { store, user } = setup(PG);
   const group = within(screen.getByRole("group", { name: "Statement time" }));
   const stmt = () => pgBox(store.getState().doc.request).stmt_time;
-  await user.selectOptions(group.getByRole("combobox"), "uniform");
+  const kind = group.getByRole("combobox", { name: "Statement time kind" });
+  await user.selectOptions(kind, "uniform");
   expect(stmt()).toEqual({ kind: "uniform", min_ns: 300_000, max_ns: 300_000 });
+  await user.clear(group.getByLabelText("Max"));
+  await user.paste("5");
   await user.clear(group.getByLabelText("Min"));
   await user.paste("0.5");
+  expect(stmt()).toEqual({ kind: "uniform", min_ns: 500_000, max_ns: 5_000_000 });
+  await user.clear(group.getByLabelText("Max"));
+  await user.paste("0.1");
   expect(group.getByText("Min must not exceed max.")).toBeVisible();
-  expect(stmt()).toEqual({ kind: "uniform", min_ns: 300_000, max_ns: 300_000 });
-  await user.selectOptions(group.getByRole("combobox"), "log_normal");
-  expect(stmt()).toEqual({ kind: "log_normal", median_ns: 300_000, sigma: 0.5 });
-  await user.selectOptions(group.getByRole("combobox"), "exponential");
-  expect(stmt()).toEqual({ kind: "exponential", mean_ns: 300_000 });
+  await user.clear(group.getByLabelText("Max"));
+  await user.paste("5");
+  await user.selectOptions(kind, "log_normal");
+  expect(stmt()).toEqual({ kind: "log_normal", median_ns: 2_750_000, sigma: 0.5 });
+  await user.selectOptions(kind, "uniform");
+  expect(stmt()).toEqual({ kind: "uniform", min_ns: 500_000, max_ns: 5_000_000 });
+  await user.clear(group.getByLabelText("Min"));
+  await user.paste("-1");
+  expect(group.getByText("Must be >= 0.")).toBeVisible();
+});
+
+test("probabilities are bounded to 0..1 and optional payment fields get No limit", async () => {
+  const doc = presetDoc();
+  const store = createWorkspaceStore(doc);
+  store.getState().addBox("payment", { x: 0, y: 0 });
+  const id = params(store.getState().doc).design.boxes.at(-1)?.id as string;
+  store.getState().select({ kind: "box", id });
+  render(withStore(<Inspector />, store));
+  const user = userEvent.setup();
+  const box = () => boxOf(store.getState().doc.request, id);
+  const err = screen.getByLabelText("HTTP 500 error probability");
+  expect(err).toBeDisabled();
+  await user.click(screen.getAllByLabelText("No limit")[0]); // error_prob comes first
+  expect(err).toBeEnabled();
+  await user.clear(err);
+  await user.paste("1.5");
+  expect(screen.getByText("Maximum is 1.")).toBeVisible();
+  expect(box().error_prob).toBe(0);
+  await user.clear(err);
+  await user.paste("0.25");
+  expect(box().error_prob).toBe(0.25);
 });
 
 test("opening any inspector writes nothing", async () => {
@@ -236,7 +270,7 @@ test("focus moves to the inspector heading when Delete box or Remove link unmoun
   expect(screen.getByRole("heading", { level: 2, name: "Payment" })).toHaveFocus();
   await user.click(screen.getByRole("button", { name: "Delete box" }));
   expect(screen.getByRole("heading", { level: 2, name: "Scenario" })).toHaveFocus();
-  act(() => store.getState().select({ kind: "link", key: "checkout->pg" }));
+  act(() => store.getState().select({ kind: "link", key: "checkout->pg:stock_store" }));
   await user.click(await screen.findByRole("button", { name: "Remove link" }));
   expect(screen.getByRole("heading", { level: 2, name: "Scenario" })).toHaveFocus();
 });
@@ -284,7 +318,7 @@ test("Connections shows incoming links and says when no target is valid", async 
 
 test("link mode names the link and removes it", async () => {
   const store = createWorkspaceStore(presetDoc());
-  store.getState().select({ kind: "link", key: "checkout->pg" });
+  store.getState().select({ kind: "link", key: "checkout->pg:stock_store" });
   render(withStore(<Inspector />, store));
   const user = userEvent.setup();
   expect(screen.getByRole("heading", { level: 2, name: "Link" })).toBeVisible();
@@ -375,7 +409,7 @@ test("Connections offers a role picker when multiple roles fit and LinkPanel swi
   });
   unmount();
 
-  store.getState().select({ kind: "link", key: `${id}->${PG}` });
+  store.getState().select({ kind: "link", key: `${id}->${PG}:order_store` });
   render(withStore(<Inspector />, store));
   const linkRole = await screen.findByLabelText("Role");
   await user.selectOptions(linkRole, "stock_store");
@@ -495,4 +529,51 @@ test("the order saga edits its optional activity slots", async () => {
   expect(screen.getByText(/Minimum is 1/)).toBeVisible();
   await user.click(screen.getByRole("checkbox", { name: /No limit/ }));
   expect(slots()).toBeNull();
+});
+
+test("on_zero (a oneOf of consts) is a control, and sold_out is offered for memcached only", async () => {
+  const branch = (boxBranch("cache_kv").properties as Record<string, never>).strategy;
+  const show = (flavor: string) => {
+    const onChange = vi.fn();
+    const { unmount } = render(
+      <SchemaField
+        schema={branch}
+        value={{ kind: "kv_decr", on_zero: "success" }}
+        path={["strategy"]}
+        hintKey="strategy"
+        hints={BOX_HINTS.cache_kv}
+        onChange={onChange}
+        filterOptions={(k, o) =>
+          k === "strategy.on_zero" && flavor !== "memcached" ? o.filter((x) => x !== "sold_out") : o
+        }
+      />,
+    );
+    return { onChange, unmount };
+  };
+  const a = show("valkey");
+  expect(screen.getByRole("radio", { name: /Sale/ })).toBeChecked();
+  expect(screen.queryByRole("radio", { name: /Sold out/ })).toBeNull();
+  a.unmount();
+  const b = show("memcached");
+  await userEvent.click(screen.getByRole("radio", { name: /Sold out/ }));
+  expect(b.onChange).toHaveBeenCalledWith(["strategy", "on_zero"], "sold_out");
+});
+
+test("a rejected number is reverted on blur and says so", async () => {
+  const user = userEvent.setup();
+  const onCommit = vi.fn();
+  render(
+    <NumberField
+      label="Failure probability"
+      value={0.02}
+      parse={(t) => (Number(t) > 1 ? { error: "Maximum is 1." } : { value: Number(t) })}
+      onCommit={onCommit}
+    />,
+  );
+  const input = screen.getByLabelText("Failure probability");
+  await user.clear(input);
+  await user.type(input, "1.5");
+  await user.tab();
+  expect(input).toHaveValue("0.02");
+  expect(screen.getByText("Maximum is 1. Kept 0.02.")).toBeInTheDocument();
 });

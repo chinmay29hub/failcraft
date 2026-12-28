@@ -9,6 +9,8 @@ Flow advances in time steps. In each step it estimates how many buyers reach the
 
 When several requests can read the same stock before an update completes, Flow estimates how often their operations overlap. The selected stock strategy determines whether those requests can lose an update, abort, or retry. The same approach estimates the effect of a hot row, checkout retries, and a waiting room at [giant scale](/scenarios/#giant-scale).
 
+Flow is deterministic and ignores the seed: the same design and scenario always give the same numbers. Use Exact to see how results vary across seeds.
+
 Choose Exact for individual request timelines, invariant witnesses, and animated request tokens. Flow reports aggregate counts, queue depths, and latency estimates.
 
 ## Fault scenarios
@@ -24,5 +26,7 @@ Flow labels checks as estimated and reports a 90% interval. For counts of violat
 ## Agreement with the exact engine
 
 The cross-validation suite runs the same designs and scenarios in both engines. The allowed difference is the larger of the absolute allowance and the relative allowance multiplied by the absolute Exact result. The suite tracks known differences separately, using the recorded Exact and Flow values shown below.
+
+Flow is a fluid estimate, so some designs diverge from Exact by more than sampling noise. The race-based oversell in the naive read-modify-write design and the uneven-drain undersell in bucketed stock are estimated from overlap probabilities, so the Flow count can sit well away from the single Exact count; read it against its 90% interval. Queue depths and latency tails are smoothed averages, so they are also less jagged than in Exact.
 
 <XvalTable />

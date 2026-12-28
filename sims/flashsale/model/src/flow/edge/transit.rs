@@ -1,12 +1,24 @@
 //! Delayed edge forwarding and the buyer deadline while the request is in transit.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use super::{Sends, ticks};
-use crate::flow::client::{Client, MAX_TRIES};
+use crate::flow::client::{Client, DrawVisit, MAX_TRIES};
+
+/// One human slice of a shared send, cut only when it is due: a challenge filter queues 32
+/// slices of every tick, and holding them all cut would keep ~30x the visits in flight.
+struct Lazy {
+    src: Rc<Sends>,
+    start: f64,
+    share: f64,
+    probe: usize,
+    delay_ns: u64,
+}
 
 pub(super) struct Transit {
     pending: BTreeMap<usize, Sends>,
+    lazy: BTreeMap<usize, Vec<Lazy>>,
     timeout_s: Option<f64>,
     timeouts: BTreeMap<usize, Sends>,
 }
@@ -15,13 +27,89 @@ impl Transit {
     pub(super) fn new(timeout_s: Option<f64>) -> Self {
         Self {
             pending: BTreeMap::new(),
+            lazy: BTreeMap::new(),
             timeout_s,
             timeouts: BTreeMap::new(),
         }
     }
 
     pub(super) fn take(&mut self, k: usize) -> Sends {
+        self.cut(k);
         self.pending.remove(&k).unwrap_or_default()
+    }
+
+    /// Whether `pass_after` would only merge a human slice of `base` (nothing times out and no
+    /// refresh timer reads the visits), so the slice can be cut at its due tick instead.
+    pub(super) fn can_defer(&self, base: &Sends, delay_ns: u64, client: &Client) -> bool {
+        let Some(timeout_s) = self.timeout_s else {
+            return true;
+        };
+        if delay_ns == 0 {
+            return true;
+        }
+        !client.has_refresh()
+            && (0..=MAX_TRIES).all(|a| {
+                let mass = if a < MAX_TRIES {
+                    base.full[a] + base.replay[a]
+                } else {
+                    base.double_click
+                };
+                mass <= 0.0
+                    || delay_ns < ((timeout_s - base.edge_s[a]).max(0.0) * 1e9).round() as u64
+            })
+    }
+
+    /// Queue `src.scaled_from(start, share, 0, 0)` with its challenge mass in `probe`.
+    pub(super) fn pass_slice_after(
+        &mut self,
+        k: usize,
+        dt_ns: u64,
+        delay_ns: u64,
+        slice: (&Rc<Sends>, f64, f64, usize),
+    ) {
+        let (src, start, share, probe) = slice;
+        let due = k.saturating_add(ticks(delay_ns, dt_ns));
+        self.lazy.entry(due).or_default().push(Lazy {
+            src: Rc::clone(src),
+            start,
+            share,
+            probe,
+            delay_ns,
+        });
+    }
+
+    /// Merge the slices due at `due` into `pending`, in the order they were queued.
+    fn cut(&mut self, due: usize) {
+        let Some(lazy) = self.lazy.remove(&due) else {
+            return;
+        };
+        // Join the slices' visits once at the end instead of after every merge.
+        let mut visits = Vec::new();
+        for l in &lazy {
+            let mut sends = l.src.scaled_from(l.start, l.share, 0.0, 0.0);
+            visits.append(&mut sends.draw_visits);
+            sends.challenge[l.probe] = sends.total();
+            if self.timeout_s.is_some() && l.delay_ns > 0 {
+                let delay_s = l.delay_ns as f64 / 1e9;
+                for a in 0..=MAX_TRIES {
+                    let mass = if a < MAX_TRIES {
+                        sends.full[a] + sends.replay[a]
+                    } else {
+                        sends.double_click
+                    };
+                    if mass > 0.0 {
+                        sends.edge_s[a] += delay_s;
+                        if a < MAX_TRIES {
+                            sends.age_s[a] += delay_s;
+                        }
+                    }
+                }
+            }
+            self.pending.entry(due).or_default().merge(sends);
+        }
+        let pending = self.pending.entry(due).or_default();
+        pending.draw_visits.append(&mut visits);
+        DrawVisit::coalesce(&mut pending.draw_visits);
     }
 
     pub(super) fn expired(&mut self, k: usize) -> Sends {
@@ -143,9 +231,8 @@ impl Transit {
                 }
             }
         }
-        self.pending
-            .entry(k.saturating_add(ticks(delay_ns, dt_ns)))
-            .or_default()
-            .merge(sends);
+        let due = k.saturating_add(ticks(delay_ns, dt_ns));
+        self.cut(due);
+        self.pending.entry(due).or_default().merge(sends);
     }
 }

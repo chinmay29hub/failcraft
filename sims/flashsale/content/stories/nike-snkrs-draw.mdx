@@ -31,7 +31,7 @@ These points describe how draws work in general, not documented details of Nike'
 
 ## Reproduce it in Failcraft
 
-- Use preset `10-lottery`: entry window, draw, token issuance and a bot filter before the draw.
+- Open `10-lottery` (entry window, draw, token issuance and a bot filter before the draw). Compare it with the first-come-first-served baseline `04-conditional-update`, and with the Bot filter box removed.
 - Compare against an FCFS design such as `04-conditional-update` under the same demand. Watch bot win share, stock-check load, and how outcome varies with arrival time.
 - Turn the bot filter off and see how much of the draw bots capture. Raise its false-positive rate and watch real buyers get filtered.
 

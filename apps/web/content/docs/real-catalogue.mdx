@@ -33,7 +33,7 @@ Every box in a design names a technology. In real mode some run as real containe
 | rate_limiter | nginx and Envoy, HAProxy, APISIX | yes | Docker only for now | |
 | bot_filter | ModSecurity | yes | Docker only for now | |
 | outbox_relay | Debezium (CDC mode) | yes | Docker only for now | |
-| order_saga | Temporal | yes | Docker only | |
+| order_saga | Temporal | yes | yes | |
 
 A design that uses a technology the chosen target cannot run is refused before anything starts, with the box and the reason.
 

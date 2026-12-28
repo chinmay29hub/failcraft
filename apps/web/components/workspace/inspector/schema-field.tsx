@@ -23,6 +23,8 @@ export interface SchemaFieldProps {
   filterOptions?(hintKey: string, options: string[]): string[];
   /** Names the owner in the "not supported by" error. */
   ownerLabel?: string;
+  /** The schema does not require this field, so an absent value is legal and "No limit" applies. */
+  optional?: boolean;
 }
 
 const DIST_REF = "#/$defs/Dist";
@@ -40,18 +42,59 @@ export function kindBranches(s: JsonSchema): JsonSchema[] | null {
   return ok ? (one as JsonSchema[]) : null;
 }
 
-const stringEnum = (s: JsonSchema): string[] | null =>
-  s.type === "string" && Array.isArray(s.enum) ? (s.enum as string[]) : null;
+/** A string `enum`, or a `oneOf` of string `const`s (how schemars writes a documented enum). */
+const stringEnum = (s: JsonSchema): string[] | null => {
+  if (s.type === "string" && Array.isArray(s.enum)) return s.enum as string[];
+  const one = s.oneOf;
+  if (!Array.isArray(one) || one.length === 0) return null;
+  return (one as JsonSchema[]).every((b) => typeof b.const === "string")
+    ? (one as JsonSchema[]).map((b) => b.const as string)
+    : null;
+};
 
 /** True for the fields the inspector gives their own section: choices, unions and objects. */
 export function isSectionField(schema: JsonSchema): boolean {
   if (schema.$ref === DIST_REF) return false;
-  const s = resolve(schema);
+  const u = unwrapNullable(resolve(schema));
+  const s = u.s;
+  if (u.nullable && s.type === "object") return false;
   return stringEnum(s) !== null || kindBranches(s) !== null || s.type === "object";
 }
 
 const hasType = (s: JsonSchema, t: string): boolean =>
   s.type === t || (Array.isArray(s.type) && s.type.includes(t));
+
+/** `anyOf`/`oneOf: [T, {type: "null"}]` is T that may be null. */
+export function unwrapNullable(s: JsonSchema): { s: JsonSchema; nullable: boolean } {
+  for (const alts of [s.anyOf, s.oneOf]) {
+    if (!Array.isArray(alts)) continue;
+    const rest = (alts as JsonSchema[]).filter((b) => b.type !== "null");
+    if (rest.length === 1 && rest.length < alts.length) {
+      return { s: resolve(rest[0]), nullable: true };
+    }
+  }
+  return { s, nullable: hasType(s, "null") };
+}
+
+/** Fields that must be > 0 in `validate.rs` though the generated schema allows 0. */
+const POSITIVE = new Set([
+  "slots",
+  "replicas",
+  "threads_per_replica",
+  "pool_size",
+  "max_connections",
+  "max_client_conn",
+  "max_conn_per_backend",
+  "max_concurrency",
+  "cpu_cores",
+  "cores_per_node",
+  "nodes",
+  "tokens",
+  "max_batch",
+  "buckets",
+  "probes",
+  "partitions",
+]);
 
 const lastKey = (key: string): string => key.slice(key.lastIndexOf(".") + 1);
 
@@ -66,7 +109,10 @@ export function SchemaField(props: SchemaFieldProps) {
   if (schema.$ref === DIST_REF) {
     return <DistField value={value as Dist} onChange={set} label={label} disabled={disabled} />;
   }
-  const s = resolve(schema);
+  const { s, nullable: nullish } = unwrapNullable(resolve(schema));
+
+  // An optional object (scenario `bots`, `refresh`) has its own editor or none: never half-fill it.
+  if (nullish && s.type === "object") return null;
 
   const choices = stringEnum(s);
   if (choices) {
@@ -101,6 +147,7 @@ export function SchemaField(props: SchemaFieldProps) {
                 value={(value as Record<string, unknown> | undefined)?.[name]}
                 path={[...path, name]}
                 hintKey={`${hintKey}.${name}`}
+                optional={!((branch?.required as string[] | undefined) ?? []).includes(name)}
               />
             ))}
           </div>
@@ -124,18 +171,28 @@ export function SchemaField(props: SchemaFieldProps) {
   const integer = hasType(s, "integer");
   if (integer || hasType(s, "number")) {
     const bounds = schemaBounds(s);
-    // validate.rs needs slots > 0 but the generated schema says 0; the UI validator lacks the rule.
-    const min = lastKey(hintKey) === "slots" ? Math.max(bounds.min ?? 0, 1) : bounds.min;
-    const max = bounds.max;
-    const nullable = hasType(s, "null");
+    const key = lastKey(hintKey);
+    // Probabilities are 0 to 1 whatever the schema says (it types them as plain numbers).
+    const prob = /_(prob|probability)$/.test(key);
+    const min = POSITIVE.has(key) ? Math.max(bounds.min ?? 0, 1) : prob ? 0 : bounds.min;
+    const max = prob ? Math.min(bounds.max ?? 1, 1) : bounds.max;
+    const exclusive = typeof s.exclusiveMinimum === "number" ? s.exclusiveMinimum : undefined;
+    const nullable = nullish || props.optional === true;
+    const base = (t: string) =>
+      integer ? parseIntField(t, min, max) : parseNumberField(t, min, max);
     return (
       <NumberField
         label={label}
-        help={hint?.help}
-        unit={hint?.unit ?? (lastKey(hintKey).endsWith("_ms") ? "ms" : undefined)}
+        help={hint?.help ?? (prob ? "A probability from 0 to 1." : undefined)}
+        unit={hint?.unit ?? (key.endsWith("_ms") ? "ms" : undefined)}
         value={typeof value === "number" ? value : null}
-        parse={(t) => (integer ? parseIntField(t, min, max) : parseNumberField(t, min, max))}
-        nullable={nullable ? { restoreTo: Math.max(min ?? 0, 1) } : undefined}
+        parse={(t) => {
+          const r = base(t);
+          return exclusive !== undefined && "value" in r && r.value <= exclusive
+            ? { error: `Must be greater than ${exclusive}.` }
+            : r;
+        }}
+        nullable={nullable ? { restoreTo: prob ? 0 : Math.max(min ?? 0, 1) } : undefined}
         disabled={disabled}
         onCommit={set}
       />
@@ -156,6 +213,7 @@ export function SchemaField(props: SchemaFieldProps) {
               value={(value as Record<string, unknown> | undefined)?.[name]}
               path={[...path, name]}
               hintKey={`${hintKey}.${name}`}
+              optional={!((s.required as string[] | undefined) ?? []).includes(name)}
             />
           ))}
         </div>
@@ -319,6 +377,7 @@ function KindList(p: SchemaFieldProps & { label: string; help?: string; branches
                   value={(item as Record<string, unknown>)[name]}
                   path={[...p.path, i, name]}
                   hintKey={`${p.hintKey}.${name}`}
+                  optional={!((branch?.required as string[] | undefined) ?? []).includes(name)}
                 />
               ))}
             </li>

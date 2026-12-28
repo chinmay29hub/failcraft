@@ -29,6 +29,9 @@ use super::queue::{
     normalize_order_mass,
 };
 use super::race::{self, Race};
+
+/// Steps a tick's decisions on bucketed stock are walked in.
+const BUCKET_STEPS: usize = 200;
 use super::sql;
 use crate::entities::{Outcome, TxnKind};
 use crate::metrics::{
@@ -2318,6 +2321,16 @@ impl Server {
             for (grp, reset_share) in self.groups.iter_mut().zip(&mut resets) {
                 grp.amp = amp;
                 if let Some((replicas, stale)) = k8s.checkout_capacity(grp.checkout_ix, k) {
+                    // Queues are per replica: keep their total mass when the count changes.
+                    if grp.replicas > 0.0 && replicas > 0.0 && replicas != grp.replicas {
+                        let f = grp.replicas / replicas;
+                        grp.threads.backlog *= f;
+                        grp.pool.backlog *= f;
+                        grp.queue.scale(f);
+                        grp.pool_q = grp.pool_q.map(|q| q * f);
+                        grp.arrived *= f;
+                        grp.begun *= f;
+                    }
                     grp.replicas = replicas;
                     *reset_share = stale;
                 }
@@ -2776,8 +2789,10 @@ impl Server {
                     }
                 }
                 self.facts.truth -= won_tot;
-                if so_tot > 0.0 && self.facts.truth > 0.5 {
-                    self.facts.false_sold_out += so_tot;
+                // truth is the mean of a count of whole units waiting for their `INCR`: a refusal is
+                // false when at least one is there (Poisson)
+                if so_tot > 0.0 && self.facts.truth > 0.0 {
+                    self.facts.false_sold_out += so_tot * (1.0 - libm::exp(-self.facts.truth));
                 }
             }
         }
@@ -3845,11 +3860,16 @@ impl Server {
                     weight(g)
                         * race::window_s(
                             self.race,
+                            self.cost.stmt.mean_s,
                             g.app.mean_s,
                             self.cost.cpu_wait_s,
                             r.wait.mean_s(),
                             g.ok.snap_to_lock,
-                            if self.occ { g.ok.hold } else { 0.0 },
+                            if self.occ || self.race == Race::LostUpdate {
+                                g.ok.hold
+                            } else {
+                                0.0
+                            },
                         )
                 })
                 .sum();
@@ -3932,13 +3952,31 @@ impl Server {
         let f = &mut self.facts;
         let stale = out * q;
         let mut decided = out - stale;
-        let miss_prob = self
-            .bucketed
-            .map_or(0.0, |b| b.miss_prob(f.initial as f64, f.truth));
-        if miss_prob > 0.0 {
-            let missed = decided * miss_prob;
-            f.false_sold_out += missed;
-            decided -= missed;
+        // attempts whose start bucket is empty are refused; those while stock remains elsewhere
+        // are false sold-outs. A tick can decide more attempts than units are left, so walk it in
+        // steps that each sell a small share of what is left.
+        if let Some(b) = self.bucketed {
+            let (initial, mut left, mut units) = (f.initial as f64, decided, f.truth);
+            decided = 0.0;
+            for i in 0..=BUCKET_STEPS {
+                let (refused, false_share) = b.refusal(initial, units);
+                let share = (0.05 * units).max(0.25) / (1.0 - refused).max(0.05);
+                // the last step takes the rest whole
+                let step = if i == BUCKET_STEPS {
+                    left
+                } else {
+                    left.min(share)
+                };
+                f.false_sold_out += step * false_share;
+                let sold = (step * (1.0 - refused)).min(units.max(0.0));
+                decided += sold;
+                units -= sold;
+                left -= step;
+                if left <= 1e-9 || units <= 0.01 {
+                    break;
+                }
+            }
+            // what is left once the stock is gone is a true sold-out; `success` caps by the row
         }
         let restored = out_r * (1.0 - q);
         let kept = if out > 0.0 { 1.0 - limited / out } else { 1.0 };

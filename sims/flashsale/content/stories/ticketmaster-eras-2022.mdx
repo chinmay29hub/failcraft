@@ -34,8 +34,8 @@ The reported 10-minute hold is a separate lever: a short reservation window retu
 
 ## Reproduce it in Failcraft
 
-- Start with `10-lottery` (lottery or draw plus invite tokens and a bot filter). Set demand many times the stock and raise the bot share on the Bots box. Watch bots ignoring per-user limits and whether filtering before the draw protects real buyers.
-- Switch to `09-waiting-room` and try FIFO against random and the shuffled pre-queue. Watch admission rate and who gets in.
+- Open `10-lottery` and `09-waiting-room`; compare with `04-conditional-update`, the first-come-first-served click race the draw replaces. For the draw: set demand many times the stock and raise the bot share on the Bots box. Watch bots ignoring per-user limits and whether filtering before the draw protects real buyers.
+- Once `09-waiting-room` ships, try FIFO against random and the shuffled pre-queue. Watch admission rate and who gets in.
 - Make the token or code check slow and see the admission path become the bottleneck.
 
 ## Sources

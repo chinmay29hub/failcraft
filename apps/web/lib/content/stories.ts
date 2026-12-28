@@ -14,6 +14,14 @@ export function compareStories(
   return a.title.localeCompare(b.title, "en");
 }
 
+/** Hand-written <title>s for stories whose full title would be cut mid-phrase by seoTitle. */
+export const STORY_SEO_TITLES: Record<string, string> = {
+  "bucketed-stock-false-sold-out": "Bucketed stock and the false sold-out",
+  "nike-snkrs-draw": "Nike SNKRS: from FCFS to a random draw",
+  "shopify-bfcm-overprovisioning": "Shopify BFCM 2023: over-provisioning",
+  "uber-retry-storms-2026": "Uber 2026: how retries multiply",
+};
+
 export type StoryCard = Pick<
   StoryFrontmatter,
   "slug" | "title" | "company" | "year" | "summary" | "presets" | "tags" | "verified"

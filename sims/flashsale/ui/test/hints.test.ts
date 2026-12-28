@@ -22,6 +22,13 @@ const hasKindBranches = (s: Schema): s is Schema & { oneOf: Schema[] } =>
   (s.oneOf as Schema[]).every((b) => (b.properties as Schema | undefined)?.kind);
 const kindOf = (b: Schema) => ((b.properties as Schema).kind as { const: string }).const;
 
+/** `anyOf: [T, null]` is T. */
+const unwrapNull = (s: Schema): Schema => {
+  const alts = s.anyOf as Schema[] | undefined;
+  const rest = alts?.filter((b) => b.type !== "null");
+  return rest?.length === 1 && alts && rest.length < alts.length ? resolve(rest[0]) : s;
+};
+
 /** Every field below `node`, as dotted hint keys; `Dist` fields are leaves (DistField owns them). */
 function walk(node: Schema, prefix: string, hints: Record<string, FieldHint>, out: Visit[]): void {
   const props = (node.properties ?? {}) as Record<string, Schema>;
@@ -30,7 +37,7 @@ function walk(node: Schema, prefix: string, hints: Record<string, FieldHint>, ou
     const key = prefix ? `${prefix}.${name}` : name;
     out.push({ key, schema: raw, hint: hints[key] });
     if (raw.$ref === "#/$defs/Dist") continue;
-    const s = resolve(raw);
+    const s = unwrapNull(resolve(raw));
     if (s.type === "array") {
       walkArrayItem(s.items as Schema, key, hints, out);
     } else if (hasKindBranches(s)) {

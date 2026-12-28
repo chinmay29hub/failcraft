@@ -22,6 +22,16 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+/** First negative or non-finite number in a timing distribution, as `"mean_ns"`; the schema leaves these to validateParams. */
+function badNumber(v: unknown, path = ""): string | undefined {
+  if (typeof v === "number") return Number.isFinite(v) && v >= 0 ? undefined : path;
+  if (!isObject(v)) return undefined;
+  for (const [k, x] of Object.entries(v)) {
+    const bad = badNumber(x, path ? `${path}.${k}` : k);
+    if (bad) return bad;
+  }
+}
+
 function quoted(v: unknown): string {
   return JSON.stringify(typeof v === "string" ? v : "");
 }
@@ -61,6 +71,10 @@ export function parseProfile(v: unknown): Profile {
       if (c.kind !== "postgres") throw new ProfileError(`unknown component kind ${quoted(c.kind)}`);
       if (seenPostgres) throw new ProfileError('component "postgres" appears twice');
       seenPostgres = true;
+      for (const f of ["stmt_time", "commit_time"]) {
+        const bad = badNumber(c[f]);
+        if (bad) throw new ProfileError(`${f}.${bad} must not be negative`);
+      }
       if (c.cpu_cores_cap === 0) throw new ProfileError("cpu_cores_cap must be at least 1");
     }
   }

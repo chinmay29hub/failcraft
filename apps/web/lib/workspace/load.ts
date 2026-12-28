@@ -7,7 +7,6 @@ import type {
 } from "@failcraft/schema-ts";
 import {
   autoLayout,
-  DEFAULT_SCENARIO,
   PRESETS,
   presetRequest,
   SCENARIO_SETUP,
@@ -33,7 +32,7 @@ import {
 
 export function docFromPreset(
   id: string,
-  scenario: Scenario = DEFAULT_SCENARIO,
+  scenario?: Scenario,
   setup?: ScenarioSetup,
 ): WorkspaceDoc | undefined {
   const preset = PRESETS.find((p) => p.id === id);
@@ -71,7 +70,6 @@ export interface LoadResult {
   doc: WorkspaceDoc;
   designId?: string;
   run?: { runId: string; summary: RunSummary; buckets: BucketSnapshot[]; mode?: RunMode };
-  autoRun: boolean;
   engineVersion?: string;
   notice?: { tone: "info" | "error"; text: string; action?: "rerun-current" };
 }
@@ -93,7 +91,6 @@ const DEPS: LoadDeps = {
 
 const fallback = (text: string): LoadResult => ({
   doc: defaultDoc(),
-  autoRun: false,
   notice: { tone: "error", text },
 });
 
@@ -109,13 +106,10 @@ const STALE_FORMAT = "A saved design could not be opened because its format chan
 async function fromShare(payload: string, deps: LoadDeps): Promise<LoadResult> {
   try {
     const p = await decodeShare(payload, validateParams);
-    const result: LoadResult = {
-      doc: p.doc,
-      autoRun: validateDesign(params(p.doc).design).length === 0,
-    };
+    const result: LoadResult = { doc: p.doc };
     if (p.engine_version === ENGINE_VERSION) return result;
     if (!(await deps.engineAvailable(p.engine_version))) {
-      return { ...result, autoRun: false, notice: unavailableEngineNotice(p.engine_version) };
+      return { ...result, notice: unavailableEngineNotice(p.engine_version) };
     }
     return {
       ...result,
@@ -143,10 +137,9 @@ function fromPreset(id: string, scenario: string | undefined): LoadResult {
   );
   if (!doc) return fallback(`Unknown preset "${id}".`);
   return known
-    ? { doc, autoRun: false }
+    ? { doc }
     : {
         doc,
-        autoRun: false,
         notice: {
           tone: "error",
           text: `Unknown scenario "${scenario}". Showing the default scenario.`,
@@ -162,10 +155,8 @@ export async function loadFromFragment(
   switch (state.kind) {
     case "share":
       return fromShare(state.payload, deps);
-    case "preset": {
-      const r = fromPreset(state.id, state.scenario);
-      return state.autorun && !r.notice ? { ...r, autoRun: true } : r;
-    }
+    case "preset":
+      return fromPreset(state.id, state.scenario);
     case "run": {
       const rec = await deps.getRun(state.id).catch(() => undefined);
       if (!rec) return fallback("That saved run no longer exists in this browser.");
@@ -179,7 +170,6 @@ export async function loadFromFragment(
         return {
           doc,
           run: { runId: rec.id, summary: rec.summary, buckets: rec.buckets, mode: rec.mode },
-          autoRun: false,
         };
       } catch (e) {
         if (e instanceof DocError) return fallback(STALE_FORMAT);
@@ -194,14 +184,14 @@ export async function loadFromFragment(
     case "none": {
       // Storage errors fall back silently: a first visit or a private window is not an error.
       const [rec] = await deps.recentDesigns(SIM_ID, 1).catch(() => []);
-      return rec ? openDesign(rec) : { doc: defaultDoc(), autoRun: false };
+      return rec ? openDesign(rec) : { doc: defaultDoc() };
     }
   }
 }
 
 function openDesign(rec: DesignRecord): LoadResult {
   try {
-    return { doc: parseDoc(rec.doc, validateParams), designId: rec.id, autoRun: false };
+    return { doc: parseDoc(rec.doc, validateParams), designId: rec.id };
   } catch (e) {
     if (e instanceof DocError) return fallback(STALE_FORMAT);
     throw e;

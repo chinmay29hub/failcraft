@@ -182,6 +182,11 @@ fn rejects_invalid_k8s_designs() {
             "dep: needs exactly one manages link",
         ),
         (
+            "cluster too many nodes",
+            Box::new(|d| set_box(d, "cluster", "/nodes", json!(1_000_000_000))),
+            "cluster: nodes must be ≤ 1000",
+        ),
+        (
             "hpa min>max",
             Box::new(|d| set_box(d, "hpa", "/min_replicas", json!(11))),
             "hpa: min_replicas must be ≤ max_replicas",

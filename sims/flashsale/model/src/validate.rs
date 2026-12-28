@@ -30,6 +30,7 @@ const MAX_SKUS: usize = 64;
 // shortcut: every attempt keeps its slab slot for the whole run; recycled attempts are P2 perf work.
 pub(crate) const MAX_ATTEMPTS_TOTAL: u64 = 20_000_000;
 const MAX_ROW_PER_UNIT_STOCK: u64 = 1_000_000;
+const MAX_EXPIRY_BATCH: u32 = 100_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -1262,6 +1263,11 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
                 "{}: needs order_store and stock_store links",
                 id(i)
             ));
+        }
+        if let BoxConfig::ReservationExpiry(c) = &p.design.boxes[i].config
+            && c.batch > MAX_EXPIRY_BATCH
+        {
+            return Err(format!("{}: batch must be ≤ {MAX_EXPIRY_BATCH}", id(i)));
         }
     }
     if of_kind(Kind::ReservationExpiry).count() > 1 {

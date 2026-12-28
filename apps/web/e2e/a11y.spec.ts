@@ -83,6 +83,7 @@ test("Report has no WCAG A/AA violations after a run", async ({ page }) => {
 
 test("the embed player has no WCAG A/AA violations after its first bucket", async ({ page }) => {
   await page.goto("/embed/#preset=01-naive-rmw");
+  await page.getByRole("button", { name: "Run simulation" }).click();
   await expect(page.getByTestId("stat-orders-value")).toHaveText(/^(≈ )?\d/, { timeout: 30_000 });
   await expectAccessible(page);
   await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);

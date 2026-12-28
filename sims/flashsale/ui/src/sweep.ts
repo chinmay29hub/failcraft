@@ -62,12 +62,17 @@ function allowed(w: Walk, key: string, values: string[]): { values: string[]; no
           ? supportedAlgorithms(b.tech ?? "nginx")
           : [];
   if (!only.length) return { values };
-  const kept = values.filter((v) => only.includes(v));
-  const dropped = values.filter((v) => !only.includes(v));
+  // A sweep can't add the lock_backend link redis_lock needs, so offer it only when the design has it.
+  const hasLock =
+    (b as { strategy?: { kind?: string } } | undefined)?.strategy?.kind === "redis_lock";
+  const ok = (v: string) =>
+    only.includes(v) && (key !== "strategy" || v !== "redis_lock" || hasLock);
+  const kept = values.filter(ok);
+  const dropped = values.filter((v) => !ok(v));
   const tech = b && "tech" in b && b.tech ? b.tech : b?.kind;
   return {
     values: kept,
-    ...(dropped.length && { note: `${dropped.join(", ")} not supported by ${tech}` }),
+    ...(dropped.length && { note: `${dropped.join(", ")} not available for ${tech} here` }),
   };
 }
 

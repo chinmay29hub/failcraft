@@ -128,3 +128,11 @@ test("fmtDist formats the four wire variants", () => {
     "log-normal, median 0.18ms, σ 0.6",
   );
 });
+
+test("parseProfile rejects a negative timing at import", () => {
+  const bad = structuredClone(PUBLISHED_PROFILE) as unknown as {
+    components: { stmt_time: unknown }[];
+  };
+  bad.components[0].stmt_time = { kind: "exponential", mean_ns: -5 };
+  expect(() => parseProfile(bad)).toThrow(/stmt_time\.mean_ns must not be negative/);
+});

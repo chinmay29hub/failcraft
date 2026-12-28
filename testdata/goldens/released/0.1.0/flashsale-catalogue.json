@@ -1674,7 +1674,7 @@
       "engine_version": "0.1.0",
       "events_processed": 9234,
       "name": "kv-sync-failover-seed42",
-      "output_hash": "ae594ea93ec3765c",
+      "output_hash": "e6dc6729ea477999",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -1855,7 +1855,7 @@
       "engine_version": "0.1.0",
       "events_processed": 8721,
       "name": "kv-memcached-sold-out-seed42",
-      "output_hash": "62a38a0fa6e720e8",
+      "output_hash": "b5e53fd5fbc6eb12",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",

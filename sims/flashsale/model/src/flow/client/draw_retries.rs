@@ -4,10 +4,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{AttemptClock, DrawVisit, MAX_TRIES, Sends};
 
+/// A primary attempt over `from..to`; only the attempt order is ever read back.
+#[derive(Clone, Copy)]
+struct Primary {
+    to: f64,
+    attempt: (usize, usize),
+}
+
+/// Disjoint primaries keyed by `from` bits (buyer ranges are non-negative, so bit order is
+/// numeric order); a map keeps a split O(log n) instead of shifting a long sorted Vec.
+/// Touching primaries of one attempt are kept merged.
+type Active = BTreeMap<u64, Primary>;
+
 #[derive(Default)]
 pub(super) struct DrawRetries {
     overlapping: BTreeSet<usize>,
-    active: BTreeMap<usize, Vec<DrawVisit>>,
+    active: BTreeMap<usize, Active>,
     replies: BTreeMap<usize, Vec<Retry>>,
     sends: BTreeMap<usize, Vec<Retry>>,
 }
@@ -66,11 +78,9 @@ impl DrawRetries {
         for reply in self.replies.remove(&k).into_iter().flatten() {
             partition(
                 reply.visit,
-                self.active
-                    .get(&reply.visit.origin)
-                    .map_or(&[], Vec::as_slice),
+                self.active.get(&reply.visit.origin),
                 |part, active| {
-                    if active.is_some_and(|active| attempt(active) > attempt(part)) {
+                    if active.is_some_and(|active| active > attempt(part)) {
                         return;
                     }
                     if reply.timing.abandoned {
@@ -99,13 +109,13 @@ impl DrawRetries {
         for retry in due {
             let active = self.active.entry(retry.visit.origin).or_default();
             let mut sent = Vec::new();
-            partition(retry.visit, active, |mut part, current| {
+            partition(retry.visit, Some(&*active), |mut part, current| {
                 // A retry already on the timer still sends after a notice, using the
                 // current primary's try count. A simultaneous retry can advance it again.
-                let previous = current
-                    .filter(|current| attempt(*current) > attempt(part))
-                    .unwrap_or(part);
-                part.try_ix = (previous.try_ix + 1).min(MAX_TRIES - 1);
+                let previous_try = current
+                    .filter(|current| *current > attempt(part))
+                    .map_or(part.try_ix, |(_, try_ix)| try_ix);
+                part.try_ix = (previous_try + 1).min(MAX_TRIES - 1);
                 part.sent_tick = k;
                 sent.push(part);
             });
@@ -138,32 +148,44 @@ fn attempt(visit: DrawVisit) -> (usize, usize) {
     (visit.sent_tick, visit.try_ix)
 }
 
+/// Key of the first primary whose `to` is past `from`.
+fn first_key(ranges: &Active, from: f64) -> u64 {
+    match ranges.range(..=from.to_bits()).next_back() {
+        Some((&key, primary)) if primary.to > from => key,
+        _ => from.to_bits(),
+    }
+}
+
 fn partition(
     mut visit: DrawVisit,
-    ranges: &[DrawVisit],
-    mut part: impl FnMut(DrawVisit, Option<DrawVisit>),
+    ranges: Option<&Active>,
+    mut part: impl FnMut(DrawVisit, Option<(usize, usize)>),
 ) {
-    let start = ranges.partition_point(|range| range.to <= visit.from);
-    for &range in &ranges[start..] {
-        if range.from >= visit.to {
+    let from = visit.from;
+    for (&key, &range) in ranges
+        .into_iter()
+        .flat_map(|r| r.range(first_key(r, from)..))
+    {
+        let range_from = f64::from_bits(key);
+        if range_from >= visit.to {
             break;
         }
-        if visit.from < range.from {
+        if visit.from < range_from {
             part(
                 DrawVisit {
-                    to: range.from,
+                    to: range_from,
                     ..visit
                 },
                 None,
             );
-            visit.from = range.from;
+            visit.from = range_from;
         }
         part(
             DrawVisit {
                 to: visit.to.min(range.to),
                 ..visit
             },
-            Some(range),
+            Some(range.attempt),
         );
         visit.from = range.to;
         if visit.from >= visit.to {
@@ -173,19 +195,56 @@ fn partition(
     part(visit, None);
 }
 
-fn set_primary(active: &mut Vec<DrawVisit>, visit: DrawVisit) {
-    let start = active.partition_point(|range| range.to <= visit.from);
-    let end = active.partition_point(|range| range.from < visit.to);
-    let prefix = (start < end && active[start].from < visit.from).then(|| DrawVisit {
-        to: visit.from,
-        ..active[start]
-    });
-    let suffix = (start < end && active[end - 1].to > visit.to).then(|| DrawVisit {
-        from: visit.to,
-        ..active[end - 1]
-    });
-    active.splice(
-        start..end,
-        [prefix, Some(visit), suffix].into_iter().flatten(),
-    );
+fn set_primary(active: &mut Active, visit: DrawVisit) {
+    let keys: Vec<u64> = active
+        .range(first_key(active, visit.from)..)
+        .take_while(|(key, _)| f64::from_bits(**key) < visit.to)
+        .map(|(&key, _)| key)
+        .collect();
+    let first = keys.first().map(|key| (f64::from_bits(*key), active[key]));
+    let last = keys.last().map(|key| active[key]);
+    for key in keys {
+        active.remove(&key);
+    }
+    let (mut from, mut to) = (visit.from, visit.to);
+    let new = attempt(visit);
+    if let Some((first_from, first)) = first
+        && first_from < visit.from
+    {
+        if first.attempt == new {
+            from = first_from;
+        } else {
+            active.insert(
+                first_from.to_bits(),
+                Primary {
+                    to: visit.from,
+                    ..first
+                },
+            );
+        }
+    }
+    if let Some(last) = last
+        && last.to > visit.to
+    {
+        if last.attempt == new {
+            to = last.to;
+        } else {
+            active.insert(visit.to.to_bits(), last);
+        }
+    }
+    // Join a touching predecessor and successor of the same attempt.
+    if let Some((&key, &prev)) = active.range(..from.to_bits()).next_back()
+        && prev.to == from
+        && prev.attempt == new
+    {
+        active.remove(&key);
+        from = f64::from_bits(key);
+    }
+    if let Some(&next) = active.get(&to.to_bits())
+        && next.attempt == new
+    {
+        active.remove(&to.to_bits());
+        to = next.to;
+    }
+    active.insert(from.to_bits(), Primary { to, attempt: new });
 }

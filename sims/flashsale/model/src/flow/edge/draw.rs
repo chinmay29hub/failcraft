@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 use failcraft_engine_core::Metrics;
 use failcraft_engine_flow::dist::{PROBES, mean_s, probe_u, quantile_s};
@@ -146,9 +147,23 @@ impl Filter {
             FilterAction::Challenge { abandon_prob, .. } => {
                 let screened_share = self.cfg.false_positive_prob;
                 let share = screened_share * (1.0 - abandon_prob) / PROBES as f64;
+                let mut shared = None;
                 for (j, dt) in self.challenge.into_iter().enumerate() {
-                    let mut solved_human =
-                        sends.scaled_from(1.0 - screened_share + j as f64 * share, share, 0.0, 0.0);
+                    let start = 1.0 - screened_share + j as f64 * share;
+                    let delay_ns = (dt as u64).saturating_mul(self.dt_ns);
+                    if share > 0.0 && self.transit.can_defer(&sends, delay_ns, client) {
+                        if sends.human_total() > 0.0 {
+                            let src = shared.get_or_insert_with(|| Rc::new(sends.clone()));
+                            self.transit.pass_slice_after(
+                                k,
+                                self.dt_ns,
+                                delay_ns,
+                                (src, start, share, j),
+                            );
+                        }
+                        continue;
+                    }
+                    let mut solved_human = sends.scaled_from(start, share, 0.0, 0.0);
                     solved_human.challenge[j] = solved_human.total();
                     self.queue(k, dt, solved_human, client);
                 }
@@ -270,13 +285,15 @@ pub(super) struct Draw {
 struct DrawNotice {
     sends: Sends,
     buyer_probes: Vec<usize>,
+    bot_probes: Vec<usize>,
 }
 
 #[derive(Default)]
 struct DrawOwnership {
     /// Accepted and forwarded buyer ranges, ordered and disjoint within each first-send tick.
-    entries: BTreeMap<usize, Vec<Range<f64>>>,
-    forwarded: BTreeMap<usize, CheckoutRanges>,
+    entries: Vec<Vec<Range<f64>>>,
+    /// Indexed by first-send tick.
+    forwarded: Vec<CheckoutRanges>,
     entrants: Vec<(DrawVisit, f64)>,
     tickets: Option<Tickets<usize>>,
     /// Tight token buckets need disjoint holders for subsequent physical debits.
@@ -298,12 +315,44 @@ struct BotDraw {
 #[derive(Default)]
 struct CheckoutRanges {
     ranges: Vec<Range<f64>>,
+    /// First-checkout time per disjoint range, sorted by start.
     first_s: Vec<(Range<f64>, f64)>,
+    /// Newly recorded first-checkout times not yet in `first_s`; most origins never read them.
+    pending: Vec<(Range<f64>, f64)>,
     track_visits: bool,
 }
 
 impl CheckoutRanges {
+    /// Record a first checkout. Times arrive in non-decreasing order, so adjacent pieces
+    /// from one tick fold together and the ordered map is only built if someone reads it.
+    fn record(pending: &mut Vec<(Range<f64>, f64)>, range: Range<f64>, now_s: f64) {
+        if let Some((last, at)) = pending.last_mut()
+            && *at == now_s
+            && last.end == range.start
+        {
+            last.end = range.end;
+        } else {
+            pending.push((range, now_s));
+        }
+    }
+
+    fn settle(&mut self) {
+        if self.pending.len() <= 4 {
+            for piece in self.pending.drain(..) {
+                let at = self
+                    .first_s
+                    .partition_point(|(range, _)| range.start < piece.0.start);
+                self.first_s.insert(at, piece);
+            }
+        } else {
+            self.first_s.append(&mut self.pending);
+            // Pieces are disjoint, so sorting by start orders them.
+            self.first_s.sort_by(|a, b| a.0.start.total_cmp(&b.0.start));
+        }
+    }
+
     fn forget(&mut self, from: f64, to: f64) {
+        self.settle();
         self.ranges.clear();
         for (range, first) in std::mem::take(&mut self.first_s) {
             for kept in [
@@ -316,6 +365,15 @@ impl CheckoutRanges {
                 }
             }
         }
+    }
+
+    /// Recorded ranges overlapping `from..to`, in ascending order.
+    fn first_in(&mut self, from: f64, to: f64) -> impl Iterator<Item = &(Range<f64>, f64)> {
+        self.settle();
+        let lo = self.first_s.partition_point(|(range, _)| range.end <= from);
+        self.first_s[lo..]
+            .iter()
+            .take_while(move |(range, _)| range.start < to)
     }
 }
 
@@ -380,7 +438,9 @@ impl BotDraw {
             .sum()
     }
 
-    fn issue(&mut self, probe: usize, selected: f64, sends: &mut Sends) {
+    /// Winning ranges of a notice probe, recorded when the draw runs so revisits can find them;
+    /// the notice's visits are cut when it is due (`issue`).
+    fn record_winners(&mut self, probe: usize, selected: f64) {
         for (visit, share) in &self.entrants {
             let Some(part) = visit
                 .slice(probe as f64 / PROBES as f64, 1.0 / PROBES as f64)
@@ -390,6 +450,17 @@ impl BotDraw {
             };
             let ranges = self.winners.entry((part.origin, part.account)).or_default();
             insert_range(ranges, part.from..part.to, |_| {});
+        }
+    }
+
+    fn issue(&self, probe: usize, selected: f64, sends: &mut Sends) {
+        for (visit, share) in &self.entrants {
+            let Some(part) = visit
+                .slice(probe as f64 / PROBES as f64, 1.0 / PROBES as f64)
+                .and_then(|part| part.slice(0.0, selected * share))
+            else {
+                continue;
+            };
             sends.bot_visits.push(BotVisit {
                 issued_share: Some(1.0),
                 timed_out: false,
@@ -488,7 +559,7 @@ impl BotCheckout {
                 || visit.issued_share.is_none()
                 || client.bot_awaiting_checkout(visit));
         let mut age = 0.0;
-        for (range, first) in &checkout.first_s {
+        for (range, first) in checkout.first_in(visit.from, visit.to) {
             let from = range.start.max(visit.from);
             let to = range.end.min(visit.to);
             if from < to {
@@ -506,7 +577,7 @@ impl BotCheckout {
                     ..visit
                 });
             }
-            checkout.first_s.push((part, now_s));
+            CheckoutRanges::record(&mut checkout.pending, part, now_s);
         });
         let class = usize::from(visit.timed_out);
         sends.prior_bot_checkout[class] += (visit.mass() - first).max(0.0);
@@ -515,11 +586,19 @@ impl BotCheckout {
 }
 
 impl DrawOwnership {
+    /// Ranges are indexed by first-send tick.
+    fn ranges_of(entries: &mut Vec<Vec<Range<f64>>>, origin: usize) -> &mut Vec<Range<f64>> {
+        if entries.len() <= origin {
+            entries.resize_with(origin + 1, Vec::new);
+        }
+        &mut entries[origin]
+    }
+
     fn enter(&mut self, visit: DrawVisit) -> f64 {
         if let Some(tickets) = &mut self.tickets {
             tickets.add(visit.origin, visit.from, visit.to);
         }
-        let ranges = self.entries.entry(visit.origin).or_default();
+        let ranges = Self::ranges_of(&mut self.entries, visit.origin);
         insert_range(ranges, visit.from..visit.to, |range| {
             self.entrants.push((
                 DrawVisit {
@@ -530,6 +609,30 @@ impl DrawOwnership {
                 1.0,
             ));
         })
+    }
+
+    /// A cohort enters as one slice per probe and tick, so its winners arrive as many touching
+    /// pieces. Join those that agree on everything `issue` keeps; each notice probe then
+    /// slices one range instead of one per piece.
+    fn join_entrants(&mut self) {
+        self.entrants
+            .sort_by(|(a, _), (b, _)| a.origin.cmp(&b.origin).then(a.from.total_cmp(&b.from)));
+        self.entrants
+            .dedup_by(|(next, next_share), (last, last_share)| {
+                let joins = last.origin == next.origin
+                    && last_share.to_bits() == next_share.to_bits()
+                    && (next.from - last.to).abs() <= 1e-12 * last.to.abs().max(1.0)
+                    && last.early.to_bits() == next.early.to_bits()
+                    && last.room_until_s.to_bits() == next.room_until_s.to_bits()
+                    && last.tarpitted == next.tarpitted
+                    && last.timed_out == next.timed_out
+                    && last.first_checkout_s == next.first_checkout_s
+                    && last.issued_share == next.issued_share;
+                if joins {
+                    last.to = last.to.max(next.to);
+                }
+                joins
+            });
     }
 
     fn select_tickets(&mut self, total: f64, drawn: f64) -> DrawBuyers {
@@ -577,18 +680,16 @@ impl DrawOwnership {
         if !live_token {
             return 0.0;
         }
-        let checkout = self.forwarded.entry(visit.origin).or_default();
+        if self.forwarded.len() <= visit.origin {
+            self.forwarded
+                .resize_with(visit.origin + 1, CheckoutRanges::default);
+        }
+        let checkout = &mut self.forwarded[visit.origin];
         // Keep ordinary winner checkout pooled unless the cohort needs a shared bucket
         // balance or a pre-notice primary has reached checkout on its own.
         checkout.track_visits |= (self.select_ranges && self.track_checkout_visits) || late_primary;
         if checkout.track_visits {
-            let start = checkout
-                .first_s
-                .partition_point(|(range, _)| range.end <= visit.from);
-            for (range, first) in &checkout.first_s[start..] {
-                if range.start >= visit.to {
-                    break;
-                }
+            for (range, first) in checkout.first_in(visit.from, visit.to) {
                 outgoing.push(DrawVisit {
                     from: range.start.max(visit.from),
                     to: range.end.min(visit.to),
@@ -609,10 +710,7 @@ impl DrawOwnership {
                 });
             }
             if self.track_checkout_visits {
-                let pos = checkout
-                    .first_s
-                    .partition_point(|(part, _)| part.start < range.start);
-                checkout.first_s.insert(pos, (range, now_s));
+                CheckoutRanges::record(&mut checkout.pending, range, now_s);
             }
         })
     }
@@ -695,7 +793,7 @@ impl DrawOwnership {
                 // Entries contain the disjoint winning ranges after selection.
                 let winners = self
                     .entries
-                    .get(&visit.origin)
+                    .get(visit.origin)
                     .map_or(&[][..], Vec::as_slice);
                 let start = winners.partition_point(|span| span.end <= visit.from);
                 let mut from = visit.from;
@@ -722,7 +820,21 @@ impl DrawOwnership {
         }
     }
 
-    fn issue(&mut self, probe: usize, selected: f64, due: usize, sends: &mut Sends) {
+    /// Winning ranges of a notice probe, recorded when the draw runs so revisits can intersect
+    /// them; the notice's visits are cut when it is due (`issue`).
+    fn record_winners(&mut self, probe: usize, selected: f64) {
+        for (visit, share) in &self.entrants {
+            if let Some(winner) = visit
+                .slice(probe as f64 / PROBES as f64, 1.0 / PROBES as f64)
+                .and_then(|part| part.slice(0.0, selected * share))
+            {
+                let entries = Self::ranges_of(&mut self.entries, winner.origin);
+                insert_range(entries, winner.from..winner.to, |_| {});
+            }
+        }
+    }
+
+    fn issue(&self, probe: usize, selected: f64, due: usize, sends: &mut Sends) {
         for (visit, share) in &self.entrants {
             let Some(mut part) = visit.slice(probe as f64 / PROBES as f64, 1.0 / PROBES as f64)
             else {
@@ -735,8 +847,6 @@ impl DrawOwnership {
                 };
                 part = winner;
                 density = 1.0;
-                let entries = self.entries.entry(part.origin).or_default();
-                insert_range(entries, part.from..part.to, |_| {});
             }
             sends.draw_visits.push(DrawVisit {
                 try_ix: 0,
@@ -817,7 +927,7 @@ impl DrawOwnership {
         let mut edge_work = 0.0;
         let mut eligible = Vec::new();
         for visit in visits.into_iter().filter(|v| v.issued_share.is_none()) {
-            let Some(entered) = self.entries.get(&visit.origin) else {
+            let Some(entered) = self.entries.get(visit.origin) else {
                 continue;
             };
             eligible.clear();
@@ -1022,6 +1132,14 @@ impl Draw {
             }
             if self.notices.is_empty() {
                 ownership.entrants = Vec::new();
+            }
+        }
+        if let Some(bots) = &mut self.bots {
+            for probe in notice.bot_probes {
+                bots.issue(probe, self.selected_share, &mut notice.sends);
+            }
+            if self.notices.is_empty() {
+                bots.entrants = Vec::new();
             }
         }
         notice.sends
@@ -1257,6 +1375,9 @@ impl Draw {
             // After selection, ordinary revisits intersect only the winning ranges.
             ownership.entries.clear();
         }
+        if let Some(ownership) = &mut self.ownership {
+            ownership.join_entrants();
+        }
         for (probe, ns) in self.notify.into_iter().enumerate() {
             let due = k.saturating_add(ticks(ns, self.dt_ns));
             let notice = self.notices.entry(due).or_default();
@@ -1267,17 +1388,17 @@ impl Draw {
             if let Some(ownership) = &mut self.ownership {
                 if ownership.select_ranges {
                     // Revisits need the explicit winning ranges before notices arrive.
-                    ownership.issue(probe, self.selected_share, due, sends);
-                } else {
-                    notice.buyer_probes.push(probe);
+                    ownership.record_winners(probe, self.selected_share);
                 }
+                notice.buyer_probes.push(probe);
             }
             sends.tarpit_share[0] = tarpitted;
             sends.age_s[0] = (due as f64 - mean_entry) * self.dt_ns as f64 / 1e9;
             sends.bot += bot / PROBES as f64;
             sends.lottery_bots = sends.bot;
             if let Some(bots) = &mut self.bots {
-                bots.issue(probe, self.selected_share, sends);
+                bots.record_winners(probe, self.selected_share);
+                notice.bot_probes.push(probe);
             }
             if let Some(clicks) = &self.clicks {
                 let first: f64 = clicks
@@ -1288,13 +1409,7 @@ impl Draw {
                 sends.prior_checkout[0] += first * self.selected_share / PROBES as f64;
             }
         }
-        if let Some(ownership) = &mut self.ownership
-            && ownership.select_ranges
-        {
-            ownership.entrants = Vec::new();
-        }
         if let Some(bots) = &mut self.bots {
-            bots.entrants = Vec::new();
             bots.entries.clear();
         }
     }

@@ -84,23 +84,46 @@ pub(super) struct Bucketed {
 }
 
 impl Bucketed {
-    /// Probability all `probes` drawn buckets appear empty while `truth > 0` remains elsewhere.
-    pub(super) fn miss_prob(self, initial: f64, truth: f64) -> f64 {
-        if self.probes >= self.buckets || truth <= 0.5 {
-            return 0.0;
+    /// Probability a purchase attempt finds its `probes` start buckets empty while stock remains
+    /// elsewhere (a false sold-out). Each attempt picks a uniform start bucket, so after `n`
+    /// attempts a bucket has seen Binomial(n, 1/b) of them and is empty once that reaches its
+    /// share of the stock; an empty bucket stays empty. `n` is the one for which the buckets hold
+    /// `truth` units in all, so restores and refused attempts need no bookkeeping of their own.
+    /// With `e` the empty share, an attempt is refused with `e^probes`, falsely unless every
+    /// bucket is empty (`e^b`: the stock is gone). Returns `(refused, false)` shares.
+    pub(super) fn refusal(self, initial: f64, truth: f64) -> (f64, f64) {
+        if self.probes >= self.buckets || truth <= 0.01 || truth >= initial {
+            return (0.0, 0.0);
         }
         let b = f64::from(self.buckets);
-        let mean = truth / b;
-        let sold = (initial - truth).max(0.0);
-        let var = sold * (b - 1.0) / (b * b);
-        let empty = if var > 0.5 {
-            failcraft_engine_flow::dist::norm_cdf(-mean / var.sqrt())
-        } else {
-            libm::exp(-mean)
+        let share = initial / b;
+        // units left over all buckets after `n` attempts and the empty share
+        let state = |n: f64| {
+            let sd = (n * (b - 1.0)).sqrt() / b;
+            let z = (share - n / b) / sd;
+            (b * sd * (norm_pdf(z) + z * norm_cdf(z)), norm_cdf(-z))
+        };
+        let (mut lo, mut hi) = (1.0, 64.0 * initial);
+        for _ in 0..48 {
+            let mid = 0.5 * (lo + hi);
+            if state(mid).0 > truth {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
         }
-        .clamp(0.0, 1.0);
-        libm::pow(empty, f64::from(self.probes))
+        let empty = state(0.5 * (lo + hi)).1.clamp(0.0, 1.0);
+        let refused = libm::pow(empty, f64::from(self.probes));
+        (refused, (refused - libm::pow(empty, b)).max(0.0))
     }
+}
+
+fn norm_cdf(x: f64) -> f64 {
+    failcraft_engine_flow::dist::norm_cdf(x)
+}
+
+fn norm_pdf(x: f64) -> f64 {
+    libm::exp(-0.5 * x * x) / (2.0 * std::f64::consts::PI).sqrt()
 }
 
 /// D8: TiDB single-threaded PD timestamp oracle before each transaction's first statement.

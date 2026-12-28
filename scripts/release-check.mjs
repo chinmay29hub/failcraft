@@ -85,7 +85,14 @@ function check() {
   const untracked = execFileSync("git", ["ls-files", "--others", "--exclude-standard"], {
     cwd: root,
     encoding: "utf8",
-  }).trim();
+  })
+    .split("\n")
+    // Local-only folders (comma-separated prefixes); CI sets none, so a clean clone is still strict.
+    .filter(
+      (f) =>
+        f && !(process.env.RELEASE_CHECK_SKIP ?? "").split(",").some((p) => p && f.startsWith(p)),
+    )
+    .join("\n");
   if (untracked) errs.push(`untracked files (commit or ignore them):\n${untracked}`);
 
   if (errs.length) {

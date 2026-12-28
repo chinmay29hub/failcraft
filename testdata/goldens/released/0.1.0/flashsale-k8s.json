@@ -175,9 +175,9 @@
     },
     {
       "engine_version": "0.1.0",
-      "events_processed": 574694,
+      "events_processed": 563790,
       "name": "preset-12-k8s-rolling-headroom-seed42",
-      "output_hash": "a790c24f450cebdc",
+      "output_hash": "2ab50283390b6729",
       "request": {
         "duration_ms": 120000,
         "engine": "exact",
@@ -200,7 +200,7 @@
               {
                 "app_time": {
                   "kind": "constant",
-                  "ns": 8000000
+                  "ns": 8500000
                 },
                 "db_timeout_ms": 2000,
                 "id": "checkout",
@@ -331,7 +331,7 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "e9cd2de628edc892"
+      "result_hash": "955bd107f4bc77e3"
     },
     {
       "engine_version": "0.1.0",

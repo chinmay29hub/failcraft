@@ -70,10 +70,10 @@ test("partway through playback the headline says Running, not the verdict", () =
     });
   });
   render(wrapWith(store, <ResultHeadline />));
-  expect(screen.getByRole("status")).toHaveTextContent("Running the sale");
+  expect(screen.getByRole("status")).toHaveTextContent("Replaying the run");
 });
 
-test("step 3 ticks once the Compare tab has been opened", async () => {
+test("step 3 does not tick from opening Compare with no runs", async () => {
   render(
     <WorkspaceProvider store={createWorkspaceStore(defaultDoc())}>
       <WorkspaceTabsContext.Provider value={{ tab: "workspace", setTab: () => {}, compared: true }}>
@@ -81,5 +81,69 @@ test("step 3 ticks once the Compare tab has been opened", async () => {
       </WorkspaceTabsContext.Provider>
     </WorkspaceProvider>,
   );
-  expect(await screen.findByText("(done)")).toBeInTheDocument();
+  expect(await screen.findAllByRole("listitem")).toHaveLength(3);
+  expect(screen.queryByText("(done)")).toBeNull();
+});
+
+test("opening on another preset does not tick step 2; the first open step is marked next", async () => {
+  render(wrapWith(createWorkspaceStore(presetDoc()), <GuideStrip onRun={() => {}} />));
+  expect(await screen.findAllByRole("listitem")).toHaveLength(3);
+  expect(screen.queryByText("(done)")).toBeNull();
+  expect(screen.getByText("(next step)")).toBeInTheDocument();
+});
+
+test("progress survives the strip unmounting (tab switch)", async () => {
+  const store = failing();
+  const guide = { ranPresets: [] as string[], doneRuns: [] as string[] };
+  const ui = (
+    <WorkspaceProvider store={store}>
+      <WorkspaceTabsContext.Provider value={{ tab: "workspace", setTab: () => {}, guide }}>
+        <GuideStrip onRun={() => {}} />
+      </WorkspaceTabsContext.Provider>
+    </WorkspaceProvider>
+  );
+  const first = render(ui);
+  await screen.findAllByRole("listitem");
+  expect(guide.doneRuns).toHaveLength(1);
+  first.unmount();
+  render(ui);
+  await screen.findAllByRole("listitem");
+  expect(guide.doneRuns).toHaveLength(1);
+  expect(screen.getAllByText("(done)").length).toBeGreaterThan(0);
+});
+
+test("Show where it broke seeks to the first violation, pauses and focuses the events", async () => {
+  const user = userEvent.setup();
+  const store = failing();
+  act(() => {
+    store.getState().seek(0);
+    store.getState().play();
+    store.getState().setFocus(null);
+  });
+  // Paused at 0 the verdict still shows, so the button is there.
+  act(() => store.getState().pause());
+  render(wrapWith(store, <ResultHeadline />));
+  await user.click(screen.getByRole("button", { name: "Show where it broke" }));
+  expect(store.getState()).toMatchObject({
+    focus: { check: "oversold", group: 0 },
+    playback: { t_ns: 2_406_377_000, playing: false },
+  });
+});
+
+test("a check with no timestamp says so instead of staying silent", async () => {
+  const user = userEvent.setup();
+  const store = failing();
+  act(() => {
+    const p = store.getState().run.parsed;
+    if (!p) throw new Error("no parsed run");
+    store.setState({
+      run: {
+        ...store.getState().run,
+        parsed: { ...p, checks: p.checks.map((c) => ({ ...c, witnesses: [] })) },
+      },
+    });
+  });
+  render(wrapWith(store, <ResultHeadline />));
+  await user.click(screen.getByRole("button", { name: "Show where it broke" }));
+  expect(screen.getByText(/no single moment to jump to/)).toBeVisible();
 });

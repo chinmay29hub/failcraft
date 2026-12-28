@@ -87,6 +87,8 @@ export function metricNames(p: FlashSaleParams) {
     sku,
     buyers,
     checkouts: idsOf(p, "checkout"),
+    // Pool queueing is published per checkout (local pool) and per connection pooler.
+    poolBoxes: [...idsOf(p, "checkout"), ...idsOf(p, "connection_pooler")],
     orders: metricId("orders_confirmed_total", { sku }),
     oversold: metricId("oversold_units", { sku }),
     stockTrue: metricId("stock_true", { sku }),
@@ -119,23 +121,39 @@ export function selectStats(
     ...s,
   });
   const first = ctx.summary ? firstViolationNs(ctx.summary, "oversold") : null;
-  const oversold = cur ? (cur.gauges[n.oversold] ?? 0) : 0;
   const left = cur?.gauges[n.stockTrue];
+  const atEnd = i >= buckets.length - 1;
+  // At the end the run's own oversold check is the one truth (the gauge and the card must not disagree with it).
+  // Mid-run the gauge is it; only the flow engine publishes the gauge as 0, so only it falls back to -stock.
+  const check = atEnd ? ctx.summary?.checks.find((c) => c.id === "oversold") : undefined;
+  const oversold = !cur
+    ? 0
+    : check
+      ? check.value
+      : estimated
+        ? Math.max(cur.gauges[n.oversold] ?? 0, -(left ?? 0))
+        : (cur.gauges[n.oversold] ?? 0);
   // Histograms appear only in buckets that saw samples, so look back to the latest one.
   const lastHist = (id: string) => {
     if (!cur) return;
     for (let j = Math.min(i, buckets.length - 1); j >= 0; j--) {
       const h = buckets[j].histograms[id];
-      if (h) return h;
+      // An empty bucket's histogram reads 0; fall back to the latest one with samples.
+      if (h && h.count > 0) return h;
     }
   };
-  const atEnd = i >= buckets.length - 1;
   const p99 =
-    lastHist(n.latency)?.p99_ns ?? (cur && atEnd ? ctx.summary?.latency.p99_ns : undefined);
+    // At the end: the whole-run p99, the figure Compare and Experiments show. Mid-run: the latest window's.
+    ((cur && atEnd ? ctx.summary?.latency.p99_ns : undefined) || undefined) ??
+    lastHist(n.latency)?.p99_ns;
   const waits = cur
-    ? n.checkouts.flatMap((c) => lastHist(metricId("pool_wait_ns", { box: c }))?.p95_ns ?? [])
+    ? n.poolBoxes.flatMap((c) => lastHist(metricId("pool_wait_ns", { box: c }))?.p95_ns ?? [])
     : [];
   const wait = waits.length ? Math.max(...waits) : undefined;
+  const rejected = sum(n.soldOut);
+  // Buyers that got neither an order nor a "sold out": lost to timeouts, errors or drops. Informational only.
+  const notServed =
+    cur && atEnd && ctx.summary ? ctx.params.scenario.buyers.count - sum(n.orders) - rejected : 0;
   return [
     stat({
       id: "orders",
@@ -179,8 +197,11 @@ export function selectStats(
     stat({
       id: "rejected",
       label: "Rejected",
-      foot: '"sold out" responses',
-      ...(cur && { value: fmtCount(sum(n.soldOut)), status: "ok" }),
+      foot:
+        notServed > 0
+          ? `${fmtCount(notServed)} buyers never got an answer`
+          : '"sold out" responses',
+      ...(cur && { value: fmtCount(rejected), status: "ok" }),
     }),
   ];
 }
@@ -266,7 +287,11 @@ export function metricIdsFor(p: FlashSaleParams): {
       ...by("autoscaler", "hpa_inert"),
       ...depPodGauges,
     ],
-    histograms: [n.latency, ...by("checkout", "pool_wait_ns")],
+    histograms: [
+      n.latency,
+      ...by("checkout", "pool_wait_ns"),
+      ...by("connection_pooler", "pool_wait_ns"),
+    ],
   };
 }
 
@@ -309,9 +334,17 @@ function storeLines(
   const approx = ctx.engine === "flow" ? "≈ " : "";
   if (ctx.incomingRoles.includes("stock_store")) out.push(line(ROLE_LABEL.stock_store));
   else if (ctx.incomingRoles.includes("order_store")) out.push(line(ROLE_LABEL.order_store));
+  if (box.kind === "distributed_sql")
+    out.push(
+      line(`${box.flavor.kind.replaceAll("_", " ")} · ${box.isolation.replaceAll("_", " ")}`),
+    );
+  else if (box.kind === "nosql" || box.kind === "cache_kv")
+    out.push(
+      line((typeof box.flavor === "string" ? box.flavor : box.flavor.kind).replaceAll("_", " ")),
+    );
   if (ctx.bucket) {
     if ("max_connections" in box) {
-      const c = ctx.bucket.gauges[metricId("db_connections", { box: box.id })] ?? 0;
+      const c = Math.round(ctx.bucket.gauges[metricId("db_connections", { box: box.id })] ?? 0);
       out.push(
         line(
           `${approx}connections ${c}/${box.max_connections}`,
@@ -322,6 +355,28 @@ function storeLines(
       const q = ctx.bucket.gauges[metricId("queue_depth", { box: box.id })] ?? 0;
       if (q > 0) out.push(line(`${approx}${fmtCount(q)} queued`, "warn"));
     }
+    if (box.kind === "cache_kv") {
+      const c = (o: string) =>
+        ctx.bucket?.counters[metricId("requests_total", { box: box.id, outcome: o })] ?? 0;
+      const ops = c("reserved") + c("sold_out");
+      if (ops > 0)
+        out.push(
+          line(
+            `${approx}reserved ${fmtCount(c("reserved"))} · sold out ${fmtCount(c("sold_out"))}`,
+          ),
+        );
+      const incr =
+        ctx.bucket.counters[
+          metricId("kv_ops_total", { box: box.id, cmd: "incr", outcome: "ok" })
+        ] ?? 0;
+      if (incr > 0) out.push(line(`${approx}${fmtCount(incr)} stock restored (INCR)`));
+      const lost =
+        ctx.bucket.counters[metricId("failover_lost_writes_total", { box: box.id })] ?? 0;
+      if (lost > 0) out.push(line(`${approx}${fmtCount(lost)} writes lost in failover`, "fail"));
+    }
+    // Registered only for replicated stores (a gauge that is absent reads 0).
+    const lag = ctx.bucket.gauges[metricId("replica_lag_ns", { box: box.id })] ?? 0;
+    if (lag > 0) out.push(line(`${approx}replica lag ${fmtDuration(lag)}`, "warn"));
     const w = ctx.bucket.counters[metricId("lock_waits_total", { box: box.id })] ?? 0;
     if (w > 0) out.push(line(`${approx}${fmtCount(w)} lock waits`, ctx.hot ? "fail" : "default"));
   }
@@ -343,6 +398,9 @@ export function nodeLines(
   const approx = ctx.engine === "flow" ? "≈ " : "";
   const gauge = (name: string) => bucket?.gauges[metricId(name, { box: box.id })] ?? 0;
   const counter = (name: string) => bucket?.counters[metricId(name, { box: box.id })] ?? 0;
+  const counter2 = (name: string, k: string, v: string) =>
+    bucket?.counters[metricId(name, { box: box.id, [k]: v })] ?? 0;
+  const outcome = (o: string) => counter2("requests_total", "outcome", o);
   switch (box.kind) {
     case "buyers": {
       const { count, arrival, retry } = ctx.params.scenario.buyers;
@@ -407,7 +465,9 @@ export function nodeLines(
       return out;
     }
     case "worker": {
-      const out = [line(`${box.replicas} × ${box.concurrency} workers`)];
+      const out = [
+        line(box.replicas > 0 ? `${box.replicas} × ${box.concurrency} workers` : "no workers"),
+      ];
       if (bucket)
         out.push(
           line(`${approx}pool ${box.pool_size} · ${fmtCount(counter("crashes_total"))} crashes`),
@@ -431,7 +491,9 @@ export function nodeLines(
     }
     case "order_saga": {
       return [
-        line(`${box.retry.max_attempts} attempts · ${box.retry.backoff.kind}`),
+        line(
+          `${box.retry.max_attempts} ${box.retry.max_attempts === 1 ? "attempt" : "attempts"} · ${box.retry.backoff.kind}`,
+        ),
         ...(bucket
           ? [
               line(`${approx}${fmtCount(counter("retries_total"))} retries`),
@@ -441,7 +503,7 @@ export function nodeLines(
         ...(box.slots != null
           ? [
               line(
-                `${box.slots} slots${bucket ? ` · ${approx}${fmtCount(gauge("task_queue_backlog"))} queued` : ""}`,
+                `${box.slots} ${box.slots === 1 ? "slot" : "slots"}${bucket ? ` · ${approx}${fmtCount(gauge("task_queue_backlog"))} queued` : ""}`,
               ),
             ]
           : []),
@@ -537,13 +599,67 @@ export function nodeLines(
       if (gauge("chaos_active") === 1) out.push(line("ACTIVE", "fail"));
       return out;
     }
-    case "bots":
-    case "cdn":
-    case "bot_filter":
-    case "rate_limiter":
-    case "waiting_room":
-    case "lottery":
-      return [];
+    case "bots": {
+      if (!bucket) return [];
+      const prefix = `requests_total{box="${box.id}",`;
+      const sent = Object.entries(bucket.counters).reduce(
+        (a, [k, v]) => (k.startsWith(prefix) ? a + v : a),
+        0,
+      );
+      return sent > 0 ? [line(`${approx}${fmtCount(sent)} requests`)] : [];
+    }
+    case "cdn": {
+      const n = (o: string) => outcome(o);
+      const total = n("hit") + n("stale") + n("miss") + n("collapsed") + n("pass");
+      if (total === 0) return [];
+      const out = [
+        line(`${approx}hit ratio ${Math.round(((n("hit") + n("stale")) / total) * 100)}%`),
+        line(`${approx}${fmtCount(counter("origin_fetches_total"))} origin fetches`),
+      ];
+      const q = gauge("queue_depth");
+      if (q > 0) out.push(line(`${approx}${fmtCount(q)} origin queued`, "warn"));
+      return out;
+    }
+    case "bot_filter": {
+      const bots = counter2("blocked_total", "who", "bot");
+      const humans = counter2("blocked_total", "who", "human");
+      return bots + humans > 0
+        ? [
+            line(`${approx}${fmtCount(bots)} bots blocked`),
+            line(`${approx}${fmtCount(outcome("pass"))} allowed`),
+            ...(humans > 0 ? [line(`${approx}${fmtCount(humans)} humans blocked`, "warn")] : []),
+          ]
+        : outcome("pass") > 0
+          ? [line(`${approx}${fmtCount(outcome("pass"))} allowed`)]
+          : [];
+    }
+    case "rate_limiter": {
+      const limited = outcome("throttled");
+      const allowed = outcome("allowed") + outcome("delayed");
+      if (limited + allowed === 0) return [];
+      return [
+        line(`${approx}${fmtCount(allowed)} allowed`),
+        line(`${approx}${fmtCount(limited)} limited`, limited > 0 ? "warn" : "default"),
+      ];
+    }
+    case "waiting_room": {
+      if (!bucket) return [];
+      return [
+        line(`${approx}${fmtCount(gauge("queue_depth"))} queued`),
+        line(`${approx}${fmtCount(counter("admitted_total"))} admitted`),
+      ];
+    }
+    case "lottery": {
+      const entered = counter("entries_total");
+      if (entered === 0) return [];
+      const winners =
+        counter2("tokens_issued_total", "who", "human") +
+        counter2("tokens_issued_total", "who", "bot");
+      return [
+        line(`${approx}${fmtCount(entered)} entered`),
+        line(`${approx}${fmtCount(winners)} winners`),
+      ];
+    }
     default: {
       const never: never = box;
       return never;

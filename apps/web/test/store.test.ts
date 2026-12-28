@@ -1,5 +1,5 @@
 import type { CheckId, FlashSaleSummary, RunSummary } from "@failcraft/schema-ts";
-import { PUBLISHED_PROFILE, parseProfile } from "@failcraft/sim-flashsale-ui";
+import { linkKey, PUBLISHED_PROFILE, parseProfile } from "@failcraft/sim-flashsale-ui";
 import { renderHook } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { useAutosave } from "@/lib/workspace/autosave";
@@ -74,8 +74,7 @@ test("connect stores the inferred role", () => {
   const pay = s.getState().addBox("payment", { x: 0, y: 0 });
   // Preset 01 has a payment box already linked; free the checkout's provider link first.
   for (const l of params(s.getState().doc).design.links)
-    if (l.from === co && l.role === "payment_provider")
-      s.getState().removeLink(`${l.from}->${l.to}`);
+    if (l.from === co && l.role === "payment_provider") s.getState().removeLink(linkKey(l));
   const r = s.getState().connect(co, pay);
   expect(r).toEqual({ ok: true, role: "payment_provider" });
   expect(params(s.getState().doc).design.links).toContainEqual({
@@ -99,7 +98,7 @@ test("connect failure sets an error notice and changes nothing", () => {
 test("removeLink drops one link", () => {
   const s = fresh();
   const [first, ...rest] = params(s.getState().doc).design.links;
-  s.getState().removeLink(`${first.from}->${first.to}`);
+  s.getState().removeLink(linkKey(first));
   expect(params(s.getState().doc).design.links).toEqual(rest);
   expect(s.getState().dirty).toBe(true);
 });
@@ -153,6 +152,22 @@ test("moveBox and autoLayout change the layout only", () => {
   expect(s.getState().doc.layout[pg]).not.toEqual({ x: 9, y: 9 });
   expect(s.getState().doc.request).toBe(req);
   expect(s.getState().dirty).toBe(true);
+});
+
+test("an edit clears an error notice and stops stale playback; a failed run stops playing", () => {
+  const s = fresh();
+  const { doc } = s.getState();
+  s.getState().runStarted(toRunRequest(doc), "r1");
+  s.getState().play();
+  s.getState().runFailed("boom", "r1");
+  expect(s.getState().playback.playing).toBe(false);
+  s.getState().runStarted(toRunRequest(doc), "r2");
+  s.getState().runDone(summary([]), { jumpToEnd: false }, "r2");
+  s.getState().play();
+  s.getState().setNotice({ tone: "error", text: "bad" });
+  s.getState().setRequestField(["seed"], "00000000000000ff");
+  expect(s.getState().notice).toBeNull();
+  expect(s.getState().playback.playing).toBe(false);
 });
 
 test("results become stale after an engine input changes, not after a move", () => {
@@ -419,7 +434,7 @@ test("connect accepts an explicit role and setLinkRole switches or rejects with 
   const co = s.getState().addBox("checkout", { x: 0, y: 0 });
   const pg = boxId(s.getState().doc, "postgres");
   expect(s.getState().connect(co, pg, "order_store")).toEqual({ ok: true, role: "order_store" });
-  expect(s.getState().setLinkRole(`${co}->${pg}`, "stock_store")).toEqual({
+  expect(s.getState().setLinkRole(`${co}->${pg}:order_store`, "stock_store")).toEqual({
     ok: true,
     role: "stock_store",
   });
@@ -428,7 +443,61 @@ test("connect accepts an explicit role and setLinkRole switches or rejects with 
     to: pg,
     role: "stock_store",
   });
-  const bad = s.getState().setLinkRole(`${co}->${pg}`, "payment_provider");
+  const bad = s.getState().setLinkRole(`${co}->${pg}:stock_store`, "payment_provider");
   expect(bad.ok).toBe(false);
   expect(s.getState().notice?.tone).toBe("error");
+});
+
+test("undo and redo walk design edits; a new edit drops redo; loading clears history", () => {
+  const s = fresh();
+  const base = s.getState().doc;
+  s.getState().addBox("cache_kv", { x: 0, y: 0 });
+  const added = s.getState().doc;
+  s.getState().undo();
+  expect(s.getState().doc).toBe(base);
+  expect(s.getState().dirty).toBe(true);
+  s.getState().redo();
+  expect(s.getState().doc).toBe(added);
+  s.getState().undo();
+  s.getState().rename("other");
+  expect(s.getState().future).toEqual([]);
+  s.getState().loadDoc(base);
+  expect(s.getState().past).toEqual([]);
+});
+
+test("quick layout moves of one box are one undo step, and history is bounded", () => {
+  const s = fresh();
+  const base = s.getState().doc;
+  const id = params(base).design.boxes[0].id;
+  for (let i = 0; i < 5; i++) s.getState().moveBox(id, { x: i, y: i });
+  expect(s.getState().past).toEqual([base]);
+  for (let i = 0; i < 60; i++) s.getState().setRequestField(["params", "scenario", "x", i], i);
+  expect(s.getState().past.length).toBeLessThanOrEqual(50);
+});
+
+test("deleting several boxes together is one undo step", () => {
+  const s = fresh();
+  const before = s.getState().doc;
+  const ids = params(s.getState().doc)
+    .design.boxes.slice(-2)
+    .map((b) => b.id);
+  for (const id of ids) s.getState().removeBox(id);
+  s.getState().undo();
+  expect(s.getState().doc).toBe(before);
+});
+
+test("one drag is one undo step however slow; two drags never merge", () => {
+  vi.useFakeTimers();
+  const s = fresh();
+  const pg = boxId(s.getState().doc, "postgres");
+  const n = s.getState().past.length;
+  const m = s.getState().moveBox;
+  m(pg, { x: 1, y: 1 }, true);
+  vi.advanceTimersByTime(5000);
+  m(pg, { x: 2, y: 2 }, true);
+  m(pg, { x: 3, y: 3 }, false);
+  m(pg, { x: 4, y: 4 }, true);
+  m(pg, { x: 5, y: 5 }, false);
+  expect(s.getState().past.length).toBe(n + 2);
+  vi.useRealTimers();
 });

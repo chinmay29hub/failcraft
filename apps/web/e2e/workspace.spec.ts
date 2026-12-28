@@ -75,21 +75,20 @@ test("keyboard focus on a segmented control is visible", async ({ page }) => {
     const s = getComputedStyle(el);
     return { w: s.outlineWidth, o: s.outlineOffset, st: s.outlineStyle };
   });
-  expect(outline).toEqual({ w: "2px", o: "-2px", st: "solid" });
+  expect(outline).toEqual({ w: "2px", o: "2px", st: "solid" });
 });
 
-test("the breadcrumb lists presets, and the first visit's run is listed in Runs", async ({
-  page,
-}) => {
+test("the breadcrumb lists presets, and the first run is listed in Runs", async ({ page }) => {
   await page.goto("/sim/flashsale/");
   const nav = page.getByRole("navigation", { name: "Breadcrumb" });
   await nav.getByRole("button", { name: /naive-checkout/ }).click();
-  await expect(page.getByRole("menuitemradio")).toHaveCount(15);
+  await expect(page.getByRole("menuitemradio")).toHaveCount(17);
   await expect(page.getByRole("menuitemradio", { name: "naive-checkout" })).toBeChecked();
   await expect(page.getByRole("menuitem", { name: "No saved designs yet" })).toBeVisible();
   await page.keyboard.press("Escape");
+  // Opening the page runs nothing: the first run is the one the visitor starts.
+  await runAndWait(page);
   await page.getByRole("tab", { name: "Runs" }).click();
-  // The page runs the sale on open, so the first run is saved without a click.
   await expect(page.getByTestId("run-hash")).toHaveCount(1, { timeout: 30_000 });
 });
 
@@ -117,8 +116,9 @@ test("share link reproduces the same result hash", async ({ page }) => {
   const link = await page.getByLabel("Share link").inputValue();
   // Open the link as a fresh visit (a same-page hash change would leave the dialog open).
   await page.goto("about:blank");
-  await page.goto(link); // auto-runs
-  await expect(oversold(page)).toContainText(/FAIL|PASS/, { timeout: 30_000 });
+  await page.goto(link);
+  await expect(page.getByRole("button", { name: "Run", exact: true }).first()).toBeEnabled();
+  await runAndWait(page);
   await page.getByRole("tab", { name: "Runs" }).click();
   // The Runs tab folds runs with the same seed and result hash into one row, so a second row
   // would mean the shared link produced a different result.
@@ -153,8 +153,6 @@ test("keyboard only: add a box, connect it, delete it and run", async ({ page })
 test("invalid design blocks Run with the reason", async ({ page }) => {
   await page.goto(naive);
   await canvasReady(page);
-  await expect(oversold(page)).toContainText("FAIL", { timeout: 30_000 });
-  await page.getByRole("button", { name: "Pause", exact: true }).first().click(); // the opening run is still playing back
   await page.getByTestId("node-buyers").click();
   // The buyers box is the scenario, so it has no "Delete box" button: the Delete key removes it.
   await page.keyboard.press("Delete");
@@ -282,7 +280,8 @@ test("rename and delete a design from the designs dialog", async ({ page }) => {
 
 test("request tokens move during playback", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "headless WebGL is reliable in chromium only");
-  await page.goto(naive); // the sale runs on open
+  await page.goto(naive);
+  await page.getByRole("button", { name: "Run", exact: true }).first().click();
   const layer = page.getByTestId("token-layer");
   await expect(layer).toHaveAttribute("data-state", "ready");
   await expect
@@ -357,7 +356,7 @@ test.describe("Flow workspace runs", () => {
     const run = page.getByRole("button", { name: "Run", exact: true }).first();
     const cancel = page.getByRole("button", { name: "Cancel run" });
     await run.click();
-    await cancel.click({ timeout: 300 });
+    await cancel.click({ timeout: 1_500 }); // inert for a moment, so a double-click can't cancel
 
     await expect(run).toBeEnabled({ timeout: 2_000 });
     await expect(cancel).toHaveCount(0);
@@ -404,6 +403,7 @@ test("Runs row actions share one height and the table keeps its actions reachabl
 }) => {
   await page.setViewportSize({ width: 1024, height: 800 });
   await page.goto(naive);
+  await runAndWait(page);
   await page.getByRole("tab", { name: "Runs" }).click();
   await expect(page.getByTestId("run-hash")).toHaveCount(1, { timeout: 30_000 });
   const row = page.getByRole("row").nth(1);
@@ -420,6 +420,7 @@ test("Runs row actions share one height and the table keeps its actions reachabl
 test("Compare run list does not overflow a 375px viewport", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
   await page.goto(naive);
+  await runAndWait(page);
   await page.getByRole("tab", { name: "Runs" }).click();
   await expect(page.getByTestId("run-hash")).toHaveCount(1, { timeout: 30_000 });
   await page.getByRole("tab", { name: "Compare" }).click();
@@ -443,6 +444,7 @@ test("deleting a run asks in an in-app dialog; Cancel keeps it, Delete removes i
   page,
 }) => {
   await page.goto(naive);
+  await runAndWait(page);
   await page.getByRole("tab", { name: "Runs" }).click();
   await expect(page.getByTestId("run-hash")).toHaveCount(1, { timeout: 30_000 });
   await page.getByRole("button", { name: /^Delete run/ }).click();

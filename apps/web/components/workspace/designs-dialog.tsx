@@ -203,7 +203,10 @@ export function DesignsDialog({
       >
         <DialogHeader>
           <DialogTitle>Your designs</DialogTitle>
-          <DialogDescription>Designs are saved in this browser only.</DialogDescription>
+          <DialogDescription>
+            Designs are saved automatically in this browser only. Download one to keep a backup or
+            open it in another browser; clearing site data deletes them.
+          </DialogDescription>
         </DialogHeader>
         {confirmDialog}
         {error && (

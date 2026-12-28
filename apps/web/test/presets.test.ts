@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { PRESET_IDS, PRESETS, presetById, workspaceHref } from "@/lib/content/presets";
+import {
+  PRESET_IDS,
+  PRESETS,
+  type PresetId,
+  presetById,
+  ROLE_ORDER,
+  workspaceHref,
+} from "@/lib/content/presets";
 
 describe("presets", () => {
   it("lists all seventeen presets in order, with P2a, P2b and k8s available", () => {
@@ -22,14 +29,11 @@ describe("presets", () => {
       "16-k8s-liveness-db",
       "17-k8s-retry-amplification",
     ]);
-    expect(PRESETS.filter((p) => p.available).map((p) => p.id)).toEqual([
-      ...PRESET_IDS.slice(0, 8),
-      ...PRESET_IDS.slice(10),
-    ]);
+    expect(PRESETS.filter((p) => p.available).map((p) => p.id)).toEqual([...PRESET_IDS]);
     expect(presetById("07-bucketed").title).toBe("Bucketed / sharded stock");
     expect(presetById("11-k8s-hpa-spike").title).toBe("HPA versus a flash spike");
   });
-  it("builds workspace links only for an available preset with a workspace path", () => {
+  it("builds workspace links for a preset only with a workspace path", () => {
     expect(workspaceHref("01-naive-rmw", null, null)).toBeNull();
     expect(workspaceHref("01-naive-rmw", null, "/sim/flashsale/")).toBe(
       "/sim/flashsale/#preset=01-naive-rmw",
@@ -43,6 +47,28 @@ describe("presets", () => {
     expect(workspaceHref("11-k8s-hpa-spike", "k8s-flash-spike", "/sim/flashsale/")).toBe(
       "/sim/flashsale/#preset=11-k8s-hpa-spike&scenario=k8s-flash-spike",
     );
-    expect(workspaceHref("09-waiting-room", null, "/sim/flashsale/")).toBeNull();
+    expect(workspaceHref("09-waiting-room", null, "/sim/flashsale/")).toBe(
+      "/sim/flashsale/#preset=09-waiting-room",
+    );
+  });
+});
+
+describe("preset roles", () => {
+  it("gives every preset a role and a beginner-readable expectation", () => {
+    for (const p of PRESETS) {
+      expect(ROLE_ORDER, p.id).toContain(p.role);
+      expect(p.expect.length, p.id).toBeGreaterThan(20);
+    }
+  });
+  it("matches what a default run of the engine shows (checked by hand, 2026-12)", () => {
+    const role = (id: string) => presetById(id as PresetId).role;
+    expect(role("01-naive-rmw")).toBe("breaks");
+    for (const id of ["02-select-for-update", "03-optimistic-retry", "04-conditional-update"])
+      expect(role(id)).toBe("fixes");
+    expect(role("07-bucketed")).toBe("trade-off");
+    expect(role("08-redis-queue")).toBe("trade-off");
+    expect(PRESETS.filter((p) => p.role === "incident").map((p) => p.id)).toEqual(
+      PRESET_IDS.slice(10),
+    );
   });
 });

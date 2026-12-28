@@ -248,3 +248,14 @@ test("engine frames reach the current run's token track", async () => {
   fake.onFrames?.(framesBuffer([[0, 2, 0, 0]], 3));
   expect(store.getState().run.tokens?.tokenCount).toBe(1);
 });
+
+test("onStart fires when a run starts, and a lazy check does not touch the client", async () => {
+  const onStart = vi.fn();
+  const client = vi.fn(() => fake.client);
+  const ctl = make({ onStart, client });
+  expect(await ctl.checkEngine(true)).toEqual({ ok: true, version: "0.1.0" });
+  expect(client).not.toHaveBeenCalled();
+  ctl.run();
+  expect(onStart).toHaveBeenCalledTimes(1);
+  expect(client).toHaveBeenCalledTimes(1);
+});

@@ -48,7 +48,7 @@ import {
 import { defaultDoc, loadFromFragment, withLayout } from "@/lib/workspace/load";
 import { usePlaybackClock } from "@/lib/workspace/playback";
 import { createRunController, type RunController } from "@/lib/workspace/run-controller";
-import { getRun, saveRun } from "@/lib/workspace/storage";
+import { getRun, type RunRecord, saveRun, warmStorage } from "@/lib/workspace/storage";
 import { createWorkspaceStore, isStale } from "@/lib/workspace/store";
 
 const RunsTab = dynamic(() => import("./runs-tab").then((m) => m.RunsTab), {
@@ -95,10 +95,14 @@ const NO_SOURCES: ReportSources = { stories: [], boxes: [] };
 
 export type { TabId };
 
+/** What the Getting-started strip has seen this visit. It lives here because the strip unmounts on other tabs. */
+export type GuideProgress = { ranPresets: string[]; doneRuns: string[] };
+
 type TabsContextValue = {
   tab: TabId;
   setTab(t: TabId): void /** The Compare tab has been opened this visit. */;
   compared?: boolean;
+  guide?: GuideProgress;
 };
 
 export const WorkspaceTabsContext = createContext<TabsContextValue | null>(null);
@@ -191,7 +195,8 @@ export function Workspace({
   useEffect(() => {
     if (tab === "compare") setCompared(true);
   }, [tab]);
-  const value = useMemo(() => ({ tab, setTab, compared }), [tab, setTab, compared]);
+  const [guide] = useState<GuideProgress>(() => ({ ranPresets: [], doneRuns: [] }));
+  const value = useMemo(() => ({ tab, setTab, compared, guide }), [tab, setTab, compared, guide]);
   const wide = useMediaQuery("(min-width: 768px)");
   const [store] = useState(() => createWorkspaceStore(defaultDoc()));
   const unavailable = (message: string) =>
@@ -199,13 +204,16 @@ export function Workspace({
       tone: "info",
       text: `Storage is unavailable, so designs and runs aren't saved: ${message}`,
     });
+  /** A finished run whose save hasn't completed: retried if the page is hidden first. */
+  const unsaved = useRef<RunRecord>(undefined);
   const [ctl] = useState(
     () =>
       controller ??
       createRunController(store, {
         client: () => getEngineClient(store.getState().engineVersion),
-        onDone: ({ runId, doc, summary, buckets }) =>
-          saveRun({
+        onStart: warmStorage,
+        onDone: ({ runId, doc, summary, buckets }) => {
+          const rec: RunRecord = {
             id: runId,
             sim: SIM_ID,
             name: doc.name,
@@ -214,7 +222,14 @@ export function Workspace({
             summary,
             buckets,
             mode: doc.request.engine,
-          }).catch((e) => unavailable(e instanceof Error ? e.message : String(e))),
+          };
+          unsaved.current = rec;
+          return saveRun(rec)
+            .then(() => {
+              if (unsaved.current === rec) unsaved.current = undefined;
+            })
+            .catch((e) => unavailable(e instanceof Error ? e.message : String(e)));
+        },
       }),
   );
   const experiments = useRef<StoreApi<ExperimentState> | null>(null);
@@ -268,7 +283,7 @@ export function Workspace({
       // On mount, a bare URL with nothing saved keeps the default doc, and an edit made while
       // storage was opening is never replaced.
       if (mine === 1 && s.dirty) return;
-      // A first visit (nothing saved) keeps the default doc, but still runs it: results on open.
+      // A first visit (nothing saved) keeps the default doc. Nothing runs until the visitor clicks Run.
       const fresh = mine === 1 && state.kind === "none" && !r.designId;
       ctl.cancel();
       const doc = withLayout(r.doc);
@@ -280,12 +295,6 @@ export function Workspace({
           engineVersion: r.engineVersion ?? ENGINE_VERSION,
           notice: r.notice ?? null,
         });
-      // Opening a design, preset or fresh page shows results at once; a saved run or an error doesn't rerun.
-      const auto = r.autoRun || (!r.run && !r.notice && state.kind !== "share");
-      if (!auto) return;
-      // Results are recomputed on open (§8.5), once the engine is known to be there.
-      const status = await ctl.checkEngine();
-      if (mine === latest && status.ok === true) ctl.run();
     };
     open();
     window.addEventListener("hashchange", open);
@@ -297,12 +306,38 @@ export function Workspace({
   // The engine client outlives the page: stop the worker and late store writes on unmount.
   useEffect(() => () => ctl.cancel(), [ctl]);
   useEffect(() => () => experiments.current?.getState().cancel(), []);
+  useEffect(() => {
+    const flushRun = (e: Event) => {
+      const rec = unsaved.current;
+      if (rec && (e.type === "pagehide" || document.visibilityState === "hidden"))
+        saveRun(rec).catch(() => {});
+    };
+    document.addEventListener("visibilitychange", flushRun);
+    window.addEventListener("pagehide", flushRun);
+    return () => {
+      document.removeEventListener("visibilitychange", flushRun);
+      window.removeEventListener("pagehide", flushRun);
+    };
+  }, []);
   const rerunCurrent = () => {
     store.setState({ engineVersion: ENGINE_VERSION, notice: null });
     ctl.run();
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && tab === "workspace") {
+        const k = e.key.toLowerCase();
+        const t = e.target as HTMLElement | null;
+        // In a text field the browser undoes the typing itself.
+        const typing = t?.closest(
+          "input:not([type=radio],[type=checkbox],[type=button]),textarea,select,[contenteditable]:not([contenteditable=false])",
+        );
+        if (!typing && (k === "z" || k === "y") && store.getState().run.status !== "running") {
+          e.preventDefault();
+          if (k === "z" && !e.shiftKey) store.getState().undo();
+          else store.getState().redo();
+        }
+      }
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         e.stopPropagation(); // capture phase: a focused trigger must not also open
@@ -311,7 +346,7 @@ export function Workspace({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [ctl]);
+  }, [ctl, store, tab]);
   return (
     <WorkspaceProvider store={store}>
       <WorkspaceTabsContext.Provider value={value}>
@@ -338,7 +373,11 @@ export function Workspace({
             >
               {t.id === "workspace" ? (
                 <>
-                  <TitleRow controller={ctl} onShare={openShare} />
+                  <TitleRow
+                    controller={ctl}
+                    onShare={openShare}
+                    onDesigns={() => setDesignsOpen(true)}
+                  />
                   <NoticeBanner className="mt-6" onRerun={rerunCurrent} />
                   <div className="mt-6 flex flex-col gap-4">
                     <GuideStrip onRun={() => ctl.run()} />
@@ -386,8 +425,6 @@ export function Workspace({
                       name: `${doc.name} · ${label}`.slice(0, 200).trim(),
                       request,
                     });
-                    // Same as `autorun=1`: results on open, once the engine is known to be there.
-                    void ctl.checkEngine().then((st) => st.ok === true && ctl.run());
                   }}
                 />
               ) : t.id === "calibration" ? (

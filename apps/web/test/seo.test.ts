@@ -63,6 +63,15 @@ describe("seoTitle and description padding", () => {
     expect(Array.from(seoTitle("word ".repeat(30))).length).toBeLessThanOrEqual(48);
   });
 
+  it("keeps a short subtitle-bearing title whole instead of a stub", () => {
+    expect(seoTitle("Zalando: liveness probes are dangerous")).toBe(
+      "Zalando: liveness probes are dangerous",
+    );
+    expect(
+      seoTitle("Zalando: a very long subtitle that cannot possibly fit in the budget"),
+    ).toMatch(/^Zalando: .*…$/);
+  });
+
   it("never cuts the padding sentence", () => {
     const d = pageMetadata({ title: "T", description: "A".repeat(100), path: "/" }).description;
     expect(d).toMatch(/\.$/);

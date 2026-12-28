@@ -13,7 +13,7 @@ import { allStories } from "@/lib/source";
 export const metadata: Metadata = { alternates: { canonical: "/" } };
 
 const wrap = "mx-auto max-w-[1440px] px-4 sm:px-8";
-const run = (id: PresetId) => `${workspaceHref(id, null)}&autorun=1`;
+const run = (id: PresetId) => workspaceHref(id, null) ?? "/sim/flashsale/";
 
 const PICKS: [PresetId, string, string][] = [
   [
@@ -88,7 +88,7 @@ export default function Page() {
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
             <Button asChild>
-              <Link href={run("01-naive-rmw")}>Run the flash sale</Link>
+              <Link href={run("01-naive-rmw")}>Try the flash sale</Link>
             </Button>
             <Button asChild variant="outline">
               <a href="#pick-a-story">Pick a story</a>
@@ -121,7 +121,7 @@ export default function Page() {
                 <p className="flex-1 text-sm leading-5 text-gray-900">{desc}</p>
                 <Button asChild variant="outline" className="mt-2">
                   <Link href={run(id)}>
-                    Run it<span className="sr-only">: {title}</span>
+                    Try it<span className="sr-only">: {title}</span>
                   </Link>
                 </Button>
               </Card>
@@ -167,9 +167,7 @@ export default function Page() {
         <ul className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {featured.map((s) => (
             <li key={s.slug} className="flex">
-              <div className="flex-1">
-                <StoryCardView story={s} />
-              </div>
+              <StoryCardView story={s} />
             </li>
           ))}
         </ul>

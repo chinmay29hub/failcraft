@@ -105,6 +105,13 @@ impl<const N: usize> Fifo<N> {
         self.chunks.push_back(Chunk { tick, mass });
     }
 
+    /// Multiplies every chunk's mass by `factor` (per-replica state when the replica count changes).
+    pub fn scale(&mut self, factor: f64) {
+        for c in &mut self.chunks {
+            c.mass = c.mass.map(|m| m * factor);
+        }
+    }
+
     pub fn total(&self) -> f64 {
         self.chunks.iter().map(|c| c.mass.iter().sum::<f64>()).sum()
     }
@@ -189,6 +196,18 @@ impl<const N: usize> Fifo<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fifo_scale_keeps_total_mass_when_replicas_change() {
+        for (from, to) in [(4.0, 3.0), (3.0, 12.0)] {
+            let mut q = Fifo::<2>::default();
+            q.push(1, [6.0, 2.0]);
+            q.push(2, [4.0, 0.0]);
+            let total = q.total() * from;
+            q.scale(from / to);
+            assert!((q.total() * to - total).abs() < 1e-9, "{from} -> {to}");
+        }
+    }
 
     #[test]
     fn carry_emits_rounded_cumulative() {

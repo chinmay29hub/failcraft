@@ -6,7 +6,7 @@ import { OpenInWorkspace } from "@/components/open-in-workspace";
 import { StoryLibrary, StoryLibraryView } from "@/components/story-library";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
-import { PRESETS, workspaceHref } from "@/lib/content/presets";
+import { PRESETS, ROLE_LABEL, workspaceHref } from "@/lib/content/presets";
 import { storiesByPreset, tagCounts, toStoryCard } from "@/lib/content/stories";
 import { breadcrumbLd, pageMetadata } from "@/lib/seo";
 import { allStories } from "@/lib/source";
@@ -55,12 +55,19 @@ export default function Page() {
                   {String(i + 1).padStart(2, "0")} · {p.id}
                 </p>
                 <h3 className="text-base font-semibold leading-6">{p.title}</h3>
+                <Badge className="self-start" variant={p.role === "breaks" ? "red" : undefined}>
+                  {ROLE_LABEL[p.role]}
+                </Badge>
                 <p className="text-[13px] leading-5 text-gray-900">Teaches: {p.teaches}</p>
+                {p.available && <p className="text-[13px] leading-5 text-gray-900">{p.expect}</p>}
                 {linked.length > 0 && (
                   <ul className="flex flex-col gap-1 text-[13px]">
                     {linked.map((s) => (
                       <li key={s.slug}>
-                        <Link href={`/stories/${s.slug}/`} className="text-accent underline">
+                        <Link
+                          href={`/stories/${s.slug}/`}
+                          className="-my-3 block py-3 text-accent underline"
+                        >
                           {s.title}
                         </Link>
                       </li>

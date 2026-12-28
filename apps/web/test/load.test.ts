@@ -28,11 +28,10 @@ const design = (doc: WorkspaceDoc, id = "d1") => ({
   updatedAt: 2,
 });
 
-test("a valid share link loads verbatim and auto-runs", async () => {
+test("a valid share link loads verbatim", async () => {
   const doc = presetDoc();
   const r = await loadFromFragment({ kind: "share", payload: await share(doc) });
   expect(canonical(r.doc)).toBe(canonical(doc));
-  expect(r.autoRun).toBe(true);
   expect(r.notice).toBeUndefined();
 });
 
@@ -41,7 +40,6 @@ test("a share link with an invalid design loads but does not auto-run", async ()
   params(doc).design.links = [];
   const r = await loadFromFragment({ kind: "share", payload: await share(doc) });
   expect(canonical(r.doc)).toBe(canonical(doc));
-  expect(r.autoRun).toBe(false);
 });
 
 test.each([
@@ -69,7 +67,6 @@ test.each([
   mutate(doc);
   const r = await loadFromFragment({ kind: "share", payload: await share(doc) });
   expect(r.doc.preset).toBe("01-naive-rmw");
-  expect(r.autoRun).toBe(false);
   expect(r.notice).toEqual({ tone: "error", text: expect.stringContaining("valid FlashSale") });
 });
 
@@ -79,7 +76,6 @@ test("an archived engine replays the link on that version", async () => {
     deps({ engineAvailable: async (version) => version === "0.0.1" }),
   );
   expect(r.engineVersion).toBe("0.0.1");
-  expect(r.autoRun).toBe(true);
   expect(r.notice).toEqual({
     tone: "info",
     text: "This link was made with engine 0.0.1. It replays on that engine, so the results match the original.",
@@ -92,7 +88,6 @@ test("a missing engine requires confirmation before using the current version", 
     deps(),
   );
   expect(r.engineVersion).toBeUndefined();
-  expect(r.autoRun).toBe(false);
   expect(r.notice).toEqual({
     tone: "info",
     action: "rerun-current",
@@ -122,7 +117,6 @@ test.each([
 ])("share error %s falls back to the default preset", async (code, text) => {
   const r = await loadFromFragment({ kind: "share", payload: await payloadFor(code) });
   expect(r.doc.preset).toBe("01-naive-rmw");
-  expect(r.autoRun).toBe(false);
   expect(r.notice).toEqual({ tone: "error", text: expect.stringContaining(text) });
 });
 
@@ -134,7 +128,6 @@ test("saved designs and runs open with their ids", async () => {
   );
   expect(d.doc.preset).toBe("02-select-for-update");
   expect(d.designId).toBe("d1");
-  expect(d.autoRun).toBe(false);
 
   const rec = runRecord({ doc });
   const r = await loadFromFragment({ kind: "run", id: rec.id }, deps({ getRun: async () => rec }));
@@ -220,7 +213,6 @@ test("every P4 deep link opens its preset without a notice", async () => {
       const r = await loadFromFragment(parseFragment(new URL(href, "https://x").hash), deps());
       expect(r.notice, href).toBeUndefined();
       expect(r.doc.preset, href).toBe(p.id);
-      expect(r.autoRun, href).toBe(false);
     }
 });
 
@@ -240,6 +232,13 @@ test("an unknown scenario opens the preset with the default scenario and says so
     deps(),
   );
   expect(p.notice?.text).toContain('Unknown scenario "constructor"');
+});
+
+test("a damaged share payload opens the default with the damaged-link notice", async () => {
+  for (const payload of ["!!!notbase64!!!", ""]) {
+    const r = await loadFromFragment({ kind: "share", payload }, deps());
+    expect(r.notice?.text).toBe("This share link is damaged or incomplete.");
+  }
 });
 
 test("an unknown preset opens the default with a message", async () => {
@@ -288,8 +287,9 @@ test("a measured run named by #run= is refused; a flow run opens", async () => {
   expect(f.doc.request.engine).toBe("flow");
 });
 
-test("a preset link with autorun=1 runs on open; without it does not", async () => {
-  const on = await loadFromFragment(parseFragment("#preset=01-naive-rmw&autorun=1"), deps());
-  const off = await loadFromFragment(parseFragment("#preset=01-naive-rmw"), deps());
-  expect([on.autoRun, off.autoRun]).toEqual([true, false]);
+test("an old autorun=1 is ignored: a link only loads the design", () => {
+  expect(parseFragment("#preset=01-naive-rmw")).toEqual({
+    kind: "preset",
+    id: "01-naive-rmw",
+  });
 });

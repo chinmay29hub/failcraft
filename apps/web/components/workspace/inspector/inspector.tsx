@@ -20,14 +20,23 @@ import {
   supportedIsolationsFor,
   supportedStrategiesFor,
 } from "@failcraft/sim-flashsale-ui";
-import { type ReactNode, useEffect, useId, useMemo, useRef } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useWorkspace, useWorkspaceStore } from "@/components/workspace/workspace-provider";
 import { useMediaQuery } from "@/lib/use-media";
 import { maxDurationMs } from "@/lib/workspace/doc";
 import { params } from "@/lib/workspace/load";
+import { syncBots } from "../canvas/flow-model";
 import { Connections, removing } from "./connections";
-import { isSectionField, type Path, SchemaField, type SchemaFieldProps } from "./schema-field";
+import { FaultsSection } from "./faults-section";
+import { flavorConflicts } from "./flavor-conflicts";
+import {
+  isSectionField,
+  type Path,
+  SchemaField,
+  type SchemaFieldProps,
+  unwrapNullable,
+} from "./schema-field";
 import { NativeSelect } from "./widgets";
 
 const at = (o: object, k: string): unknown => (o as Record<string, unknown>)[k];
@@ -146,15 +155,45 @@ function BoxPanel({
     ? ROLE_LABEL[incoming.role].replace(/^./, (c) => c.toUpperCase())
     : meta.category;
 
+  const flavorKey = "flavor" in box ? box.flavor : undefined;
+  const flavor = typeof flavorKey === "string" ? flavorKey : flavorKey?.kind;
+  const flavorLabel = flavor && BOX_HINTS[kind].flavor?.options?.[flavor]?.label;
+  const required = (boxBranch(kind).required ?? []) as string[];
+  const hasSale = useWorkspace((s) => params(s.doc).scenario.sale != null);
+
+  const [notes, setNotes] = useState<string[]>([]);
   const fieldProps = (name: string, schema: JsonSchema): SchemaFieldProps => ({
     ...base,
+    // The engine refuses shuffled_prequeue without scenario.sale, so picking it seeds one.
+    onChange: (path, value) => {
+      base.onChange(path, value);
+      if (name === "flavor" && value != null) {
+        const { fixes, notes: n } = flavorConflicts(box, value as string | { kind: string });
+        for (const [f, v] of fixes) base.onChange(["params", "design", "boxes", index, f], v);
+        setNotes(n);
+      }
+      if (kind === "waiting_room" && value === "shuffled_prequeue" && !hasSale) {
+        base.onChange(["params", "scenario", "sale"], { start_ms: 2000, clock_skew_max_ms: 0 });
+      }
+    },
     schema,
     value: at(box, name),
     path: ["params", "design", "boxes", index, name],
     hintKey: name,
     hints: BOX_HINTS[kind],
-    ownerLabel: meta.label,
+    optional: !required.includes(name),
+    ownerLabel: flavorLabel || meta.label,
     filterOptions: (k, options) => {
+      if (k === "strategy.on_zero" && flavor !== "memcached") {
+        return options.filter((o) => o !== "sold_out");
+      }
+      if (
+        k === "tech" &&
+        kind === "queue_stream" &&
+        at(at(box, "broker") as object, "kind") !== "kafka"
+      ) {
+        return options.filter((o) => o !== "redpanda");
+      }
       const only =
         k === "strategy"
           ? supportedStrategiesFor(box)
@@ -168,7 +207,11 @@ function BoxPanel({
   });
 
   const fields = propsOf(boxBranch(kind)).filter(
-    ([name]) => name !== "kind" && !BOX_HINTS[kind][name]?.hidden,
+    ([name]) =>
+      name !== "kind" &&
+      !BOX_HINTS[kind][name]?.hidden &&
+      // validate.rs: PgBouncer has no session pinning, so the probability must stay 0.
+      !(name === "pin_prob" && flavor === "pgbouncer"),
   );
   const sections = fields.filter(([, s]) => isSectionField(s));
   const settings = fields.filter(([, s]) => !isSectionField(s));
@@ -190,6 +233,11 @@ function BoxPanel({
           {subtitle} · smart box · <span className="font-mono">{box.id}</span>
         </p>
       </header>
+      {notes.length > 0 && (
+        <p role="status" className="border-b border-gray-400 px-6 py-3 text-[13px] text-gray-900">
+          {notes.join(" ")}
+        </p>
+      )}
       {sections.map(([name, schema]) => (
         <Section key={name}>
           <SchemaField {...fieldProps(name, schema)} />
@@ -210,7 +258,14 @@ function BoxPanel({
           variant="outline"
           disabled={disabled}
           onClick={() => {
-            removing(store, () => store.getState().removeBox(box.id), onRemoved);
+            removing(
+              store,
+              () => {
+                store.getState().removeBox(box.id);
+                syncBots(store);
+              },
+              onRemoved,
+            );
           }}
         >
           Delete box
@@ -328,6 +383,13 @@ function ScenarioPanel({
           )}
         </Section>
       )}
+      {p.scenario.bots && (
+        <Section title="Bots">
+          {propsOf(unwrapNullable(resolve(scenarioProps.bots)).s).map(([name, s]) =>
+            field(s, at(p.scenario.bots as object, name), [...sc, "bots", name], `bots.${name}`),
+          )}
+        </Section>
+      )}
       <Section title="Payment">
         {field(
           scenarioProps.payment_window_ms,
@@ -335,6 +397,9 @@ function ScenarioPanel({
           [...sc, "payment_window_ms"],
           "payment_window_ms",
         )}
+      </Section>
+      <Section title="Faults">
+        <FaultsSection faults={p.scenario.faults ?? []} schema={scenarioProps.faults} base={base} />
       </Section>
       <RunSection base={base} />
     </>

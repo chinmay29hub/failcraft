@@ -35,7 +35,7 @@ test("a preset link opens the preset, shows a dismissible notice and does not au
   expect(ctl.run).not.toHaveBeenCalled();
 });
 
-test("a share link auto-runs once the engine is ready, and hashchange opens the next link", async () => {
+test("a share link only loads, and hashchange opens the next link without running", async () => {
   const doc = presetDoc("04-conditional-update");
   const payload = await encodeShare({ v: 1, engine_version: ENGINE_VERSION, doc });
   go(`#d=${payload}`);
@@ -44,7 +44,7 @@ test("a share link auto-runs once the engine is ready, and hashchange opens the 
   expect(
     await screen.findByRole("heading", { level: 1, name: "conditional-update" }),
   ).toBeVisible();
-  await waitFor(() => expect(ctl.run).toHaveBeenCalledOnce());
+  expect(ctl.run).not.toHaveBeenCalled();
 
   go("#preset=03-optimistic-retry");
   act(() => {
@@ -54,8 +54,7 @@ test("a share link auto-runs once the engine is ready, and hashchange opens the 
     await screen.findByRole("heading", { level: 1, name: "optimistic-retries" }),
   ).toBeVisible();
   expect(ctl.cancel).toHaveBeenCalled();
-  // Opening a preset by link also runs it, so results show at once.
-  await waitFor(() => expect(ctl.run).toHaveBeenCalledTimes(2));
+  expect(ctl.run).not.toHaveBeenCalled();
 });
 
 test("an unavailable share engine waits for an explicit rerun", async () => {
@@ -73,9 +72,9 @@ test("unmounting the workspace cancels the run in flight", async () => {
   const ctl = fakeCtl();
   const view = render(<Workspace controller={ctl} />);
   await waitFor(() => expect(ctl.checkEngine).toHaveBeenCalled());
-  expect(ctl.cancel).not.toHaveBeenCalled();
+  const before = vi.mocked(ctl.cancel).mock.calls.length;
   view.unmount();
-  expect(ctl.cancel).toHaveBeenCalledOnce();
+  expect(ctl.cancel).toHaveBeenCalledTimes(before + 1);
 });
 
 test("opening a saved run cancels the run in flight", async () => {

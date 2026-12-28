@@ -58,8 +58,13 @@ export function EventsPanel() {
               </Button>
             </div>
           </div>
-          {/* biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need to scroll the table on narrow screens. */}
-          <section className="overflow-x-auto" aria-label="Events behind the check" tabIndex={0}>
+          <section
+            id="events-panel"
+            className="overflow-x-auto"
+            aria-label="Events behind the check"
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need to scroll the table on narrow screens.
+            tabIndex={0}
+          >
             <table className="block w-full min-w-[640px] font-mono text-[13px]">
               <caption className="sr-only">Events behind: {CHECK_WHY[focus.check]}</caption>
               <thead className="sr-only">

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
-import { naive, oversold, runAndWait } from "./helpers";
+import { naive, runAndWait } from "./helpers";
 
 const finished = (page: Page) => page.getByRole("status").filter({ hasText: "Sweep finished" }); // P10-16
 
@@ -63,10 +63,10 @@ test("Open in workspace loads the point and runs it, reproducing the sweep hash"
     "true",
   );
   await expect(page.getByRole("heading", { level: 1 })).toContainText("checkout · Replicas = 4");
-  // No manual Run: opening a point auto-runs it.
-  await expect(oversold(page)).toContainText(/FAIL|PASS/, { timeout: 30_000 });
+  // Opening a point only loads it; the visitor runs it.
+  await runAndWait(page);
   await page.getByRole("tab", { name: "Runs" }).click();
-  // The page's first run (on open) is listed too; the point's run must match the sweep hash.
+  // The point's run must match the sweep hash.
   await expect(page.getByTestId("run-hash").filter({ hasText: pointHash as string })).toHaveCount(
     1,
   );

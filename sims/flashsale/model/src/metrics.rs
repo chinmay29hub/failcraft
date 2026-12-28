@@ -1,7 +1,7 @@
 //! Metric handles, registered once in `init`. This is the only place metric IDs are formatted.
 
 use failcraft_engine_core::{CounterId, GaugeId, HistId, Metrics, metric_id};
-use failcraft_schema::{Broker, FaultKind, Ident, OutboxMode, Role};
+use failcraft_schema::{Broker, FaultKind, Ident, OutboxMode, Role, StockStrategy};
 
 use crate::entities::Outcome;
 use crate::k8s::K8sHandles;
@@ -154,6 +154,17 @@ pub(crate) struct KvHandles {
     pub sold_out: CounterId,
     /// `failover_lost_writes_total{box}`.
     pub lost_writes: CounterId,
+    /// `kv_ops_total{box,cmd,outcome}`: stock commands the kv server ran, stock store only.
+    pub ops: Option<KvOps>,
+}
+
+/// `cmd` is `reserve` (`lua_reservation`) or `decr` (`kv_decr`). `incr` and `set_stock` are
+/// `outcome=ok`: compensating, restore and reconciler writes.
+pub(crate) struct KvOps {
+    pub reserved: CounterId,
+    pub sold_out: CounterId,
+    pub incr: CounterId,
+    pub set_stock: CounterId,
 }
 
 /// D10: registered only for poolers, so a design without one has none of these gauges (D1).
@@ -503,7 +514,26 @@ impl Handles {
                     let [reserved, sold_out] = counters(m, b, &["reserved", "sold_out"])[..] else {
                         unreachable!("two outcomes")
                     };
+                    let mut ops_id = |cmd: &str, outcome: &str| {
+                        m.counter(&metric_id(
+                            "kv_ops_total",
+                            &[("box", b), ("cmd", cmd), ("outcome", outcome)],
+                        ))
+                    };
+                    let ops = (si == topo.stock_store).then(|| {
+                        let cmd = match s.cfg.strategy() {
+                            StockStrategy::KvDecr { .. } => "decr",
+                            _ => "reserve",
+                        };
+                        KvOps {
+                            reserved: ops_id(cmd, "reserved"),
+                            sold_out: ops_id(cmd, "sold_out"),
+                            incr: ops_id("incr", "ok"),
+                            set_stock: ops_id("set_stock", "ok"),
+                        }
+                    });
                     KvHandles {
+                        ops,
                         reserved,
                         sold_out,
                         lost_writes: m

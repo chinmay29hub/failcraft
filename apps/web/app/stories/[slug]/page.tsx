@@ -7,6 +7,7 @@ import { OpenInWorkspace } from "@/components/open-in-workspace";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { presetById, workspaceHref } from "@/lib/content/presets";
+import { STORY_SEO_TITLES } from "@/lib/content/stories";
 import { articleLd, breadcrumbLd, pageMetadata } from "@/lib/seo";
 import { allStories, getStory } from "@/lib/source";
 
@@ -20,7 +21,7 @@ export async function generateMetadata({
   const s = getStory((await params).slug);
   if (!s) notFound();
   return pageMetadata({
-    title: s.title,
+    title: STORY_SEO_TITLES[s.slug] ?? s.title,
     description: s.summary,
     path: `/stories/${s.slug}/`,
     image: `/stories/${s.slug}/og.png`,
@@ -33,7 +34,6 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
   const MDX = s.body;
   const runnable = s.presets.filter((id) => workspaceHref(id, null) !== null);
   const first = runnable[0];
-  const href = first ? workspaceHref(first, s.scenario) : null;
   return (
     <div className="mx-auto w-full max-w-[720px] px-4 py-8 sm:px-8">
       <JsonLd
@@ -59,11 +59,13 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
         <ArrowLeft aria-hidden="true" className="size-4" />
         Scenario library
       </Link>
-      <header data-testid="story-header" className="mb-8 flex flex-col gap-3">
+      <header data-testid="story-header" className="mb-8 flex flex-col gap-3 border-b pb-8">
         <p className="font-mono text-[13px] text-gray-900">
           {s.year === null ? s.company : `${s.company} · ${s.year}`}
         </p>
-        <h1 className="text-[32px] font-semibold leading-10 tracking-[-0.64px]">{s.title}</h1>
+        <h1 className="text-balance text-[32px] font-semibold leading-10 tracking-[-0.64px]">
+          {s.title}
+        </h1>
         <p className="text-base leading-6 text-gray-900">{s.summary}</p>
         <div className="flex flex-wrap gap-2">
           {s.presets.map((id) => (
@@ -74,25 +76,52 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
           {!s.verified && <Badge variant="amber">Some claims unverified</Badge>}
         </div>
       </header>
-      {s.presets.length > 0 && (
-        <div className="mb-8 flex flex-wrap gap-2">
-          {runnable.map((id, i) => (
-            <Button
-              key={id}
-              asChild
-              variant={i === 0 ? "default" : "outline"}
-              className="h-auto min-h-10 max-w-full shrink whitespace-normal py-2 text-left"
-            >
-              <Link href={workspaceHref(id, s.scenario, undefined, true) as string}>
-                Run: {presetById(id).title}
-              </Link>
+      {first ? (
+        <div className="mb-8 flex flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <Button asChild>
+              <Link href={workspaceHref(first, s.scenario) as string}>Open in workspace</Link>
             </Button>
-          ))}
-          <OpenInWorkspace variant="outline" href={href} />
+            <p className="min-w-0 text-[13px] leading-5 text-gray-900">
+              <span className="font-mono">{first}</span> · {presetById(first).title}
+              <span className="block">Loads the design only; press Run there to simulate.</span>
+            </p>
+          </div>
+          {runnable.length > 1 && (
+            <p className="text-[13px] leading-5 text-gray-900">
+              Also in this story:{" "}
+              {runnable.slice(1).map((id, i) => (
+                <span key={id}>
+                  {i > 0 && ", "}
+                  <Link
+                    href={workspaceHref(id, s.scenario) as string}
+                    className="text-accent underline"
+                  >
+                    {presetById(id).title}
+                  </Link>
+                </span>
+              ))}
+            </p>
+          )}
         </div>
+      ) : (
+        s.presets.length > 0 && (
+          <div className="mb-8">
+            <OpenInWorkspace variant="outline" href={null} />
+          </div>
+        )
       )}
       <div className="prose">
-        <MDX />
+        <MDX
+          components={{
+            a: ({ href, ...p }: React.ComponentProps<"a">) =>
+              href?.startsWith("http") ? (
+                <a href={href} target="_blank" rel="noopener noreferrer" {...p} />
+              ) : (
+                <a href={href} {...p} />
+              ),
+          }}
+        />
       </div>
       {s.tags.length > 0 && (
         <section aria-labelledby="story-tags" className="mt-10">

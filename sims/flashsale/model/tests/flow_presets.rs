@@ -79,3 +79,16 @@ fn flow_p1_rr_aborts() {
     assert_eq!(oversold(&summary).status, CheckStatus::Pass);
     assert!(run.counters[r#"errors_total{box="checkout",code="40001"}"#] > 0);
 }
+
+#[test]
+fn flow_autoscaling_never_creates_orders_beyond_the_buyers() {
+    // Per-replica queues must keep their mass when the HPA changes the replica count.
+    let request = flow_request(
+        preset("11-k8s-hpa-spike"),
+        scenario_file("k8s-flash-spike"),
+        90_000,
+    );
+    let run = run_flow(&request);
+    let confirmed = run.counters[r#"orders_confirmed_total{sku="sku-0"}"#];
+    assert!(confirmed <= 72_600, "{confirmed} orders for 72,600 buyers");
+}

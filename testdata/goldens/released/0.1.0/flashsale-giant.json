@@ -147,7 +147,7 @@
       "engine_version": "0.1.0",
       "events_processed": 120000,
       "name": "giant-double11-2012",
-      "output_hash": "bacea51584a00035",
+      "output_hash": "a034093bdf77a9b1",
       "request": {
         "duration_ms": 600000,
         "engine": "flow",
@@ -284,7 +284,7 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "ee232124d8197f1c"
+      "result_hash": "98802a645fde90e5"
     },
     {
       "engine_version": "0.1.0",

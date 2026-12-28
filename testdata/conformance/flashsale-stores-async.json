@@ -67,6 +67,7 @@
       "name": "p08-kafka",
       "preset": "flashsale/presets/08-redis-queue.json",
       "patch": {
+        "/boxes/3/script_time/mean_ns": 50000,
         "/boxes/6/broker": {
           "kind": "kafka",
           "partitions": 6,
@@ -91,6 +92,7 @@
       "name": "p08-nats",
       "preset": "flashsale/presets/08-redis-queue.json",
       "patch": {
+        "/boxes/3/script_time/mean_ns": 50000,
         "/boxes/6/broker": {
           "kind": "nats",
           "ack_wait_ms": 30000,
@@ -112,6 +114,7 @@
       "name": "p08-redis-streams",
       "preset": "flashsale/presets/08-redis-queue.json",
       "patch": {
+        "/boxes/3/script_time/mean_ns": 50000,
         "/boxes/6/broker": {
           "kind": "redis_streams",
           "autoclaim_idle_ms": 30000,
@@ -132,6 +135,7 @@
       "name": "p08-sqs",
       "preset": "flashsale/presets/08-redis-queue.json",
       "patch": {
+        "/boxes/3/script_time/mean_ns": 50000,
         "/boxes/6/broker": {
           "kind": "sqs",
           "visibility_timeout_ms": 30000,

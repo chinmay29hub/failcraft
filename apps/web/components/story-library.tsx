@@ -56,8 +56,8 @@ export function StoryLibraryView({
         </ul>
         {more.length > 0 && (
           <details className="mt-2" open={more.some((t) => t.tag === activeTag)}>
-            <summary className="inline-flex h-8 max-md:h-11 cursor-pointer items-center text-[13px] text-accent">
-              {more.length} more tags
+            <summary className="inline-flex h-8 max-md:h-11 -ml-3 cursor-pointer list-none items-center rounded-full px-3 text-[13px] text-accent hover:bg-accent-bg [&::-webkit-details-marker]:hidden">
+              + {more.length} more tags
             </summary>
             <ul className="mt-2 flex flex-wrap gap-2">{more.map(tagLink)}</ul>
           </details>
@@ -77,9 +77,7 @@ export function StoryLibraryView({
         <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {shown.map((c) => (
             <li key={c.slug} className="flex">
-              <div className="flex-1">
-                <StoryCardView story={c} />
-              </div>
+              <StoryCardView story={c} />
             </li>
           ))}
         </ul>

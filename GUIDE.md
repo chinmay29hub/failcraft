@@ -38,7 +38,7 @@ You sell 500 phones. 2000 buyers click "buy" in the same two seconds. Each check
 
 Two buyers read `stock = 1` at the same moment. Both see "1 left". Both write `0`. You sold the last phone twice. That is **overselling**.
 
-Failcraft lets you try 17 designs (presets) that each show one mechanism:
+Failcraft has 17 designs (presets) that each show one mechanism:
 
 | Preset                      | Idea                                               |
 | --------------------------- | -------------------------------------------------- |
@@ -96,6 +96,7 @@ The Vercel GitHub app builds the site on every push. Vercel's build image has no
 
 - `scripts/vercel-install.sh` installs the Rust version from `rust-toolchain.toml`, the `wasm32-unknown-unknown` target and the `wasm-bindgen` version from `Cargo.lock` (a prebuilt binary), then `pnpm install`.
 - `scripts/vercel-build.sh` runs `make engine-assets`, then the site build.
+- `scripts/vercel-ignore.sh` is the Ignored Build Step (`ignoreCommand` in `apps/web/vercel.json`). A push that changes only the CLI, services, docs or similar is skipped; changes under `apps/web`, `packages`, `sims`, `engine`, `schema`, the Rust and pnpm lockfiles or the Vercel scripts build. It compares with the last successful deploy and builds when it cannot tell.
 
 Rust and the build `target/` live under `.vercel/cache/`, the one path Vercel keeps between builds, so only the first build is slow.
 
@@ -255,11 +256,11 @@ The "render-only" path (`make go-vet-k8s`) only compile-checks the k8s code and 
 
 Page: `/sim/flashsale/`. Six tabs: **Workspace, Experiments, Compare, Runs, Calibration, Report**.
 
-- **Presets.** The strategy dropdown at the top lists the 17 presets. Choosing one loads that design. Edits make it a "Custom design".
+- **Presets.** The strategy dropdown at the top lists all 17 presets. Choosing one loads that design. The menu groups them: Broken baseline (01 fails on purpose), Fixes (02 to 06), Trade-offs (07 and 08 still fail the Undersold check by design) and Kubernetes incidents (11 to 17, where every check passes and the damage shows in latency and pod charts). The line under the title says what to expect. Edits make it a "Custom design".
 - **Canvas and inspector (Workspace tab).** Boxes (buyers, load balancer, checkout, postgres, payment...) are on the canvas. Click a box to edit its settings in the inspector. Settings come from the schema, so every field is validated. Invalid designs disable **Run** and say why.
 - **Run.** The Run button (or Ctrl/Cmd + Enter). Results show stat cards (orders, oversold, stock left, p99, pool wait, rejected), a timeline, six correctness checks and an event list. Editing the design after a run greys the old numbers as stale.
 - **Seed and engine.** The header has a seed control and an exact/flow switch. Same seed, same design, same result.
-- **Share.** The **Share** button builds a link. The design travels in the URL fragment (gzip + base64url, size capped). No server stores it. You can also deep-link a preset: `/sim/flashsale/#preset=04-conditional-update&autorun=1`. Fragment keys are parsed in `apps/web/lib/workspace/fragment.ts`.
+- **Share.** The **Share** button builds a link. The design travels in the URL fragment (gzip + base64url, size capped). No server stores it. You can also deep-link a preset: `/sim/flashsale/#preset=04-conditional-update`. A link only loads the design; press Run to simulate. Fragment keys are parsed in `apps/web/lib/workspace/fragment.ts`.
 - **Compare.** Pick two saved runs and see them side by side.
 - **Experiments.** Sweep one or more settings across values (for example `pool_size` 5, 10, 20) and see results as a table/chart.
 - **Calibration.** Import a profile file written by `failcraft calibrate` and **Apply to design** so the model uses measured Postgres numbers.

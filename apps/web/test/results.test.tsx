@@ -144,14 +144,17 @@ test("markers are labelled and focus their violation", async () => {
     focus: { check: "oversold", group: 0 },
     playback: { t_ns: 2_406_377_000, playing: false },
   });
-  expect(screen.getByText("2.406s · first oversell")).toBeVisible();
-  expect(screen.getAllByText(/first oversell/)).toHaveLength(1);
+  // One tooltip (hover/focus) and one summary line: neither is drawn over the controls.
+  expect(screen.getByText("2.406s · first oversell")).toBeInTheDocument();
+  expect(screen.getByText(/First violation/).parentElement).toHaveTextContent(
+    "First violation at 2.406s: first oversell",
+  );
 });
 
 test("a marker sits at its share of the run", () => {
   show(<Timeline />);
   const marker = screen.getByRole("button", { name: "Oversold violation at 2.406s" });
-  expect(Number.parseFloat(marker.style.left)).toBeCloseTo(24.06377, 3);
+  expect(Number.parseFloat(marker.parentElement?.style.left ?? "")).toBeCloseTo(24.06377, 3);
 });
 
 test("checks list statuses as text", () => {
@@ -295,7 +298,8 @@ test("flow run labels every number as estimated", () => {
   );
   expect(screen.getByText("Estimated")).toBeVisible();
   expect(screen.queryByText("Exact counts")).toBeNull();
-  expect(screen.getByText("≈ 1,234")).toBeVisible();
+  // The Oversold card and its check agree on the run's own value.
+  expect(screen.getAllByText("≈ 1,234")).toHaveLength(2);
   expect(screen.getByText("90% interval 900–1,500")).toBeVisible();
   expect(
     screen.getByText("Flow engine: every count is an estimate with a 90% interval."),

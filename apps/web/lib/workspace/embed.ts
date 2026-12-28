@@ -1,7 +1,6 @@
-import { validateDesign } from "@failcraft/sim-flashsale-ui";
 import { SITE_URL, WORKSPACE_PATH } from "../site";
 import { type FragmentState, fragmentFor, parseFragment } from "./fragment";
-import { defaultDoc, type LoadDeps, type LoadResult, loadFromFragment, params } from "./load";
+import { defaultDoc, type LoadDeps, type LoadResult, loadFromFragment } from "./load";
 
 export const EMBED_ONLY = "Embeds open presets and share links only.";
 
@@ -22,20 +21,14 @@ export function embedState(hash: string, search: string): FragmentState {
 /** Never touches storage: saved runs and designs live in the visitor's browser, not the post's. */
 export async function embedLoad(state: FragmentState, deps?: LoadDeps): Promise<LoadResult> {
   if (state.kind === "run" || state.kind === "design")
-    return { doc: defaultDoc(), autoRun: false, notice: { tone: "error", text: EMBED_ONLY } };
-  if (state.kind === "none") return { doc: defaultDoc(), autoRun: true };
-  const r = await loadFromFragment(state, deps);
-  // An embed plays on open whenever there is a valid design to play (a fallback included).
-  return {
-    ...r,
-    autoRun:
-      r.notice?.action !== "rerun-current" && validateDesign(params(r.doc).design).length === 0,
-  };
+    return { doc: defaultDoc(), notice: { tone: "error", text: EMBED_ONLY } };
+  if (state.kind === "none") return { doc: defaultDoc() };
+  return loadFromFragment(state, deps);
 }
 
 export function embedHref(state: FragmentState): string {
   const base = WORKSPACE_PATH ?? "/sim/flashsale/";
-  if (state.kind === "preset") return base + fragmentFor({ ...state, autorun: true });
+  if (state.kind === "preset") return base + fragmentFor(state);
   return state.kind === "share" ? base + fragmentFor(state) : base;
 }
 

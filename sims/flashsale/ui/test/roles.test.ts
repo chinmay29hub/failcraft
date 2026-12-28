@@ -30,7 +30,7 @@ test("role candidates per kind pair follow ROLE_TABLE order", () => {
   expect(inferRole("buyers", "postgres")).toBeNull();
   expect(ROLE_LABEL.stock_store).toBe("stock store");
   expect(ROLE_LABEL.manages).toBe("manages");
-  expect(linkKey({ from: "a", to: "b" })).toBe("a->b");
+  expect(linkKey({ from: "a", to: "b", role: "stock_store" })).toBe("a->b:stock_store");
 });
 
 test("canConnect picks the next free role", () => {
@@ -155,4 +155,21 @@ test("edge links", () => {
     ok: false,
     reason: "room already has an HTTP link (lb).",
   });
+});
+
+test("a second role between the same pair is allowed; the same role is not", () => {
+  const d = structuredClone(sample.design);
+  const co = d.boxes.find((b) => b.kind === "checkout");
+  const pg = d.boxes.find((b) => b.kind === "postgres");
+  if (!co || !pg) throw new Error("fixture lacks checkout/postgres");
+  d.links = d.links.filter((l) => !(l.from === co.id && l.to === pg.id));
+  d.links.push({ from: co.id, to: pg.id, role: "stock_store" });
+  expect(canConnect(d, co.id, pg.id)).toEqual({ ok: true, role: "order_store" });
+  expect(canConnect(d, co.id, pg.id, "order_store")).toEqual({ ok: true, role: "order_store" });
+  expect(canConnect(d, co.id, pg.id, "stock_store")).toEqual({
+    ok: false,
+    reason: `${co.id} is already connected to ${pg.id}.`,
+  });
+  d.links.push({ from: co.id, to: pg.id, role: "order_store" });
+  expect(canConnect(d, co.id, pg.id).ok).toBe(false);
 });

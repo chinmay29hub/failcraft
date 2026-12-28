@@ -2,7 +2,7 @@ mod common;
 
 use common::{
     base_design, base_scenario, buyers, checkout_box, design, edge_design, flow_request, pg_box,
-    preset, request, scenario_file, set, testdata, try_build,
+    preset, request, scenario_file, set, set_box, testdata, try_build,
 };
 use failcraft_schema::{EngineKind, FlashSaleParams, Isolation};
 use failcraft_sim_flashsale::{CAPABILITIES, Target, parse_and_validate, validate};
@@ -754,6 +754,11 @@ fn rejects_invalid_p2b_designs() {
             "tidb serializable",
             Box::new(|d, _| swap_to_tidb_serializable(d)),
             "pg: isolation serializable not supported by tidb",
+        ),
+        (
+            "expiry batch too large",
+            Box::new(|d, _| set_box(d, "expiry", "/batch", json!(1_000_000_000u32))),
+            "expiry: batch must be ≤ 100000",
         ),
         (
             "two expiry boxes",

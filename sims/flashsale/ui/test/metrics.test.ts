@@ -117,6 +117,34 @@ test("selectStats reads gauges at the playhead and flags failures", () => {
   });
 });
 
+test("oversold falls back to negative true stock when the gauge stays 0 (flow engine)", () => {
+  const flow = [
+    bucket(0, { gauges: { 'oversold_units{sku="sku-0"}': 0, 'stock_true{sku="sku-0"}': -9 } }),
+  ];
+  expect(
+    stat(selectStats(flow, 0, { params, summary: null, engine: "flow" }), "oversold"),
+  ).toMatchObject({
+    value: "9",
+    status: "fail",
+  });
+  // The exact engine never invents oversold from a negative ledger, and the end value is the check's.
+  expect(stat(selectStats(flow, 0, { params, summary: null }), "oversold").value).toBe("0");
+  const summary = {
+    checks: [{ id: "oversold", status: "pass", value: 0 }],
+    latency: { p99_ns: 0 },
+  } as never;
+  expect(stat(selectStats(flow, 0, { ...ctx, engine: "flow", summary }), "oversold").value).toBe(
+    "0",
+  );
+});
+
+test("rejected says how many buyers never got an answer", () => {
+  const summary = { checks: [], latency: { p99_ns: 9e9 } } as never;
+  const s = selectStats(b, 2, { ...ctx, summary });
+  expect(stat(s, "rejected").foot).toMatch(/buyers never got an answer/);
+  expect(stat(s, "p99").value).toBe("9.0s");
+});
+
 test("p99 warns above the target and pool wait takes the worst checkout", () => {
   const p = sampleParams();
   p.design.boxes.push({ ...(box("checkout") as object), id: "checkout-2" } as BoxSpec);
@@ -259,4 +287,73 @@ test("selectStats carries the last p99 back to a bucket with no samples", () => 
   const h = { p99_ns: 5e9, p95_ns: 0, p50_ns: 0, count: 1, sum_ns: 0 } as never;
   const stats = selectStats([b(0, { [n.latency]: h }), b(1, {})], 1, { params, summary: null });
   expect(stats.find((s) => s.id === "p99")).toMatchObject({ value: "5.0s", status: "warn" });
+});
+
+test("p99 skips an empty latest histogram and shows the last one with samples", () => {
+  const empty = { count: 0, max_ns: 0, p50_ns: 0, p95_ns: 0, p99_ns: 0 };
+  const bs = [
+    bucket(0, { histograms: { 'latency_ns{box="buyers"}': hist(840e6) } }),
+    bucket(1, { histograms: { 'latency_ns{box="buyers"}': empty } }),
+  ];
+  expect(stat(selectStats(bs, 1, ctx), "p99").value).not.toBe("0.00ms");
+  expect(stat(selectStats(bs, 1, ctx), "p99").status).toBe("warn");
+});
+
+test("nodeLines shows live edge gauges only from published metrics", () => {
+  const nl = (bx: object, counters: Record<string, number>, gauges: Record<string, number> = {}) =>
+    nodeLines(bx as BoxSpec, {
+      params,
+      bucket: bucket(0, { counters, gauges }),
+      hot: false,
+      incomingRoles: [],
+    }).map((l) => l.text);
+  const r = (box: string, outcome: string) => metricId("requests_total", { box, outcome });
+  expect(nl({ kind: "cdn", id: "c" }, {})).toEqual([]);
+  expect(nl({ kind: "cdn", id: "c" }, { [r("c", "hit")]: 3, [r("c", "miss")]: 1 })[0]).toBe(
+    "hit ratio 75%",
+  );
+  expect(nl({ kind: "rate_limiter", id: "r" }, { [r("r", "throttled")]: 2 })).toContain(
+    "2 limited",
+  );
+  expect(
+    nl({ kind: "lottery", id: "l" }, { [metricId("entries_total", { box: "l" })]: 5 }),
+  ).toContain("0 winners");
+  expect(
+    nl({ kind: "waiting_room", id: "w" }, {}, { [metricId("queue_depth", { box: "w" })]: 9 })[0],
+  ).toBe("9 queued");
+  expect(
+    nl(
+      {
+        kind: "distributed_sql",
+        id: "d",
+        flavor: { kind: "tidb" },
+        isolation: "repeatable_read",
+        strategy: { kind: "naive_rmw" },
+      },
+      {},
+    )[0],
+  ).toBe("tidb · repeatable read");
+});
+
+test("a cache_kv node labels the two outcomes the engine publishes", () => {
+  const kv = {
+    id: "kv",
+    kind: "cache_kv",
+    flavor: "redis",
+    strategy: { kind: "none" },
+  } as unknown as BoxSpec;
+  const b = bucket(0, {
+    start_ns: 0,
+    end_ns: 1e8,
+    counters: {
+      'requests_total{box="kv",outcome="reserved"}': 5,
+      'requests_total{box="kv",outcome="sold_out"}': 2,
+      'kv_ops_total{box="kv",cmd="incr",outcome="ok"}': 3,
+      'failover_lost_writes_total{box="kv"}': 4,
+    },
+  });
+  const text = nodeLines(kv, { ...c, bucket: b }).map((l) => l.text);
+  expect(text).toContain("reserved 5 · sold out 2");
+  expect(text).toContain("3 stock restored (INCR)");
+  expect(text).toContain("4 writes lost in failover");
 });

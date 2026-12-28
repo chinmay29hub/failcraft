@@ -8,7 +8,7 @@ Plain Node ESM, no dependencies, tested with the built-in runner.
 | `engine-archive.test.mjs` | Tests for manifest validation, pack and restore (https or loopback URLs only, sha256 checked)                                                                                                                                                                                                                    |
 | `install.test.mjs`        | Tests for `install.sh` at the repo root (the CLI installer)                                                                                                                                                                                                                                                      |
 
-Also here, not Node: `vercel-install.sh` and `vercel-build.sh`, the Install and Build Commands that [`apps/web/vercel.json`](../apps/web/vercel.json) points Vercel at. They install the pinned Rust and `wasm-bindgen`, run `make engine-assets`, then build the site. See "Deploying on Vercel" in [GUIDE.md](../GUIDE.md).
+Also here, not Node: `vercel-install.sh`, `vercel-build.sh` and `vercel-ignore.sh`, the Install, Build and Ignored Build Step commands that [`apps/web/vercel.json`](../apps/web/vercel.json) points Vercel at. They install the pinned Rust and `wasm-bindgen`, run `make engine-assets`, then build the site. `vercel-ignore.sh` skips the deployment when a push changes nothing that builds the site (CLI, services, docs and the like). See "Deploying on Vercel" in [GUIDE.md](../GUIDE.md).
 
 ## Run
 

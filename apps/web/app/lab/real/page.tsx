@@ -1,6 +1,6 @@
 "use client";
 
-import { createRealClient, type Session } from "@failcraft/engine-client/real";
+import { createRealClient, NOT_CLI, type Session } from "@failcraft/engine-client/real";
 import type { FlashSaleSummary, RunUpdate } from "@failcraft/schema-ts";
 import {
   CHECK_LABEL,
@@ -107,6 +107,11 @@ export default function RealLab() {
   useEffect(() => {
     const c = createRealClient();
     client.current = c;
+    // Static hosting has no /api/session; skip the request (it only logs a 404).
+    if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) {
+      setStatus(`Error: ${NOT_CLI}`);
+      return () => c.dispose();
+    }
     c.session().then(
       (s) => {
         setSession(s);

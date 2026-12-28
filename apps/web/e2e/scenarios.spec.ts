@@ -19,7 +19,6 @@ test("library lists every story and every preset", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: "Scenario library" })).toBeVisible();
   await expect(page.getByTestId("story-card")).toHaveCount(all.length);
   await expect(page.locator('[id^="preset-"]')).toHaveCount(PRESETS.length);
-  for (const id of ["09-waiting-room", "10-lottery"]) await expect(soon(page, id)).toHaveCount(1);
   for (const { id } of PRESETS.filter((p) => p.available))
     await expect(soon(page, id)).toHaveCount(0);
 });

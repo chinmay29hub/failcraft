@@ -26,6 +26,7 @@ import {
   deleteRun,
   getRun,
   listRuns,
+  MAX_RUNS,
   modeOf,
   onRunsChanged,
   type RunMeta,
@@ -154,6 +155,12 @@ export function RunsTab({
     <>
       {dialog}
       {toolbar}
+      {rows.runs.length >= MAX_RUNS && (
+        <p className="mb-4 text-sm text-gray-900">
+          Showing the newest {MAX_RUNS} runs. Saving another deletes the oldest, so export any you
+          want to keep.
+        </p>
+      )}
       <Card className="overflow-x-auto">
         <table className="w-full text-sm">
           <caption className="sr-only">Saved runs, newest first</caption>

@@ -243,6 +243,13 @@ impl Sends {
             + self.orphaned.iter().sum::<f64>()
     }
 
+    /// `total` without the bot mass.
+    pub(super) fn human_total(&self) -> f64 {
+        self.full.iter().chain(&self.replay).sum::<f64>()
+            + self.double_click
+            + self.orphaned.iter().sum::<f64>()
+    }
+
     pub(super) fn live_bots(&self) -> f64 {
         (self.bot - self.orphan_bots).max(0.0)
     }
@@ -979,6 +986,11 @@ impl Client {
         self.draw_retries
             .as_mut()
             .and_then(|retries| retries.take_sends(k))
+    }
+
+    /// Whether in-transit refresh timers inspect a request's visits.
+    pub(super) fn has_refresh(&self) -> bool {
+        self.refresh.is_some()
     }
 
     pub(super) fn has_room(&self) -> bool {

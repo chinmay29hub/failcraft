@@ -70,7 +70,9 @@ export const rolesFor = (from: BoxKind, to: BoxKind): Role[] =>
 
 export const inferRole = (from: BoxKind, to: BoxKind): Role | null => rolesFor(from, to)[0] ?? null;
 
-export const linkKey = (l: { from: string; to: string }): string => `${l.from}->${l.to}`;
+// The role is part of the key: one box may link to another twice (expiry -> pg as order and stock store).
+export const linkKey = (l: { from: string; to: string; role: string }): string =>
+  `${l.from}->${l.to}:${l.role}`;
 
 export type ConnectResult = { ok: true; role: Role } | { ok: false; reason: string };
 
@@ -128,11 +130,9 @@ export function canConnect(
   const b = d.boxes.find((x) => x.id === to);
   if (!a || !b) return no("Unknown box.");
   const candidates = rolesFor(a.kind, b.kind);
-  if (explicitRole) {
-    if (d.links.some((l) => l.from === from && l.to === to && l.role === explicitRole)) {
-      return no(`${from} is already connected to ${to}.`);
-    }
-  } else if (d.links.some((l) => l.from === from && l.to === to)) {
+  // Only the exact from/to/role triple is a duplicate; another role between the pair is fine.
+  const linked = (r: Role) => d.links.some((l) => l.from === from && l.to === to && l.role === r);
+  if (explicitRole ? linked(explicitRole) : candidates.length > 0 && candidates.every(linked)) {
     return no(`${from} is already connected to ${to}.`);
   }
   if (!candidates.length || (explicitRole && !candidates.includes(explicitRole))) {
@@ -148,7 +148,7 @@ export function canConnect(
   }
   let chosen: Role | undefined;
   let firstError: string | undefined;
-  for (const r of explicitRole ? [explicitRole] : candidates) {
+  for (const r of explicitRole ? [explicitRole] : candidates.filter((c) => !linked(c))) {
     const err = checkRoleRules(d, from, to, a.kind, r);
     if (!err) {
       chosen = r;

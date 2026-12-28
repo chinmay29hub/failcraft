@@ -146,6 +146,11 @@ function db(): Promise<Db> {
   return opened;
 }
 
+/** Opens the DB ahead of a write (e.g. when a run starts) so the write doesn't wait for Dexie to load. */
+export function warmStorage(): void {
+  db().catch(() => {});
+}
+
 export async function saveProfile(record: ProfileRecord): Promise<void> {
   await (await db()).profiles.put(record);
 }

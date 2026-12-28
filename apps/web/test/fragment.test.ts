@@ -12,11 +12,7 @@ describe("fragment", () => {
     expect(parseFragment("preset=a&design=b&run=c")).toEqual({ kind: "run", id: "c" });
     expect(parseFragment("#preset=a&design=b")).toEqual({ kind: "design", id: "b" });
     expect(parseFragment("#preset=a")).toEqual({ kind: "preset", id: "a" });
-    expect(parseFragment("#preset=a&autorun=1")).toEqual({
-      kind: "preset",
-      id: "a",
-      autorun: true,
-    });
+    expect(parseFragment("#preset=a&autorun=1")).toEqual({ kind: "preset", id: "a" });
   });
   test("parseFragment reads scenario only with preset", () => {
     expect(parseFragment("#preset=a&scenario=s")).toEqual({
@@ -29,9 +25,13 @@ describe("fragment", () => {
   test("parseFragment ignores malformed ids", () => {
     expect(parseFragment("#design=../x")).toEqual({ kind: "none" });
     expect(parseFragment("#preset=a&scenario=../x")).toEqual({ kind: "none" });
-    expect(parseFragment("#d=ab+/=")).toEqual({ kind: "none" });
     expect(parseFragment(`#run=${"a".repeat(65)}`)).toEqual({ kind: "none" });
-    expect(parseFragment("#d=")).toEqual({ kind: "none" });
+  });
+  test("parseFragment keeps a malformed d= as a share, so the loader reports it", () => {
+    expect(parseFragment("#d=ab!/=")).toEqual({ kind: "share", payload: "ab!/=" });
+    expect(parseFragment("#d=")).toEqual({ kind: "share", payload: "" });
+  });
+  test("parseFragment empty hashes", () => {
     expect(parseFragment("")).toEqual({ kind: "none" });
     expect(parseFragment("#")).toEqual({ kind: "none" });
   });

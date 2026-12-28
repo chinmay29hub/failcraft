@@ -9,6 +9,8 @@ import s05 from "../../../../testdata/flashsale/presets/05-group-commit.json";
 import s06 from "../../../../testdata/flashsale/presets/06-row-per-unit.json";
 import s07 from "../../../../testdata/flashsale/presets/07-bucketed.json";
 import s08 from "../../../../testdata/flashsale/presets/08-redis-queue.json";
+import s09 from "../../../../testdata/flashsale/presets/09-waiting-room.json";
+import s10 from "../../../../testdata/flashsale/presets/10-lottery.json";
 import s11 from "../../../../testdata/flashsale/presets/11-k8s-hpa-spike.json";
 import s12 from "../../../../testdata/flashsale/presets/12-k8s-rolling-headroom.json";
 import s13 from "../../../../testdata/flashsale/presets/13-k8s-sidecar-limit.json";
@@ -22,8 +24,10 @@ import double11Peak from "../../../../testdata/flashsale/scenarios/double11-peak
 import double11Waves from "../../../../testdata/flashsale/scenarios/double11-waves.json";
 import k8sFlashSpike from "../../../../testdata/flashsale/scenarios/k8s-flash-spike.json";
 import k8sSteady from "../../../../testdata/flashsale/scenarios/k8s-steady.json";
+import kylie2016 from "../../../../testdata/flashsale/scenarios/kylie-2016-mini.json";
 import redisFailover from "../../../../testdata/flashsale/scenarios/redis-failover.json";
 import reservationTtlDemo from "../../../../testdata/flashsale/scenarios/reservation-ttl-demo.json";
+import snkrsDraw from "../../../../testdata/flashsale/scenarios/snkrs-draw-mini.json";
 import type { BoxKind } from "./catalogue";
 import { fmtCount } from "./format";
 
@@ -169,6 +173,24 @@ export const PRESETS: Preset[] = [
     design: s08 as Design,
   },
   {
+    id: "09-waiting-room",
+    name: "waiting-room",
+    story:
+      "A waiting room admits buyers at a steady pace, so a sudden crowd queues at the edge instead of hammering checkout.",
+    design: s09 as Design,
+    scenario: kylie2016 as Scenario,
+    duration_ms: 60_000,
+  },
+  {
+    id: "10-lottery",
+    name: "lottery",
+    story:
+      "A draw replaces the race: entries are filtered for bots, then winners get invite tokens to buy.",
+    design: s10 as Design,
+    scenario: snkrsDraw as Scenario,
+    duration_ms: 60_000,
+  },
+  {
     id: "11-k8s-hpa-spike",
     name: "k8s-hpa-spike",
     story: "A flash spike hits before CPU HPA and 14-second pod startup can scale the fleet.",
@@ -262,7 +284,7 @@ export function lede(s: Scenario, presetId?: string): string {
 const defaultsMap = boxDefaultsFile as Record<string, Record<string, unknown>>;
 
 /** Defaults (minus `id` and `kind`): first matching preset in order, falling back to `box-defaults.json`. */
-export function boxDefaults(kind: BoxKind): Record<string, unknown> {
+function baseBoxDefaults(kind: BoxKind): Record<string, unknown> {
   for (const p of PRESETS) {
     const box = p.design.boxes.find((b) => b.kind === kind);
     if (box) {
@@ -271,6 +293,23 @@ export function boxDefaults(kind: BoxKind): Record<string, unknown> {
     }
   }
   return structuredClone(defaultsMap[kind] ?? {});
+}
+
+/** Overrides for presets/defaults whose values are tuned for one demo and bad as a blank starting point. */
+const NEW_BOX_OVERRIDES: Partial<Record<BoxKind, (d: Record<string, unknown>) => void>> = {
+  // Preset 13's cap of 1 silently drops most buyers on a fresh mesh.
+  service_mesh: (d) =>
+    Object.assign(d.sidecar as object, { max_concurrency: 1000, max_pending: 1000 }),
+  // An entry window as long as the run puts the draw at the very end, so it sells nothing.
+  lottery: (d) => {
+    d.entry_window_ms = 2000;
+  },
+};
+
+export function boxDefaults(kind: BoxKind): Record<string, unknown> {
+  const d = baseBoxDefaults(kind);
+  NEW_BOX_OVERRIDES[kind]?.(d);
+  return d;
 }
 
 export function newBox(kind: BoxKind, taken: ReadonlySet<string>): BoxSpec {

@@ -86,3 +86,25 @@ export const validateRunFile = (v: unknown): string | null => firstError(runFile
 
 /** `firstError` against `DESIGN_FILE_SCHEMA`; `request.params` is checked later, by `parseDoc`. */
 export const validateDesignFile = (v: unknown): string | null => firstError(designFileValidator, v);
+
+/** A `firstError` string for people: `#/design/boxes/3/stmt_time: x` becomes `box "pg" › stmt time: x`. */
+export function humanError(err: string, value?: unknown): string {
+  const m = /^(#[^:]*): (.*)$/s.exec(err);
+  if (!m) return err;
+  let node = value;
+  let prev = "";
+  const parts = m[1]
+    .split("/")
+    .slice(1)
+    .map((seg) => {
+      node = (node as Record<string, unknown> | undefined)?.[seg];
+      const id = (node as { id?: unknown } | undefined)?.id;
+      const out =
+        prev === "boxes" && typeof id === "string" ? `box "${id}"` : seg.replaceAll("_", " ");
+      prev = seg;
+      return out;
+    })
+    .filter((x) => x !== "design" && x !== "boxes");
+  const text = /^False boolean schema/.test(m[2]) ? "this setting isn't allowed here" : m[2];
+  return `${parts.join(" › ") || "design"}: ${text}`;
+}

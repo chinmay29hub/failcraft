@@ -1,6 +1,6 @@
 import type { EngineClient } from "@failcraft/engine-client";
 import type { RunSummary } from "@failcraft/schema-ts";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { expect, test, vi } from "vitest";
@@ -35,7 +35,7 @@ const fakeCtl = (): RunController => ({
   checkEngine: vi.fn(async () => ({ ok: true as const, version: "0.1.0" })),
 });
 
-test("the strategy picker loads that preset and runs it", async () => {
+test("the strategy picker loads that preset without running it", async () => {
   const user = userEvent.setup();
   const ctl = fakeCtl();
   const store = row(ready(ctl));
@@ -44,7 +44,7 @@ test("the strategy picker loads that preset and runs it", async () => {
     "conditional-update (recommended fix)",
   );
   expect(store.getState().doc.preset).toBe("04-conditional-update");
-  expect(ctl.run).toHaveBeenCalledOnce();
+  expect(ctl.run).not.toHaveBeenCalled();
   expect(location.hash).toBe("#preset=04-conditional-update");
   history.replaceState(null, "", location.pathname);
 });
@@ -66,7 +66,9 @@ test("shows the name, lede and badges", async () => {
 });
 
 test("an engine without flashsale disables Run with the reason", async () => {
-  row(<TitleRow controller={ctlWith({ sims: ["toy.single-queue"] })} onShare={vi.fn()} />);
+  const ctl = ctlWith({ sims: ["toy.single-queue"] });
+  // The row's own check is lazy (no worker before the first Run); force the full probe here.
+  row(<TitleRow controller={{ ...ctl, checkEngine: () => ctl.checkEngine() }} onShare={vi.fn()} />);
   const run = await screen.findByRole("button", { name: "Run" });
   expect(run).toBeDisabled();
   expect(screen.getByText(/has no FlashSale simulation/)).toBeVisible();
@@ -117,7 +119,11 @@ test("Run becomes Pause while playing and Cancel run shows while computing", asy
   expect(screen.getByText("Exact engine")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Pause" }));
   expect(store.getState().playback.playing).toBe(false);
-  await user.click(screen.getByRole("button", { name: "Cancel run" }));
+  // Cancel stays inert for a moment, so a double-click on Run cannot cancel the run.
+  const cancel = screen.getByRole("button", { name: "Cancel run" });
+  expect(cancel).toBeDisabled();
+  await waitFor(() => expect(cancel).toBeEnabled());
+  await user.click(cancel);
   expect(ctl.cancel).toHaveBeenCalledOnce();
 });
 
@@ -157,4 +163,16 @@ test.each([
   await vi.waitFor(() => expect(run).toBeEnabled());
   await userEvent.click(run);
   expect(ctl.run).toHaveBeenCalledOnce();
+});
+
+test("an edited preset is labelled edited and can be reset without running", async () => {
+  const user = userEvent.setup();
+  const ctl = fakeCtl();
+  const store = row(ready(ctl));
+  act(() => store.getState().removeBox(boxId(store.getState().doc, "postgres")));
+  expect(screen.getByLabelText("Strategy")).toHaveDisplayValue(/\(edited\)/);
+  await user.click(screen.getByRole("button", { name: "Reset to preset" }));
+  expect(screen.queryByRole("button", { name: "Reset to preset" })).toBeNull();
+  expect(ctl.run).not.toHaveBeenCalled();
+  history.replaceState(null, "", location.pathname);
 });

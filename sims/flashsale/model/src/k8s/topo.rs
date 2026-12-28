@@ -306,6 +306,9 @@ fn check_box_values(who: &str, cfg: &BoxConfig) -> Result<(), String> {
     match cfg {
         BoxConfig::Cluster(c) => {
             positive(who, "nodes", c.nodes)?;
+            if c.nodes > MAX_NODES {
+                return Err(format!("{who}: nodes must be ≤ {MAX_NODES}"));
+            }
             positive(who, "node_cpu_millis", c.node_cpu_millis)?;
             positive(who, "node_memory_mib", c.node_memory_mib)?;
             if let NodeAutoscaler::Karpenter {

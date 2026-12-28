@@ -102,3 +102,23 @@ fn flow_giant_under_two_seconds() {
         );
     }
 }
+
+#[test]
+#[ignore]
+fn flow_lottery_stays_under_four_seconds() {
+    let request = common::flow_request(
+        preset("10-lottery"),
+        scenario_file("snkrs-draw-mini"),
+        60_000,
+    );
+    let start = std::time::Instant::now();
+    let run = run_flow(&request);
+    let elapsed = start.elapsed();
+    println!(
+        "flow 10-lottery: {} events in {elapsed:?}",
+        run.summary.events_processed
+    );
+    assert!(!run.summary.truncated);
+    // ~2.3 s release on an idle machine; the rest is fragment count (8000 origins x 33 visits x 32 probes)
+    assert!(elapsed < std::time::Duration::from_secs(4), "{elapsed:?}");
+}

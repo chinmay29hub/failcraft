@@ -36,8 +36,10 @@ import {
   type BoxNodeData,
   connectEndNotice,
   freeSpot,
+  pickedAfter,
   routeEdgeChanges,
   routeNodeChanges,
+  syncBots,
   toEdges,
   toNodes,
 } from "./flow-model";
@@ -48,6 +50,9 @@ const TokenLayer = dynamic(() => import("./token-layer"), { ssr: false });
 
 const nodeTypes = { box: SmartBoxNode };
 const DELETE_KEYS = ["Backspace", "Delete"];
+const MULTI_KEYS = ["Shift", "Meta", "Control"]; // shift-drag on the pane is the marquee
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 2;
 const NODE_W = 200;
 const NODE_H = 136;
 type Size = { width: number; height: number };
@@ -112,6 +117,7 @@ function Toolbar({
           size="sm"
           className="rounded-none"
           aria-label="Zoom out"
+          disabled={zoom <= MIN_ZOOM + 0.001}
           onClick={() => zoomOut()}
         >
           <Minus aria-hidden="true" />
@@ -124,6 +130,7 @@ function Toolbar({
           size="sm"
           className="rounded-none"
           aria-label="Zoom in"
+          disabled={zoom >= MAX_ZOOM - 0.001}
           onClick={() => zoomIn()}
         >
           <Plus aria-hidden="true" />
@@ -168,20 +175,30 @@ function CanvasInner() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [measured, setMeasured] = useState<Record<string, Size>>({});
   const area = useRef<HTMLDivElement>(null);
+  // The store holds one selection (the inspector's); shift/ctrl/cmd-click and marquee add to this set.
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    if (!selection) return;
+    const k = selection.kind === "box" ? `n:${selection.id}` : `e:${selection.key}`;
+    setPicked((p) => (p.has(k) ? p : new Set([k])));
+  }, [selection]);
 
   const hot = useMemo(() => (parsed ? hotBoxes(parsed) : new Set<string>()), [parsed]);
   const design = params(doc).design;
   const nodes = useMemo(
     () =>
-      toNodes({ doc, bucket, hot, selection, engine }).map(
+      toNodes({ doc, bucket, hot, selection, picked, engine }).map(
         (n): Node<BoxNodeData, "box"> =>
           measured[n.id]
             ? { ...n, measured: measured[n.id] }
             : { ...n, initialWidth: NODE_W, initialHeight: NODE_H, handles: [...FALLBACK_HANDLES] },
       ),
-    [doc, bucket, hot, selection, engine, measured],
+    [doc, bucket, hot, selection, picked, engine, measured],
   );
-  const edges = useMemo(() => toEdges(design, hot, selection), [design, hot, selection]);
+  const edges = useMemo(
+    () => toEdges(design, hot, selection, picked),
+    [design, hot, selection, picked],
+  );
 
   const onNodesChange = useCallback(
     (changes: NodeChange<Node<BoxNodeData, "box">>[]) => {
@@ -190,12 +207,16 @@ function CanvasInner() {
         c.type === "dimensions" && c.dimensions ? [[c.id, c.dimensions] as const] : [],
       );
       if (sizes.length > 0) setMeasured((m) => ({ ...m, ...Object.fromEntries(sizes) }));
+      setPicked((p) => pickedAfter(p, changes, "n"));
       routeNodeChanges(store, changes);
     },
     [store],
   );
   const onEdgesChange = useCallback(
-    (changes: EdgeChange[]) => routeEdgeChanges(store, changes),
+    (changes: EdgeChange[]) => {
+      setPicked((p) => pickedAfter(p, changes, "e"));
+      routeEdgeChanges(store, changes);
+    },
     [store],
   );
   const currentDesign = useCallback(() => params(store.getState().doc).design, [store]);
@@ -214,7 +235,19 @@ function CanvasInner() {
     [store, currentDesign],
   );
   const onConnectEnd = useCallback(
-    (_: unknown, st: FinalConnectionState) => {
+    (e: MouseEvent | TouchEvent, st: FinalConnectionState) => {
+      // A drop on a box's body, not one of its handles, connects nothing: say so.
+      if (
+        st.fromNode &&
+        !st.toNode &&
+        (e.target as Element | null)?.closest?.(".react-flow__node")
+      ) {
+        store.getState().setNotice({
+          tone: "error",
+          text: "Drop on a connection dot at the edge of a box, or use Connections in the inspector.",
+        });
+        return;
+      }
       if (!st.fromNode || !st.toNode) return;
       const text = connectEndNotice(
         currentDesign(),
@@ -239,6 +272,7 @@ function CanvasInner() {
       y: at.y - NODE_H / 2,
     });
     store.getState().addBox(kind, free);
+    syncBots(store);
     // The new box is selected: bring its inspector into view when it is stacked below the canvas.
     requestAnimationFrame(() =>
       document.getElementById("inspector-panel")?.scrollIntoView?.({ block: "nearest" }),
@@ -272,10 +306,11 @@ function CanvasInner() {
           nodesDraggable={editable}
           nodesConnectable={editable}
           deleteKeyCode={editable ? DELETE_KEYS : null}
+          multiSelectionKeyCode={MULTI_KEYS}
           fitView
           fitViewOptions={FIT}
-          minZoom={0.25}
-          maxZoom={2}
+          minZoom={MIN_ZOOM}
+          maxZoom={MAX_ZOOM}
         >
           <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="var(--gray-300)" />
         </ReactFlow>

@@ -22,6 +22,8 @@ export interface CompareInput {
   params: FlashSaleParams;
   summary: RunSummary;
   buckets: BucketSnapshot[];
+  /** Origin; flow runs publish the oversold gauge as 0, so the series falls back to -stock. */
+  mode?: RunMode;
 }
 
 export const COMPARE_METRICS: { id: CompareMetricId; label: string; unit: "count" | "ns" }[] = [
@@ -65,15 +67,19 @@ export interface CheckRow {
 const DASH = "—";
 const sum = (xs: number[]) => xs.reduce((a, x) => a + x, 0);
 
+/** The run's own check value: the one oversold number every tab shows. */
+const checkOf = (r: CompareInput, id: CheckId) =>
+  parseSummary(r.summary.sim_summary)?.checks.find((c) => c.id === id)?.value;
+
 export function finalMetrics(r: CompareInput): Record<CompareMetricId, number | null> {
   const n = metricNames(r.params);
   const last = r.buckets[r.buckets.length - 1];
   const waits = r.buckets.flatMap((b) =>
-    n.checkouts.flatMap((c) => b.histograms[metricId("pool_wait_ns", { box: c })]?.p95_ns ?? []),
+    n.poolBoxes.flatMap((c) => b.histograms[metricId("pool_wait_ns", { box: c })]?.p95_ns ?? []),
   );
   return {
     orders: last ? sum(r.buckets.map((b) => b.counters[n.orders] ?? 0)) : null,
-    oversold: last ? (last.gauges[n.oversold] ?? 0) : null,
+    oversold: last ? (checkOf(r, "oversold") ?? last.gauges[n.oversold] ?? 0) : null,
     stock_left: last?.gauges[n.stockTrue] ?? null,
     p99: parseSummary(r.summary.sim_summary)?.latency.p99_ns ?? null,
     pool_wait: waits.length ? Math.max(...waits) : null,
@@ -127,7 +133,11 @@ export function seriesOf(r: CompareInput, id: SeriesId): [number[], (number | nu
       total += b.counters[n.orders] ?? 0;
       return total;
     }
-    if (id === "oversold") return b.gauges[n.oversold] ?? null;
+    if (id === "oversold") {
+      const g = b.gauges[n.oversold] ?? null;
+      const left = b.gauges[n.stockTrue];
+      return r.mode === "flow" && left !== undefined ? Math.max(g ?? 0, -left) : g;
+    }
     const p99 = b.histograms[n.latency]?.p99_ns;
     return p99 === undefined ? null : p99 / 1e6;
   });

@@ -1,7 +1,7 @@
 "use client";
 
 import type { Dist } from "@failcraft/schema-ts";
-import { useId } from "react";
+import { useId, useRef } from "react";
 import { formatNsAsMs, type Parsed, parseMsToNs, parseNumberField } from "@/lib/workspace/units";
 import { NativeSelect, NumberField } from "./widgets";
 
@@ -45,7 +45,11 @@ const ms =
   (text: string): Parsed => {
     if (text.trim() === "") return { error: "Enter a value." };
     const ns = parseMsToNs(text);
-    if (ns === null) return { error: "Use milliseconds with up to 6 decimals." };
+    if (ns === null) {
+      if (Number(text) < 0) return { error: "Must be >= 0." };
+      if (/^\d+(\.\d{1,6})?$/.test(text)) return { error: "Value is too large." };
+      return { error: "Use milliseconds with up to 6 decimals." };
+    }
     const bad = check?.(ns);
     return bad ? { error: bad } : { value: ns };
   };
@@ -79,18 +83,24 @@ export function DistField(p: {
 }) {
   const kindId = useId();
   const { value: d, disabled } = p;
+  // Parameters of each kind left behind, so switching away and back restores them.
+  const kept = useRef<Partial<Record<string, Dist>>>({});
   return (
     <fieldset className="m-0 min-w-0 border-0 p-0">
       <legend className="mb-2 p-0 text-sm font-medium">{p.label}</legend>
       <label htmlFor={kindId} className="sr-only">
-        Kind
+        {p.label} kind
       </label>
       <NativeSelect
         id={kindId}
         value={d.kind}
         options={KINDS}
         disabled={disabled}
-        onChange={(k) => k !== d.kind && p.onChange(startOf(k, representative(d)))}
+        onChange={(k) => {
+          if (k === d.kind) return;
+          kept.current[d.kind] = d;
+          p.onChange(kept.current[k] ?? startOf(k, representative(d)));
+        }}
       />
       <div className="mt-1">
         {d.kind === "constant" && (
@@ -107,16 +117,19 @@ export function DistField(p: {
               label="Min"
               ns={d.min_ns}
               disabled={disabled}
-              check={(ns) => (ns > d.max_ns ? "Min must not exceed max." : undefined)}
               onCommit={(min_ns) => p.onChange({ ...d, min_ns })}
             />
             <MsField
               label="Max"
               ns={d.max_ns}
               disabled={disabled}
-              check={(ns) => (ns < d.min_ns ? "Min must not exceed max." : undefined)}
               onCommit={(max_ns) => p.onChange({ ...d, max_ns })}
             />
+            {d.min_ns > d.max_ns && (
+              <p role="alert" className="text-[13px] text-red">
+                Min must not exceed max.
+              </p>
+            )}
           </>
         )}
         {d.kind === "exponential" && (

@@ -37,8 +37,9 @@ function NavLink({
     "aria-current": current ? ("page" as const) : undefined,
   };
   return link.external ? (
-    <a {...props} rel="noreferrer">
+    <a {...props} target="_blank" rel="noopener noreferrer">
       {link.label}
+      <span className="sr-only"> (opens in a new tab)</span>
     </a>
   ) : (
     <Link {...props}>{link.label}</Link>

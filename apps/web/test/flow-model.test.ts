@@ -1,9 +1,10 @@
-import { newBox } from "@failcraft/sim-flashsale-ui";
+import { linkKey, newBox } from "@failcraft/sim-flashsale-ui";
 import { expect, test } from "vitest";
 import {
   connectEndNotice,
   routeEdgeChanges,
   routeNodeChanges,
+  syncBots,
   toEdges,
   toNodes,
 } from "@/components/workspace/canvas/flow-model";
@@ -46,7 +47,7 @@ test("toEdges marks links into hot boxes and names the role", () => {
 
 test("toEdges labels only the selected link", () => {
   const design = params(doc).design;
-  const key = `${co}->${pg}`;
+  const key = `${co}->${pg}:stock_store`;
   const edges = toEdges(design, new Set(), { kind: "link", key });
   expect(edges.filter((e) => e.label !== undefined).map((e) => e.id)).toEqual([key]);
   expect(edges.find((e) => e.id === key)).toMatchObject({ label: "stock store", selected: true });
@@ -84,13 +85,11 @@ test("routeNodeChanges keeps a newer selection when an older box is deselected",
 
 test("routeEdgeChanges maps remove and select", () => {
   const s = createWorkspaceStore(presetDoc());
-  const key = `${co}->${pg}`;
+  const key = `${co}->${pg}:stock_store`;
   routeEdgeChanges(s, [{ type: "select", id: key, selected: true }]);
   expect(s.getState().selection).toEqual({ kind: "link", key });
   routeEdgeChanges(s, [{ type: "remove", id: key }]);
-  expect(params(s.getState().doc).design.links.some((l) => `${l.from}->${l.to}` === key)).toBe(
-    false,
-  );
+  expect(params(s.getState().doc).design.links.some((l) => linkKey(l) === key)).toBe(false);
   expect(s.getState().selection).toBeNull();
 });
 
@@ -148,4 +147,75 @@ test("freeSpot moves a new box off the ones already there", async () => {
   const p = freeSpot({ a: { x: 40, y: 40 }, b: { x: 60, y: 200 } }, at);
   expect(Math.abs(p.y - 40) >= 160 || Math.abs(p.x - 40) >= 224).toBe(true);
   expect(Math.abs(p.y - 200) >= 160 || Math.abs(p.x - 60) >= 224).toBe(true);
+});
+
+test("syncBots seeds scenario.bots with the first Bots box and drops it with the last", () => {
+  const store = createWorkspaceStore(presetDoc());
+  const bots = () => params(store.getState().doc).scenario.bots;
+  expect(bots() ?? null).toBeNull();
+  const id = store.getState().addBox("bots", { x: 0, y: 0 });
+  syncBots(store);
+  expect(bots()?.count).toBeGreaterThan(0);
+  store.getState().removeBox(id);
+  syncBots(store);
+  expect(bots() ?? null).toBeNull();
+});
+
+test("pickedAfter accumulates selects and drops deselected and removed ids", async () => {
+  const { pickedAfter } = await import("@/components/workspace/canvas/flow-model");
+  const a = pickedAfter(
+    new Set(),
+    [
+      { type: "select", id: "a", selected: true },
+      { type: "select", id: "b", selected: true },
+    ],
+    "n",
+  );
+  expect([...a]).toEqual(["n:a", "n:b"]);
+  const b = pickedAfter(
+    a,
+    [
+      { type: "select", id: "a", selected: false },
+      { type: "remove", id: "b" },
+    ],
+    "n",
+  );
+  expect(b.size).toBe(0);
+});
+
+test("flavorConflicts resets an isolation or strategy the new flavour lacks", async () => {
+  const { flavorConflicts } = await import("@/components/workspace/inspector/flavor-conflicts");
+  const { withKind } = await import("@/components/workspace/inspector/faults-section");
+  const dsql = {
+    kind: "distributed_sql",
+    id: "d",
+    flavor: { kind: "yugabyte" },
+    isolation: "serializable",
+    strategy: { kind: "naive_rmw" },
+  };
+  const r = flavorConflicts(dsql as never, { kind: "tidb" });
+  expect(r.fixes[0]).toEqual(["isolation", "read_committed"]);
+  expect(r.notes[0]).toBe("Isolation reset to read committed: TiDB doesn't support serializable.");
+  const kv = { kind: "cache_kv", id: "k", flavor: "valkey", strategy: { kind: "lua_reservation" } };
+  expect(flavorConflicts(kv as never, "memcached").fixes[0][0]).toBe("strategy");
+  expect(flavorConflicts(kv as never, "redis").fixes).toEqual([]);
+  // A kind change keeps a target that kind can hit, else moves to its first valid role.
+  const f = { at_ms: 1, target: "order_store", kind: { kind: "down", duration_ms: 1 } } as never;
+  expect(withKind(f, "latency").target).toBe("order_store");
+  expect(withKind(f, "failover").target).toBe("stock_store");
+});
+
+test("routeNodeChanges: a drop without position ends the drag's undo step", () => {
+  const s = createWorkspaceStore(presetDoc());
+  const n = s.getState().past.length;
+  const drag = (dragging: boolean, x?: number) =>
+    routeNodeChanges(s, [
+      { type: "position", id: pg, dragging, ...(x !== undefined && { position: { x, y: 0 } }) },
+    ]);
+  drag(true, 1);
+  drag(true, 2);
+  drag(false);
+  drag(true, 3);
+  drag(false);
+  expect(s.getState().past.length).toBe(n + 2);
 });

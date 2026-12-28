@@ -1,11 +1,20 @@
 "use client";
 
 import type { FlashSaleParams } from "@failcraft/schema-ts";
-import { bucketAt, type Stat, type StatId, selectStats } from "@failcraft/sim-flashsale-ui";
+import {
+  bucketAt,
+  fmtSeconds,
+  type Stat,
+  type StatId,
+  selectStats,
+} from "@failcraft/sim-flashsale-ui";
 import { OctagonX, TriangleAlert } from "lucide-react";
 import { useMemo } from "react";
-import { useWorkspace } from "@/components/workspace/workspace-provider";
+import { Button } from "@/components/ui/button";
+import { useWorkspace, useWorkspaceStore } from "@/components/workspace/workspace-provider";
 import { cn } from "@/lib/utils";
+import { frontierNs } from "@/lib/workspace/playback";
+import { hasK8s, INCIDENT_NOTE, isIncidentPreset } from "./cluster-series";
 
 const TONE = {
   fail: { value: "text-red", icon: OctagonX, text: "failing" },
@@ -56,11 +65,14 @@ function Card({ stat }: { stat: Stat }) {
  * orders the cards; `className` replaces the grid classes.
  */
 export function StatCards({ ids, className }: { ids?: StatId[]; className?: string } = {}) {
+  const store = useWorkspaceStore();
   const v = useWorkspace((s) => ({
+    done: s.run.status === "done",
     buckets: s.run.buckets,
     t_ns: s.playback.t_ns,
     summary: s.run.parsed,
     request: s.run.request ?? s.doc.request,
+    preset: s.doc.preset,
   }));
   const stats = useMemo(() => {
     const all = selectStats(v.buckets, bucketAt(v.buckets, v.t_ns), {
@@ -70,11 +82,41 @@ export function StatCards({ ids, className }: { ids?: StatId[]; className?: stri
     });
     return ids ? ids.flatMap((id) => all.filter((s) => s.id === id)) : all;
   }, [v, ids]);
+  const end = frontierNs(v.buckets);
+  const note =
+    !ids &&
+    v.done &&
+    isIncidentPreset(v.preset) &&
+    hasK8s(v.request.params as FlashSaleParams) &&
+    v.summary?.checks.every((c) => c.status === "pass");
+  const partial = v.done && v.t_ns < end;
   return (
     <section
       aria-label="Run metrics"
       className={className ?? "mt-4 grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6"}
     >
+      {!ids && (
+        // Fixed height, so the label appearing or changing never moves the cards.
+        <div className="col-span-full flex h-8 items-center justify-between gap-3 text-[13px] text-gray-900">
+          <span className="tabular-nums">
+            {partial
+              ? `At ${fmtSeconds(v.t_ns, 3)} of ${fmtSeconds(end, 3)}. The checks cover the whole run.`
+              : v.done
+                ? "Final values for the whole run."
+                : ""}
+          </span>
+          {partial && (
+            <Button variant="outline" size="sm" onClick={() => store.getState().seek(end)}>
+              Jump to end
+            </Button>
+          )}
+        </div>
+      )}
+      {note && (
+        <p data-testid="incident-note" className="col-span-full text-[13px] text-gray-900">
+          {INCIDENT_NOTE}
+        </p>
+      )}
       {stats.map((s) => (
         <Card key={s.id} stat={s} />
       ))}

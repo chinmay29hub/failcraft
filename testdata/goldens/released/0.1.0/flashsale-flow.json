@@ -4,7 +4,7 @@
       "engine_version": "0.1.0",
       "events_processed": 60000,
       "name": "flow-preset-01-naive-rmw-seed42",
-      "output_hash": "b658a262b1d8f514",
+      "output_hash": "9b5eb8c13155dd54",
       "request": {
         "duration_ms": 60000,
         "engine": "flow",
@@ -141,7 +141,7 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "4b552da188e86ef6"
+      "result_hash": "6c5ca0e8f0c56ca5"
     },
     {
       "engine_version": "0.1.0",
@@ -882,7 +882,7 @@
       "engine_version": "0.1.0",
       "events_processed": 60000,
       "name": "flow-preset-07-bucketed-seed42",
-      "output_hash": "039647386bcdfcec",
+      "output_hash": "e043714efb21fd11",
       "request": {
         "duration_ms": 60000,
         "engine": "flow",
@@ -1021,13 +1021,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "9c5a35eb72bd5d1c"
+      "result_hash": "9055bef79601c2eb"
     },
     {
       "engine_version": "0.1.0",
       "events_processed": 60000,
       "name": "flow-preset-08-redis-queue-seed42",
-      "output_hash": "99e1cd536921d7cd",
+      "output_hash": "6dd00bc82bca3e10",
       "request": {
         "duration_ms": 60000,
         "engine": "flow",
@@ -1088,7 +1088,7 @@
                 },
                 "script_time": {
                   "kind": "exponential",
-                  "mean_ns": 50000
+                  "mean_ns": 1000000
                 },
                 "strategy": {
                   "kind": "lua_reservation"
@@ -1312,7 +1312,7 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "55100944822a8a21"
+      "result_hash": "eeba90e40ffa1eba"
     },
     {
       "engine_version": "0.1.0",
@@ -1756,7 +1756,7 @@
       "engine_version": "0.1.0",
       "events_processed": 120000,
       "name": "flow-preset-11-k8s-hpa-spike-seed42",
-      "output_hash": "27ac22a6f7e89a56",
+      "output_hash": "5cdc9b9855229a2d",
       "request": {
         "duration_ms": 240000,
         "engine": "flow",
@@ -1923,13 +1923,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "e8beb84bb8d568ba"
+      "result_hash": "f057a2d7670c10e0"
     },
     {
       "engine_version": "0.1.0",
       "events_processed": 120000,
       "name": "flow-preset-12-k8s-rolling-headroom-seed42",
-      "output_hash": "456b26e516d93597",
+      "output_hash": "8b9e9ee5abb7bd29",
       "request": {
         "duration_ms": 120000,
         "engine": "flow",
@@ -1952,7 +1952,7 @@
               {
                 "app_time": {
                   "kind": "constant",
-                  "ns": 8000000
+                  "ns": 8500000
                 },
                 "db_timeout_ms": 2000,
                 "id": "checkout",
@@ -2083,7 +2083,7 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "d87f4a5763403a39"
+      "result_hash": "d26bd3cbf2f2aac1"
     },
     {
       "engine_version": "0.1.0",
@@ -2468,7 +2468,7 @@
       "engine_version": "0.1.0",
       "events_processed": 120000,
       "name": "flow-preset-15-k8s-deploy-smaller-seed42",
-      "output_hash": "0ac8bcbf931f7473",
+      "output_hash": "a9dea80c20800053",
       "request": {
         "duration_ms": 120000,
         "engine": "flow",
@@ -2622,7 +2622,7 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "7223e31e74191480"
+      "result_hash": "6a8f62fd641f522c"
     },
     {
       "engine_version": "0.1.0",
@@ -2831,7 +2831,7 @@
       "engine_version": "0.1.0",
       "events_processed": 90000,
       "name": "flow-preset-17-k8s-retry-amplification-seed42",
-      "output_hash": "2ce56a557a8b2f6d",
+      "output_hash": "30a1f55fbaafabf5",
       "request": {
         "duration_ms": 90000,
         "engine": "flow",
@@ -3045,7 +3045,7 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "755b680614e712cb"
+      "result_hash": "cee0ec846f5c6346"
     },
     {
       "engine_version": "0.1.0",

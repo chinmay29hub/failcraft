@@ -62,7 +62,6 @@ test("field shapes carry labels, bounds, options and the current value", () => {
     "group_commit",
     "row_per_unit",
     "bucketed",
-    "redis_lock",
     "advisory_lock",
   ]);
   expect(f["box:checkout:idempotency"]).toMatchObject({
@@ -208,4 +207,8 @@ test("fmtMetric and fmtAxisValue format by unit and by option", () => {
   // P10-10: exact integers, never fmtCount's "150K".
   expect(fmtAxisValue(byId("scenario:buyers.count"), 150_400)).toBe("150,400");
   expect(fmtAxisValue(byId("box:pay:fail_prob"), 0.05)).toBe("0.05");
+});
+
+test("the strategy axis does not offer redis_lock without a lock backend", () => {
+  expect(byId("box:pg:strategy").options?.map((o) => o.value)).not.toContain("redis_lock");
 });

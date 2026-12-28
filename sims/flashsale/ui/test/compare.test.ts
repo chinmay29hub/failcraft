@@ -9,7 +9,7 @@ import {
   metricRows,
   seriesOf,
 } from "../src/compare";
-import { metricId } from "../src/metrics";
+import { metricId, metricNames } from "../src/metrics";
 import { presetRequest } from "../src/presets";
 import { sampleParams } from "./fixtures";
 import { loadEngine, runToEnd } from "./wasm";
@@ -72,6 +72,22 @@ test("seriesOf gives seconds on x and cumulative orders", () => {
     [null, null],
   ]);
   expect(metricRows([r, r]).find((x) => x.id === "orders")?.values).toEqual([5, 5]);
+});
+
+test("a flow run's oversold series falls back to -stock_left", () => {
+  const params = sampleParams();
+  const n = metricNames(params);
+  const bucket = (g: Record<string, number>): BucketSnapshot => ({
+    start_ns: 0,
+    end_ns: 1e8,
+    counters: {},
+    gauges: g,
+    histograms: {},
+  });
+  const { summary } = runToEnd(loadEngine(), presetRequest("01-naive-rmw") as RunRequest);
+  const buckets = [bucket({ [n.oversold]: 0, [n.stockTrue]: -4 })];
+  expect(seriesOf({ params, summary, buckets, mode: "flow" }, "oversold")[1]).toEqual([4]);
+  expect(seriesOf({ params, summary, buckets }, "oversold")[1]).toEqual([0]);
 });
 
 test("MODE_LABEL names every mode's origin", () =>

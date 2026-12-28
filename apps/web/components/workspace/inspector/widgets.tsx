@@ -10,6 +10,8 @@ export interface Opt {
   value: string;
   label: string;
   help?: string;
+  /** NativeSelect only: consecutive options with the same group share an <optgroup>. */
+  group?: string;
 }
 
 interface ChoiceProps {
@@ -71,16 +73,14 @@ export function Segmented(p: ChoiceProps) {
       value={p.value ?? ""}
       onValueChange={p.onChange}
       disabled={p.disabled}
-      className="flex overflow-hidden rounded-md shadow-[var(--line)]"
+      className="flex flex-wrap gap-1"
     >
       {p.options.map((o) => (
         <RadioGroup.Item
           key={o.value}
           value={o.value}
           className={cn(
-            "min-h-9 flex-1 cursor-pointer border-l border-gray-400 px-2 py-1 text-center text-sm leading-4 text-gray-900 first:border-l-0 hover:bg-gray-100",
-            // The root clips overflow, so the 2px ring must sit inside the item.
-            "focus-visible:outline-offset-[-2px]",
+            "min-h-9 flex-1 cursor-pointer rounded-md px-2 py-1 text-center text-sm leading-4 text-gray-900 shadow-[var(--line)] hover:bg-gray-100",
             "data-[state=checked]:bg-gray-200 data-[state=checked]:text-gray-1000",
             "disabled:cursor-not-allowed disabled:opacity-50",
           )}
@@ -90,6 +90,17 @@ export function Segmented(p: ChoiceProps) {
       ))}
     </RadioGroup.Root>
   );
+}
+
+/** Options split into runs by `group`, in order (an ungrouped run has group undefined). */
+function groupOptions(options: Opt[]): [string | undefined, Opt[]][] {
+  const out: [string | undefined, Opt[]][] = [];
+  for (const o of options) {
+    const last = out[out.length - 1];
+    if (last && last[0] === o.group) last[1].push(o);
+    else out.push([o.group, [o]]);
+  }
+  return out;
 }
 
 /** A 40px outline `<select>`; the caller supplies the `<label htmlFor={id}>`. */
@@ -118,11 +129,20 @@ export function NativeSelect(p: {
         p.className,
       )}
     >
-      {p.options.map((o) => (
-        <option key={o.value} value={o.value}>
-          {o.label}
-        </option>
-      ))}
+      {groupOptions(p.options).map(([group, opts]) => {
+        const items = opts.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ));
+        return group ? (
+          <optgroup key={group} label={group}>
+            {items}
+          </optgroup>
+        ) : (
+          items
+        );
+      })}
     </select>
   );
 }
@@ -181,6 +201,8 @@ export function NumberField(p: {
   const fmt = p.format ?? String;
   const [text, setText] = useState(p.value === null ? "" : fmt(p.value));
   const [error, setError] = useState<string>();
+  /** Why the last entry was thrown away on blur; the field shows the kept value, so say what happened. */
+  const [reverted, setReverted] = useState<string>();
   const [seen, setSeen] = useState(p.value);
   if (seen !== p.value) {
     setSeen(p.value);
@@ -196,6 +218,7 @@ export function NumberField(p: {
   const describedBy = [p.help && helpId, error && errorId].filter(Boolean).join(" ") || undefined;
 
   const edit = (next: string) => {
+    setReverted(undefined);
     setText(next);
     const parsed = p.parse(next);
     if ("error" in parsed) {
@@ -224,6 +247,14 @@ export function NumberField(p: {
             aria-invalid={error ? true : undefined}
             aria-describedby={describedBy}
             onChange={(e) => edit(e.target.value)}
+            onBlur={() => {
+              // Never leave on screen a number the design does not hold.
+              if (error && p.value !== null) {
+                setReverted(`${error} Kept ${fmt(p.value)}.`);
+                setText(fmt(p.value));
+                setError(undefined);
+              }
+            }}
             className={cn(
               "h-9 w-28 rounded-md bg-bg-100 px-2.5 text-right font-mono text-sm tabular-nums shadow-[var(--line)] disabled:cursor-not-allowed disabled:opacity-50",
               error && "shadow-[0_0_0_1px_var(--red-line)]",
@@ -252,9 +283,9 @@ export function NumberField(p: {
           No limit
         </label>
       )}
-      {error && (
+      {(error ?? reverted) && (
         <p id={errorId} className="mt-1 text-[13px] text-red">
-          {error}
+          {error ?? reverted}
         </p>
       )}
     </div>

@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import {
   boxBranch,
   boxKinds,
+  humanError,
   PARAMS_SCHEMA,
   resolve,
   SUMMARY_SCHEMA,
@@ -128,4 +129,11 @@ test("validateDesignFile accepts a valid file and names the first error", () => 
   expect(validateDesignFile({ ...file, layout: { a: { x: 1 } } })).toMatch(/^#\/layout\/a/);
   expect(validateDesignFile({ ...file, bogus: 1 })).toMatch(/^#\/bogus: /);
   expect(validateDesignFile(null)).not.toBeNull();
+});
+
+test("humanError names boxes and drops schema paths", () => {
+  const p = { design: { boxes: [{ id: "a" }, { id: "pg" }] } };
+  expect(humanError("#/design/boxes/1/stmt_time: False boolean schema.", p)).toBe(
+    'box "pg" › stmt time: this setting isn\'t allowed here',
+  );
 });

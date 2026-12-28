@@ -1,22 +1,26 @@
 "use client";
 
 import type { FlashSaleParams } from "@failcraft/schema-ts";
-import { buildReport } from "@failcraft/sim-flashsale-ui";
+import { buildReport, parseSummary, SIM_ID } from "@failcraft/sim-flashsale-ui";
 import { TriangleAlert } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useWorkspaceTabs } from "@/components/workspace/workspace";
-import { useWorkspace, useWorkspaceStore } from "@/components/workspace/workspace-provider";
+import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { reportMarkdown, reproduceBase } from "@/lib/report/markdown";
 import { type ReportSources, reportSources } from "@/lib/report/sources";
 import { download, encodeFile, exportName, fileSlug, toRunFile } from "@/lib/workspace/files";
 import { withLayout } from "@/lib/workspace/load";
 import { encodeShare, MAX_SHARE_URL, shareUrl } from "@/lib/workspace/share";
+import { getRun, listRuns, modeOf } from "@/lib/workspace/storage";
 import { isStale, type WorkspaceState } from "@/lib/workspace/store";
 import { ReportView } from "./report-view";
 
 /** The run's own design as a share link from origin + path (P10-15: the run's engine), or `null` when too long. */
-async function reproduceLink({ doc, run }: WorkspaceState): Promise<string | null> {
+async function reproduceLink({
+  doc,
+  run,
+}: Pick<WorkspaceState, "doc" | "run">): Promise<string | null> {
   if (!run.request || !run.summary) return null;
   const encoded = await encodeShare({
     v: 1,
@@ -37,10 +41,39 @@ function Notice({ children }: { children: ReactNode }) {
 }
 
 export default function ReportTab({ sources }: { sources: ReportSources }) {
-  const store = useWorkspaceStore();
   const { setTab } = useWorkspaceTabs();
-  const { run, doc } = useWorkspace((s) => ({ run: s.run, doc: s.doc }));
+  const live = useWorkspace((s) => ({ run: s.run, doc: s.doc }));
   const stale = useWorkspace(isStale);
+  // After a reload nothing has run yet: report the newest stored run of this design instead.
+  const [stored, setStored] = useState<Pick<WorkspaceState, "doc" | "run"> | null>(null);
+  useEffect(() => {
+    if (live.run.status !== "idle") return;
+    let on = true;
+    listRuns(SIM_ID)
+      .then(async (runs) => {
+        const meta = runs.find((r) => r.doc.name === live.doc.name && modeOf(r) !== "real");
+        const rec = meta && (await getRun(meta.id));
+        const parsed = rec && parseSummary(rec.summary.sim_summary);
+        if (on && rec && parsed)
+          setStored({
+            doc: rec.doc,
+            run: {
+              status: "done",
+              request: rec.doc.request,
+              runId: rec.id,
+              buckets: rec.buckets,
+              summary: rec.summary,
+              parsed,
+              mode: rec.mode,
+            },
+          });
+      })
+      .catch(() => {});
+    return () => {
+      on = false;
+    };
+  }, [live.run.status, live.doc.name]);
+  const { run, doc } = live.run.status === "idle" && stored ? stored : live;
   const [reproduceUrl, setReproduceUrl] = useState<string | null | undefined>(undefined);
 
   const { request, summary } = run;
@@ -66,14 +99,14 @@ export default function ReportTab({ sources }: { sources: ReportSources }) {
     if (!done) return;
     let live = true;
     setReproduceUrl(undefined);
-    reproduceLink(store.getState()).then(
+    reproduceLink({ doc, run }).then(
       (url) => live && setReproduceUrl(url),
       () => live && setReproduceUrl(null),
     );
     return () => {
       live = false;
     };
-  }, [done, store]);
+  }, [done, doc, run]);
 
   if (run.status === "running") return <Notice>Waiting for the run to finish…</Notice>;
   if (run.status === "error") return <Notice>{run.error}</Notice>;
@@ -90,7 +123,7 @@ export default function ReportTab({ sources }: { sources: ReportSources }) {
   const downloadMarkdown = async () => {
     const md = reportMarkdown(report.model, {
       sources: report.links,
-      reproduceUrl: await reproduceLink(store.getState()).catch(() => null),
+      reproduceUrl: await reproduceLink({ doc, run }).catch(() => null),
       generatedAt: new Date().toISOString().slice(0, 10),
     });
     download(

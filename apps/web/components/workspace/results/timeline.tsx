@@ -18,6 +18,7 @@ import {
 } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { ClusterChart } from "@/components/workspace/results/cluster-chart";
 import { useWorkspace, useWorkspaceStore } from "@/components/workspace/workspace-provider";
 import { frontierNs, SPEEDS, type Speed } from "@/lib/workspace/playback";
 
@@ -92,7 +93,7 @@ export function Timeline() {
   const pct = (ns: number) => (ns / v.duration_ns) * 100;
 
   return (
-    <Card className="mt-4 flex flex-wrap items-center gap-3 px-5 py-4">
+    <Card id="timeline" className="mt-4 flex scroll-mt-24 flex-wrap items-center gap-3 px-5 py-4">
       <Button
         variant="outline"
         size="icon"
@@ -127,7 +128,7 @@ export function Timeline() {
           </option>
         ))}
       </select>
-      <div ref={barRef} className="relative mx-2 h-12 min-w-40 flex-1">
+      <div ref={barRef} className="relative mx-2 h-8 min-w-40 flex-1">
         <input
           type="range"
           aria-label="Playback position"
@@ -140,33 +141,47 @@ export function Timeline() {
           onChange={(e) => store.getState().seek(Number(e.target.value))}
           onKeyDown={onKeyDown}
           style={{ "--p": `${pct(v.t_ns)}%` } as CSSProperties}
-          className="timeline-range absolute top-[18px] -left-2 h-6 w-[calc(100%+16px)]"
+          className="timeline-range absolute top-1 -left-2 h-6 w-[calc(100%+16px)]"
         />
         {markers.map((m) => (
-          <button
-            key={`${m.check}-${m.group}`}
-            type="button"
-            aria-label={`${CHECK_LABEL[m.check]} violation at ${fmtSeconds(m.t_ns, 3)}`}
-            onClick={() => jump(m)}
-            style={{ left: `${pct(m.t_ns)}%` }}
-            className="absolute top-[18px] flex h-6 w-6 -translate-x-1/2 items-center justify-center"
-          >
-            <span className="h-4 w-[3px] rounded-sm bg-red" />
-          </button>
-        ))}
-        {markers[0] && (
           <span
-            style={{ left: `${pct(markers[0].t_ns)}%` }}
-            className="pointer-events-none absolute top-0 -translate-x-1/2 font-mono text-xs leading-4 whitespace-nowrap text-red"
+            key={`${m.check}-${m.group}`}
+            style={{ left: `${pct(m.t_ns)}%` }}
+            className="group absolute top-1 -translate-x-1/2"
           >
-            {fmtSeconds(markers[0].t_ns, 3)} · {CHECK_FIRST[markers[0].check]}
+            <button
+              type="button"
+              aria-label={`${CHECK_LABEL[m.check]} violation at ${fmtSeconds(m.t_ns, 3)}`}
+              onClick={() => jump(m)}
+              className="flex h-6 w-6 items-center justify-center rounded-sm focus-visible:outline-2 focus-visible:outline-accent"
+            >
+              <span className="h-4 w-[3px] rounded-sm bg-red" />
+            </button>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 hidden -translate-x-1/2 rounded-md bg-gray-1000 px-2 py-1 font-mono text-xs whitespace-nowrap text-bg-100 group-focus-within:block group-hover:block"
+            >
+              {fmtSeconds(m.t_ns, 3)} · {CHECK_FIRST[m.check]}
+            </span>
           </span>
-        )}
+        ))}
       </div>
       <span className="font-mono text-sm whitespace-nowrap text-gray-900 tabular-nums">
         <b className="font-medium text-gray-1000">{fmtSeconds(v.t_ns, 3)}</b> /{" "}
         {fmtSeconds(v.duration_ns, 3)}
       </span>
+      {all[0] && (
+        <p className="flex basis-full flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-gray-900">
+          <span>
+            <span className="text-red">First violation</span> at {fmtSeconds(all[0].t_ns, 3)}:{" "}
+            {CHECK_FIRST[all[0].check]}
+          </span>
+          <Button variant="outline" size="sm" onClick={() => jump(all[0])}>
+            Jump to it
+          </Button>
+        </p>
+      )}
+      <ClusterChart />
     </Card>
   );
 }

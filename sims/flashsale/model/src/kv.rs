@@ -341,6 +341,27 @@ impl FlashSale {
         let (reply, token) = k.exec(attempt, op);
         let wrote = k.values[sku] != before;
         let next = k.server.release();
+        if let Some(ops) = self.hd().stores[kv]
+            .kv
+            .as_ref()
+            .and_then(|h| h.ops.as_ref())
+        {
+            let counter = match (op, reply) {
+                (KvOp::Reserve { .. } | KvOp::Decr { .. }, KvReply::Ok(v)) => {
+                    Some(if self.kv_won(v) {
+                        ops.reserved
+                    } else {
+                        ops.sold_out
+                    })
+                }
+                (KvOp::Incr { .. }, _) => Some(ops.incr),
+                (KvOp::SetStock { .. }, _) => Some(ops.set_stock),
+                _ => None,
+            };
+            if let Some(counter) = counter {
+                ctx.metrics.inc(counter, 1);
+            }
+        }
         // a won unit leaves the truth as the command runs, not when the (sync-delayed) reply lands,
         // so a sold-out read after it is not a false undersell. shortcut: a unit won by an attempt
         // killed before its reply stays out of the truth, so that strand is not flagged.

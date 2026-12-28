@@ -17,6 +17,7 @@ import {
   CHECK_ORDER,
   type ConnectResult,
   canConnect,
+  humanError,
   type Issue,
   autoLayout as layoutOf,
   linkKey,
@@ -64,7 +65,12 @@ export interface WorkspaceState {
   engineVersion: string;
   run: RunState;
   playback: Playback;
+  /** Doc snapshots before/after the current one, for undo and redo (design edits only). */
+  past: WorkspaceDoc[];
+  future: WorkspaceDoc[];
 
+  undo(): void;
+  redo(): void;
   addBox(kind: BoxKind, at: { x: number; y: number }): string;
   removeBox(id: string): void;
   connect(from: string, to: string, role?: Role): ConnectResult;
@@ -74,7 +80,10 @@ export interface WorkspaceState {
   /** The only way the UI changes the engine; an edit like any other. */
   setEngine(engine: "exact" | "flow"): void;
   applyProfile(profile: Profile): void;
-  moveBox(id: string, pos: { x: number; y: number }): void;
+  /** `dragging` true: all moves until `endDrag` are one undo step, however slow. */
+  moveBox(id: string, pos: { x: number; y: number }, dragging?: boolean): void;
+  /** The drop: ends the drag's undo step so the next drag is a new one. */
+  endDrag(): void;
   autoLayout(): void;
   /** An edit, so autosave writes it. Callers pass a name `checkName` accepted. */
   rename(name: string): void;
@@ -114,6 +123,9 @@ export interface WorkspaceState {
 }
 
 const idleRun = (): RunState => ({ status: "idle", buckets: [], parsed: null });
+export const MAX_HISTORY = 50;
+/** Edits of one kind within this window merge into one undo step (drags, typing). */
+const COALESCE_MS = 1000;
 const stopped = (): Playback => ({ t_ns: 0, playing: false, speed: 1 });
 
 /** Immutable set: only the nodes along `path` are copied. */
@@ -155,12 +167,48 @@ const opened = (doc: WorkspaceDoc) => ({
   focus: null,
   run: idleRun(),
   playback: stopped(),
+  past: [] as WorkspaceDoc[],
+  future: [] as WorkspaceDoc[],
 });
 
 export function createWorkspaceStore(doc: WorkspaceDoc): StoreApi<WorkspaceState> {
   return createStore<WorkspaceState>()((set, get) => {
-    const edit = (next: WorkspaceDoc, rest: Partial<WorkspaceState> = {}) =>
-      set({ doc: next, dirty: true, ...rest });
+    let last: { key: string; at: number; open?: boolean } | undefined;
+    const apply = (next: WorkspaceDoc, rest: Partial<WorkspaceState> = {}) => {
+      const { notice, run, playback } = get();
+      // An edit answers the error shown for the old design, and stops replaying a run it no longer matches.
+      const diverged = run.request !== undefined && !sameInputs(run.request, toRunRequest(next));
+      set({
+        doc: next,
+        dirty: true,
+        ...(notice?.tone === "error" && !notice.action && { notice: null }),
+        ...(diverged && run.status !== "running" && playback.playing
+          ? { playback: { ...playback, playing: false } }
+          : {}),
+        ...rest,
+      });
+    };
+    /** `key` marks edits that merge into the previous undo step when made in quick succession. */
+    const edit = (
+      next: WorkspaceDoc,
+      rest: Partial<WorkspaceState> = {},
+      key?: string,
+      open?: boolean,
+    ) => {
+      const now = Date.now();
+      // Drag moves (open defined) merge into the drag in progress, with no time window.
+      const merge =
+        key !== undefined &&
+        last?.key === key &&
+        (open === undefined ? !last.open && now - last.at < COALESCE_MS : last.open === true);
+      last = key === undefined ? undefined : { key, at: now, open };
+      const { past, doc } = get();
+      apply(next, {
+        ...(!merge && { past: [...past, doc].slice(-MAX_HISTORY) }),
+        future: [],
+        ...rest,
+      });
+    };
     const design = () => params(get().doc).design;
     const current = (runId?: string) => runId === undefined || runId === get().run.runId;
     /** The track a decode error was last reported for: one warning per run. */
@@ -175,6 +223,25 @@ export function createWorkspaceStore(doc: WorkspaceDoc): StoreApi<WorkspaceState
       engineVersion: ENGINE_VERSION,
       run: idleRun(),
       playback: stopped(),
+      past: [],
+      future: [],
+
+      undo() {
+        const { past, future, doc } = get();
+        if (past.length === 0) return;
+        last = undefined;
+        apply(past[past.length - 1], {
+          past: past.slice(0, -1),
+          future: [doc, ...future],
+          selection: null,
+        });
+      },
+      redo() {
+        const { past, future, doc } = get();
+        if (future.length === 0) return;
+        last = undefined;
+        apply(future[0], { past: [...past, doc], future: future.slice(1), selection: null });
+      },
 
       applyProfile(profile) {
         const { design: next, changed } = applyProfile(design(), profile);
@@ -187,7 +254,12 @@ export function createWorkspaceStore(doc: WorkspaceDoc): StoreApi<WorkspaceState
         const doc = withDesign(get().doc, next);
         const error = validateParams(doc.request.params);
         if (error) {
-          set({ notice: { tone: "error", text: `Could not apply "${profile.name}": ${error}` } });
+          set({
+            notice: {
+              tone: "error",
+              text: `Could not apply "${profile.name}": ${humanError(error, doc.request.params)}`,
+            },
+          });
           return;
         }
         edit(doc, {
@@ -222,6 +294,7 @@ export function createWorkspaceStore(doc: WorkspaceDoc): StoreApi<WorkspaceState
         edit(
           { ...withDesign(doc, { boxes: d.boxes.filter((b) => b.id !== id), links }), layout },
           lost ? { selection: null } : {},
+          "delete", // deleting a multi-selection is several calls: one undo step
         );
       },
       connect(from, to, role) {
@@ -249,7 +322,14 @@ export function createWorkspaceStore(doc: WorkspaceDoc): StoreApi<WorkspaceState
           return r;
         }
         const links = d.links.map((l) => (linkKey(l) === key ? { ...l, role: r.role } : l));
-        edit(withDesign(get().doc, { ...d, links }));
+        // The role is in the key, so a selected link follows it to its new key.
+        const sel = get().selection;
+        edit(
+          withDesign(get().doc, { ...d, links }),
+          sel?.kind === "link" && sel.key === key
+            ? { selection: { kind: "link", key: linkKey({ ...link, role: r.role }) } }
+            : {},
+        );
         return r;
       },
       removeLink(key) {
@@ -258,25 +338,33 @@ export function createWorkspaceStore(doc: WorkspaceDoc): StoreApi<WorkspaceState
         edit(
           withDesign(get().doc, { ...d, links: d.links.filter((l) => linkKey(l) !== key) }),
           selection?.kind === "link" && selection.key === key ? { selection: null } : {},
+          "delete",
         );
       },
       setRequestField(path, value) {
         const { doc } = get();
-        edit({ ...doc, request: setIn(doc.request, path, value) as RunRequest });
+        edit(
+          { ...doc, request: setIn(doc.request, path, value) as RunRequest },
+          {},
+          `field:${path.join(".")}`,
+        );
       },
       setEngine(engine) {
         const { doc } = get();
         edit({ ...doc, request: { ...doc.request, engine } });
       },
-      moveBox(id, pos) {
+      moveBox(id, pos, dragging) {
         const { doc } = get();
-        edit({ ...doc, layout: { ...doc.layout, [id]: pos } });
+        edit({ ...doc, layout: { ...doc.layout, [id]: pos } }, {}, `move:${id}`, dragging);
+      },
+      endDrag() {
+        last = undefined;
       },
       autoLayout() {
         edit({ ...get().doc, layout: layoutOf(design()) });
       },
       rename(name) {
-        edit({ ...get().doc, name });
+        edit({ ...get().doc, name }, {}, "rename");
       },
 
       loadDoc(next, opts) {
@@ -346,7 +434,11 @@ export function createWorkspaceStore(doc: WorkspaceDoc): StoreApi<WorkspaceState
       },
       runFailed(message, runId) {
         if (!current(runId)) return;
-        set({ run: { ...get().run, status: "error", error: message } });
+        // A rejected run has nothing to play: stop the playback runStarted's caller began.
+        set({
+          run: { ...get().run, status: "error", error: message },
+          playback: { ...get().playback, playing: false },
+        });
       },
       runCancelled(runId) {
         if (!current(runId)) return;
@@ -365,6 +457,8 @@ export function createWorkspaceStore(doc: WorkspaceDoc): StoreApi<WorkspaceState
           focus: firstFailing(parsed),
           notice: null,
           engineVersion: ENGINE_VERSION,
+          past: [],
+          future: [],
           run: { status: "done", request: next.request, runId, buckets, summary, parsed, mode },
           playback: { t_ns: frontierNs(buckets), playing: false, speed: 1 },
         });

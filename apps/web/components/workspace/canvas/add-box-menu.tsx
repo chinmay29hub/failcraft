@@ -14,7 +14,7 @@ import {
 import { useWorkspace } from "@/components/workspace/workspace-provider";
 import { params } from "@/lib/workspace/load";
 
-const CATEGORIES = ["Traffic", "Services", "Data", "Kubernetes"] as const;
+const CATEGORIES = ["Traffic", "Edge", "Services", "Data", "Kubernetes"] as const;
 
 /** Search-and-pick dialog for a new smart box. Ctrl+K / ⌘K opens it from anywhere but another dialog. */
 export function AddBoxMenu({

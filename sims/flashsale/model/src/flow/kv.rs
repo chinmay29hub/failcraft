@@ -46,6 +46,10 @@ pub(crate) struct KvStock {
     reserved: Carry,
     sold_out: Carry,
     lost_writes: Carry,
+    /// `kv_ops_total` carries: reserved, sold_out, incr, set_stock.
+    ops: [Carry; 4],
+    /// `SET stock` commands (reconciler) since the last tick.
+    set_stocks: f64,
 }
 
 /// Output of one tick of `KvStock`: completed reservations per checkout (split into `won` and
@@ -118,6 +122,8 @@ impl KvStock {
             reserved: Carry::default(),
             sold_out: Carry::default(),
             lost_writes: Carry::default(),
+            ops: Default::default(),
+            set_stocks: 0.0,
         })
     }
 
@@ -281,6 +287,16 @@ impl KvStock {
         if let Some(kh) = &sh.kv {
             add_counter(m, kh.reserved, &mut self.reserved, won_total);
             add_counter(m, kh.sold_out, &mut self.sold_out, so_total);
+            if let Some(ops) = &kh.ops {
+                let set_stocks = std::mem::take(&mut self.set_stocks);
+                for ((id, carry), n) in [ops.reserved, ops.sold_out, ops.incr, ops.set_stock]
+                    .into_iter()
+                    .zip(&mut self.ops)
+                    .zip([won_total, so_total, done_incr, set_stocks])
+                {
+                    add_counter(m, id, carry, n);
+                }
+            }
         }
 
         KvTickOut {
@@ -291,6 +307,7 @@ impl KvStock {
     }
 
     pub(crate) fn set_stock(&mut self, k: usize, target: f64) {
+        self.set_stocks += 1.0;
         let before = self.stock;
         self.stock = target;
         let delta = target - before;

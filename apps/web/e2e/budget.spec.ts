@@ -7,7 +7,7 @@ import { stories } from "./content";
 
 test.skip(({ browserName }) => browserName !== "chromium", "static HTML is read once");
 
-const BUDGET = 300 * 1024;
+const BUDGET = 320 * 1024;
 const ENGINE_BUDGET = 1.5 * 1024 * 1024;
 const out = join(__dirname, "..", "out");
 

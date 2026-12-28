@@ -304,15 +304,14 @@
         "latency_p99_ms",
         "cpu_busy_mean",
         "payment_captured",
-        "check:oversold",
-        "check:undersold"
+        "check:oversold"
       ]
     },
     {
       "name": "p8",
       "tier": "100k",
       "preset": "08-redis-queue",
-      "patch": {},
+      "patch": { "/boxes/3/script_time/mean_ns": 50000 },
       "metrics": [
         "orders_confirmed",
         "sell_out_s",

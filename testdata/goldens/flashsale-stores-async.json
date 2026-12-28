@@ -452,9 +452,9 @@
     },
     {
       "engine_version": "0.1.0",
-      "events_processed": 13831,
+      "events_processed": 13381,
       "name": "preset-08-redis-queue-seed42",
-      "output_hash": "3eaf64464b9be1fc",
+      "output_hash": "7c142b6df6a18fe5",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -515,7 +515,7 @@
                 },
                 "script_time": {
                   "kind": "exponential",
-                  "mean_ns": 50000
+                  "mean_ns": 1000000
                 },
                 "strategy": {
                   "kind": "lua_reservation"
@@ -739,13 +739,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "48e9030cc63a593a"
+      "result_hash": "49194ec997e84306"
     },
     {
       "engine_version": "0.1.0",
-      "events_processed": 17294,
+      "events_processed": 17349,
       "name": "preset-08-redis-failover-seed42",
-      "output_hash": "89e3ab7e55f3cd06",
+      "output_hash": "0c70b7ac3f717946",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -806,7 +806,7 @@
                 },
                 "script_time": {
                   "kind": "exponential",
-                  "mean_ns": 50000
+                  "mean_ns": 1000000
                 },
                 "strategy": {
                   "kind": "lua_reservation"
@@ -1039,13 +1039,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "4a9d89c38cc4b5e5"
+      "result_hash": "06e9750386752565"
     },
     {
       "engine_version": "0.1.0",
-      "events_processed": 13823,
+      "events_processed": 13381,
       "name": "preset-08-kafka-seed42",
-      "output_hash": "71efa7778ad0d648",
+      "output_hash": "edc7f8b85b9e0998",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -1106,7 +1106,7 @@
                 },
                 "script_time": {
                   "kind": "exponential",
-                  "mean_ns": 50000
+                  "mean_ns": 1000000
                 },
                 "strategy": {
                   "kind": "lua_reservation"
@@ -1332,7 +1332,7 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "56b8fb7ccabc963d"
+      "result_hash": "a9b9ef8f959f8277"
     },
     {
       "engine_version": "0.1.0",
