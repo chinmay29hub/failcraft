@@ -14,6 +14,8 @@ export const canvasReady = (page: Page) =>
   expect(page.locator(".react-flow__node").first()).toBeVisible();
 
 export const runAndWait = async (page: Page) => {
+  // A click before hydration is dropped on a slow runner, and no run ever starts.
+  await canvasReady(page);
   await page.getByRole("button", { name: "Run", exact: true }).first().click();
   await expect(oversold(page)).toContainText(/FAIL|PASS/, { timeout: 30_000 });
 };
