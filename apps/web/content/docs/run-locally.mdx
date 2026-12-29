@@ -1,13 +1,13 @@
 ---
 title: Run locally
-description: Real mode runs a design on real software on your machine. It is in development.
+description: Real mode runs a design on real software on your machine. It is an early release.
 ---
 
-<Callout title="In development">
-  The `failcraft` command line tool is not released yet. This page describes what real mode will do.
+<Callout title="Early release">
+  The `failcraft` command line tool is at version 0.1.0. Command names may change between versions.
 </Callout>
 
-## What real mode will do
+## What real mode does
 
 1. Check that Docker is available, then show which services your design needs, how much will be downloaded the first time, and the RAM needed compared with the RAM free. It asks you to confirm.
 2. Start only the services the design needs, wait until they are healthy, and open a local UI on your machine.
@@ -16,11 +16,23 @@ description: Real mode runs a design on real software on your machine. It is in 
 5. Optionally calibrate the model with what was measured, then export the run file and open it on the live site to share it.
 6. Stop everything when you are done. Stopping can also delete the data, and a separate step removes the downloaded images.
 
-Command names may change before release.
+## Install the CLI
+
+```bash
+brew install --cask chinmay29hub/tap/failcraft
+```
+
+Or, on macOS and Linux without Homebrew:
+
+```bash
+curl -fsSL https://github.com/chinmay29hub/failcraft/releases/latest/download/install.sh | sh
+```
+
+The script installs to `~/.local/bin` and checks the checksum. Archives for Windows are on the [releases page](https://github.com/chinmay29hub/failcraft/releases).
 
 ## Build the CLI from source
 
-Until the first release there is no download. Build the CLI yourself (needs Go, Docker, Node, pnpm and Rust with the `wasm32-wasip1` target, because `make cli` also builds the wasm engine):
+To work on the CLI, build it yourself (needs Go, Docker, Node, pnpm and Rust with the `wasm32-wasip1` target, because `make cli` also builds the wasm engine):
 
 ```bash
 rustup target add wasm32-wasip1

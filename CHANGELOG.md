@@ -2,9 +2,9 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The engine version in `Cargo.toml` names the versioned engine assets, and it changes whenever simulation results change.
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-30
 
-The first version. It is live as a website, but no binaries or GitHub release are published yet.
+The first release. It is live as a website at <https://failcraft.vercel.app>, and the `failcraft` CLI is published for macOS, Linux and Windows (see [Install the CLI](README.md#-install-the-cli)).
 
 ### Added
 

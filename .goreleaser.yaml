@@ -50,9 +50,9 @@ changelog:
 homebrew_casks:
   - name: failcraft
     repository:
-      owner: '{{ envOrDefault "GITHUB_REPOSITORY_OWNER" "chinmay29hub" }}'
+      owner: chinmay29hub
       name: homebrew-tap
-      token: '{{ envOrDefault "HOMEBREW_TAP_TOKEN" "" }}'
+      token: '{{ .Env.HOMEBREW_TAP_TOKEN }}'
     homepage: https://failcraft.vercel.app
     description: Simulate how systems fail, then replay it on real containers
     license: Apache-2.0

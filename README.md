@@ -140,7 +140,23 @@ make engine-assets                            # build the wasm engine and worker
 pnpm --filter @failcraft/web dev              # http://127.0.0.1:3000
 ```
 
+## 📦 Install the CLI
+
+The browser lab needs no install. The `failcraft` CLI runs the same design on real containers.
+
+```sh
+brew install --cask chinmay29hub/tap/failcraft    # macOS and Linux with Homebrew
+```
+
+```sh
+curl -fsSL https://github.com/chinmay29hub/failcraft/releases/latest/download/install.sh | sh   # installs to ~/.local/bin
+```
+
+The script checks the SHA-256 checksum, and the cosign signature when `cosign` is installed. Set `FAILCRAFT_VERSION` to pin a version and `FAILCRAFT_INSTALL_DIR` to change the folder. Archives for macOS, Linux and Windows are on the [releases page](https://github.com/chinmay29hub/failcraft/releases).
+
 ## 🐳 Real mode: the same design on real containers
+
+With the CLI installed, `failcraft doctor flashsale` and `failcraft up flashsale --design 1` work as shown below. To build it from source instead:
 
 ```sh
 make cli services-image                       # bin/failcraft and the failcraft-services:dev image
@@ -195,7 +211,7 @@ Found a vulnerability? Please follow [SECURITY.md](SECURITY.md) and do not open 
 
 ## 🚧 Status
 
-Failcraft is **early** (engine 0.1.0). Designs, checks and results can still change between versions, and the engine version is bumped when behaviour changes. No binaries are published yet, so build the CLI from source as shown above. See the [changelog](CHANGELOG.md) for what is new.
+Failcraft is **early** (engine 0.1.0). Designs, checks and results can still change between versions, and the engine version is bumped when behaviour changes. The CLI is published for macOS, Linux and Windows (see [Install the CLI](#-install-the-cli)). See the [changelog](CHANGELOG.md) for what is new.
 
 ## 🤝 Contributing
 

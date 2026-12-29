@@ -154,7 +154,7 @@ export default function Page() {
               <Card className="flex flex-1 flex-col gap-2 p-5">
                 <p className="font-mono text-[13px] text-gray-900">{`0${i + 1}`}</p>
                 <h3 className="text-base font-semibold leading-6">{title}</h3>
-                {title === "Prove" && <Badge className="my-1">In development</Badge>}
+                {title === "Prove" && <Badge className="my-1">Early release</Badge>}
                 <p className="text-sm leading-5 text-gray-900">{desc}</p>
               </Card>
             </li>

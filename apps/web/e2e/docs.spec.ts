@@ -91,7 +91,7 @@ test("search finds a box through the static index", async ({ page }) => {
 test("run locally is labelled as in development", async ({ page }) => {
   await page.goto("/docs/run-locally/");
   await expect(page.getByRole("heading", { level: 1, name: "Run locally" })).toBeVisible();
-  await expect(page.getByRole("main").getByText("In development").first()).toBeVisible();
+  await expect(page.getByRole("main").getByText("Early release").first()).toBeVisible();
 });
 
 test("search reports no results and supports the keyboard", async ({ page }) => {
