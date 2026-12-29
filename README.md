@@ -6,7 +6,7 @@
 
 ### 💥 Break your system on purpose, before production does.
 
-Design a system. Throw a crowd at it. Watch *exactly* where and why it breaks.<br>
+Design a system. Throw a crowd at it. Watch _exactly_ where and why it breaks.<br>
 Then fix it, and run it again. Same seed, same result, every time.
 
 <br>
@@ -49,18 +49,21 @@ Then fix it, and run it again. Same seed, same result, every time.
 <td width="33%" valign="top">
 
 ### 🧪 It is a lab, not a slideshow
-Change a box, press **Run**, see what happens. Swap a lock for a queue. Add a cache. Kill a pod. The result tells you *the moment it first went wrong*.
+
+Change a box, press **Run**, see what happens. Swap a lock for a queue. Add a cache. Kill a pod. The result tells you _the moment it first went wrong_.
 
 </td>
 <td width="33%" valign="top">
 
 ### 🌐 Runs in your browser
+
 A Rust engine compiled to WebAssembly. No backend, no sign-up, nothing to install. Share a link and your friend sees the same failure.
 
 </td>
 <td width="33%" valign="top">
 
 ### 🎯 Deterministic
+
 Same design + same seed = the same result, bit for bit, in native, wasm and the browser. A bug you find is a bug you can hand to someone.
 
 </td>
@@ -69,18 +72,21 @@ Same design + same seed = the same result, bit for bit, in native, wasm and the 
 <td valign="top">
 
 ### ⚡ Two engines
+
 **Exact** replays every single event. **Flow** is a fast analytic estimate for huge scales, cross-checked against Exact.
 
 </td>
 <td valign="top">
 
 ### 🐳 Then do it for real
+
 The same design runs on real Postgres, Redis, brokers and a throwaway local Kubernetes cluster. The same checks judge both, so you see how far to trust the model.
 
 </td>
 <td valign="top">
 
 ### 🧩 Embed anywhere
+
 Drop a live, failing run into a blog post or a slide with one `<iframe>`. Readers can open it and change the design.
 
 </td>
@@ -98,12 +104,12 @@ Drop a live, failing run into a blog post or a slide with one `<iframe>`. Reader
 
 Every title opens the workspace on that design.
 
-| | Story | Open |
-| :-: | ----- | ---- |
-| 🐛 | **The bug and its fixes** | [`01` naive read-modify-write](https://failcraft.vercel.app/sim/flashsale/#preset=01-naive-rmw) · [`02` `SELECT … FOR UPDATE`](https://failcraft.vercel.app/sim/flashsale/#preset=02-select-for-update) · [`03` optimistic retry](https://failcraft.vercel.app/sim/flashsale/#preset=03-optimistic-retry) · [`04` conditional `UPDATE`](https://failcraft.vercel.app/sim/flashsale/#preset=04-conditional-update) |
-| 🚀 | **Scaling the fix** | [`05` group commit](https://failcraft.vercel.app/sim/flashsale/#preset=05-group-commit) · [`06` row per unit](https://failcraft.vercel.app/sim/flashsale/#preset=06-row-per-unit) · [`07` bucketed stock](https://failcraft.vercel.app/sim/flashsale/#preset=07-bucketed) · [`08` Redis queue](https://failcraft.vercel.app/sim/flashsale/#preset=08-redis-queue) |
-| 🎟️ | **Taming the crowd** | [`09` waiting room](https://failcraft.vercel.app/sim/flashsale/#preset=09-waiting-room) · [`10` lottery](https://failcraft.vercel.app/sim/flashsale/#preset=10-lottery) |
-| ☸️ | **Kubernetes incidents** | [`11` HPA spike](https://failcraft.vercel.app/sim/flashsale/#preset=11-k8s-hpa-spike) · [`12` rolling-update headroom](https://failcraft.vercel.app/sim/flashsale/#preset=12-k8s-rolling-headroom) · [`13` sidecar limit](https://failcraft.vercel.app/sim/flashsale/#preset=13-k8s-sidecar-limit) · [`14` replica connections](https://failcraft.vercel.app/sim/flashsale/#preset=14-k8s-replica-connections) · [`15` smaller deploy](https://failcraft.vercel.app/sim/flashsale/#preset=15-k8s-deploy-smaller) · [`16` liveness probe on the DB](https://failcraft.vercel.app/sim/flashsale/#preset=16-k8s-liveness-db) · [`17` retry amplification](https://failcraft.vercel.app/sim/flashsale/#preset=17-k8s-retry-amplification) |
+|     | Story                     | Open                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| :-: | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 🐛  | **The bug and its fixes** | [`01` naive read-modify-write](https://failcraft.vercel.app/sim/flashsale/#preset=01-naive-rmw) · [`02` `SELECT … FOR UPDATE`](https://failcraft.vercel.app/sim/flashsale/#preset=02-select-for-update) · [`03` optimistic retry](https://failcraft.vercel.app/sim/flashsale/#preset=03-optimistic-retry) · [`04` conditional `UPDATE`](https://failcraft.vercel.app/sim/flashsale/#preset=04-conditional-update)                                                                                                                                                                                                                                                                                                                     |
+| 🚀  | **Scaling the fix**       | [`05` group commit](https://failcraft.vercel.app/sim/flashsale/#preset=05-group-commit) · [`06` row per unit](https://failcraft.vercel.app/sim/flashsale/#preset=06-row-per-unit) · [`07` bucketed stock](https://failcraft.vercel.app/sim/flashsale/#preset=07-bucketed) · [`08` Redis queue](https://failcraft.vercel.app/sim/flashsale/#preset=08-redis-queue)                                                                                                                                                                                                                                                                                                                                                                     |
+| 🎟️  | **Taming the crowd**      | [`09` waiting room](https://failcraft.vercel.app/sim/flashsale/#preset=09-waiting-room) · [`10` lottery](https://failcraft.vercel.app/sim/flashsale/#preset=10-lottery)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ☸️  | **Kubernetes incidents**  | [`11` HPA spike](https://failcraft.vercel.app/sim/flashsale/#preset=11-k8s-hpa-spike) · [`12` rolling-update headroom](https://failcraft.vercel.app/sim/flashsale/#preset=12-k8s-rolling-headroom) · [`13` sidecar limit](https://failcraft.vercel.app/sim/flashsale/#preset=13-k8s-sidecar-limit) · [`14` replica connections](https://failcraft.vercel.app/sim/flashsale/#preset=14-k8s-replica-connections) · [`15` smaller deploy](https://failcraft.vercel.app/sim/flashsale/#preset=15-k8s-deploy-smaller) · [`16` liveness probe on the DB](https://failcraft.vercel.app/sim/flashsale/#preset=16-k8s-liveness-db) · [`17` retry amplification](https://failcraft.vercel.app/sim/flashsale/#preset=17-k8s-retry-amplification) |
 
 <p align="center">
   <img src=".github/assets/workspace-failing.png" alt="The Failcraft workspace after a failing run: a FAIL banner, red Oversold and Stock-left counters, and the design drawn as connected boxes." width="900">
@@ -161,19 +167,19 @@ flowchart LR
 
 The same design JSON runs in the model (Exact or Flow) and on real software. The engine judges both with the same checks, and golden hashes keep native, wasm and browser results identical.
 
-| Folder | What |
-| ------ | ---- |
-| [`schema/`](schema/README.md) | Wire and file contracts (Rust is the source of truth; JSON Schema and TypeScript are generated) |
-| [`engine/`](engine/README.md) | Deterministic engine: core, flow, registry, wasm and WASI builds |
-| [`sims/`](sims/README.md) | Simulations: a toy queue and the Flash Sale model, UI logic and content |
-| [`packages/`](packages) | `schema-ts`, `engine-wasm`, `engine-client` (TypeScript) |
-| [`apps/web/`](apps/web/README.md) | Next.js static site, the workspace UI, docs and Playwright e2e |
-| [`cli/`](cli/README.md) | The `failcraft` CLI (Go): real mode, local API, calibration |
-| [`services/`](services/README.md) | Real-mode services (Go), built into `failcraft-services:dev` |
-| [`testdata/`](testdata/README.md) | Goldens, conformance vectors, presets, cross-validation spec |
-| [`research/`](research/README.md) | Research notes the box pages cite as sources |
-| [`scripts/`](scripts/README.md) | Node scripts (engine archive, installer tests) |
-| [`.github/`](.github/WORKFLOWS.md) | CI, release, CodeQL and Kubernetes workflows, issue and PR templates |
+| Folder                             | What                                                                                            |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------- |
+| [`schema/`](schema/README.md)      | Wire and file contracts (Rust is the source of truth; JSON Schema and TypeScript are generated) |
+| [`engine/`](engine/README.md)      | Deterministic engine: core, flow, registry, wasm and WASI builds                                |
+| [`sims/`](sims/README.md)          | Simulations: a toy queue and the Flash Sale model, UI logic and content                         |
+| [`packages/`](packages)            | `schema-ts`, `engine-wasm`, `engine-client` (TypeScript)                                        |
+| [`apps/web/`](apps/web/README.md)  | Next.js static site, the workspace UI, docs and Playwright e2e                                  |
+| [`cli/`](cli/README.md)            | The `failcraft` CLI (Go): real mode, local API, calibration                                     |
+| [`services/`](services/README.md)  | Real-mode services (Go), built into `failcraft-services:dev`                                    |
+| [`testdata/`](testdata/README.md)  | Goldens, conformance vectors, presets, cross-validation spec                                    |
+| [`research/`](research/README.md)  | Research notes the box pages cite as sources                                                    |
+| [`scripts/`](scripts/README.md)    | Node scripts (engine archive, installer tests)                                                  |
+| [`.github/`](.github/WORKFLOWS.md) | CI, release, CodeQL and Kubernetes workflows, issue and PR templates                            |
 
 ## 🧪 Testing
 
