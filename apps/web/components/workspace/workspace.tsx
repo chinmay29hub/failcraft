@@ -355,13 +355,21 @@ export function Workspace({
           onManage={() => setDesignsOpen(true)}
         />
         <Tabs value={tab} onValueChange={(t) => setTab(t as TabId)}>
-          <TabsList aria-label="Workspace sections" className="overflow-x-auto">
-            {TABS.map((t) => (
-              <TabsTrigger key={t.id} value={t.id} className="shrink-0">
-                {t.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
+          <div className="relative">
+            <TabsList aria-label="Workspace sections" className="overflow-x-auto">
+              {TABS.map((t) => (
+                <TabsTrigger key={t.id} value={t.id} className="shrink-0">
+                  {t.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+            {/* The tab list scrolls sideways on narrow screens: fade its right edge as a hint.
+                An overlay, not a mask on the list, so labels stay visible. */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-linear-to-r from-transparent to-bg-100 md:hidden"
+            />
+          </div>
           {TABS.map((t) => (
             <TabsContent
               key={t.id}
