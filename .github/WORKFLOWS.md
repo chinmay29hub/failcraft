@@ -1,5 +1,7 @@
 # .github/ - CI, deployment and community files
 
+> This file is `WORKFLOWS.md`, not `README.md`, on purpose: GitHub shows `.github/README.md` as the repository's front page instead of the root `README.md`.
+
 ## Workflows (`workflows/`)
 
 | File                                  | Triggers                           | What                                                                                                                                                               |

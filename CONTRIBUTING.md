@@ -57,12 +57,12 @@ The production deployment uses `@vercel/analytics` under the MIT license. Local 
 
 ## Repo map
 
-Every meaningful folder has its own `README.md` (purpose, contents, build/test commands, gotchas): start at [`cli/`](cli/README.md), [`services/`](services/README.md), [`research/`](research/README.md), [`scripts/`](scripts/README.md), [`.github/`](.github/README.md) and the root [README](README.md). The real-mode catalogue status is in `apps/web/content/docs/real-catalogue.mdx`.
+Every meaningful folder has its own `README.md` (purpose, contents, build/test commands, gotchas): start at [`cli/`](cli/README.md), [`services/`](services/README.md), [`research/`](research/README.md), [`scripts/`](scripts/README.md), [`.github/`](.github/WORKFLOWS.md) and the root [README](README.md). The real-mode catalogue status is in `apps/web/content/docs/real-catalogue.mdx`.
 
 ```
 Cargo.toml  Makefile  rust-toolchain.toml     # Rust workspace and task runner
 package.json  pnpm-workspace.yaml  turbo.json  biome.json
-.github/workflows/               # ci.yml, real-infra.yml, k8s.yml, release.yml, codeql.yml (see .github/README.md)
+.github/workflows/               # ci.yml, real-infra.yml, k8s.yml, release.yml, codeql.yml (see .github/WORKFLOWS.md)
 scripts/  docs/  install.sh
 testdata/goldens/                  # golden hashes shared by native, wasm and browser tests (one file per suite, incl. flashsale-stores-async.json and flashsale-k8s.json)
 testdata/flashsale/                # flash-sale presets, scenarios and box-defaults.json

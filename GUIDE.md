@@ -607,7 +607,7 @@ The load generator fell behind (`--max-lag`) or overloaded. Use a smaller scenar
 
 ## 8. Known limits
 
-Honest status (from `apps/web/content/docs/run-locally.mdx`, `.github/README.md`):
+Honest status (from `apps/web/content/docs/run-locally.mdx`, `.github/WORKFLOWS.md`):
 
 - **The CLI is not released yet.** The docs page says command names may change. Build from source.
 - **`order_saga`** runs on Docker and on Kubernetes. The Temporal dev server and the `saga` worker (`services/cmd/saga`) run for real on Compose, and `p04-order-saga-retries-and-cancels` passes on real containers. On kind the same design (Postgres `cpu_cores` 2) confirmed 498 of 500 orders, with `retries_total` 200 and `compensations_total` 209 in two runs, but on a laptop the Temporal dev server saturates, so most requests time out at 10 s. The saga worker calls the checkout Service back (confirm and cancel go to the store, so any replica serves them). With `slots` set the worker caps its activity slots and exports `task_queue_backlog` and `activity_slots_busy`; schedule-to-start latency has no metric of its own.

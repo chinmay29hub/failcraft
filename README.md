@@ -173,7 +173,7 @@ The same design JSON runs in the model (Exact or Flow) and on real software. The
 | [`testdata/`](testdata/README.md) | Goldens, conformance vectors, presets, cross-validation spec |
 | [`research/`](research/README.md) | Research notes the box pages cite as sources |
 | [`scripts/`](scripts/README.md) | Node scripts (engine archive, installer tests) |
-| [`.github/`](.github/README.md) | CI, release, CodeQL and Kubernetes workflows, issue and PR templates |
+| [`.github/`](.github/WORKFLOWS.md) | CI, release, CodeQL and Kubernetes workflows, issue and PR templates |
 
 ## 🧪 Testing
 
