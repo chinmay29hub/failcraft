@@ -6,6 +6,7 @@ import {
   CHECK_ORDER,
   checkInterval,
   checkValue,
+  latencyCheck,
   witnessGroups,
 } from "@failcraft/sim-flashsale-ui";
 import Link from "next/link";
@@ -47,7 +48,11 @@ export function ChecksPanel() {
     [parsed],
   );
   const open = (id: CheckId) => store.getState().setFocus({ check: id, group: 0 });
-  const count = (st: keyof typeof STATUS) => rows.filter((r) => r.check.status === st).length;
+  // Warn-only latency row: speed, not correctness, so it can WARN but never FAIL the run.
+  const latency = parsed ? latencyCheck(parsed.latency.p99_ns) : null;
+  const undersold = rows.find((r) => r.check.id === "undersold")?.check;
+  const count = (st: keyof typeof STATUS) =>
+    rows.filter((r) => r.check.status === st).length + (latency?.status === st ? 1 : 0);
   // Stat cards stay quiet while playing; this one polite line says when a run is done.
   const announce = !(done && sawRunning.current === runId)
     ? ""
@@ -96,7 +101,35 @@ export function ChecksPanel() {
                 </li>
               );
             })}
+            {latency && (
+              <li>
+                <div className="flex h-[52px] w-full items-center gap-3 px-6 text-left text-sm">
+                  <span
+                    className={cn(
+                      "min-w-[52px] rounded-md px-2 text-center font-mono text-xs leading-5 font-medium",
+                      STATUS[latency.status].tone,
+                    )}
+                  >
+                    {STATUS[latency.status].text}
+                  </span>
+                  Latency p99 (warn-only)
+                  <span className="ml-auto text-right font-mono tabular-nums text-gray-900">
+                    {flow ? "≈ " : ""}
+                    {latency.value}
+                    <span className="block text-xs text-gray-700">target {latency.targetMs}ms</span>
+                  </span>
+                </div>
+              </li>
+            )}
           </ul>
+          {undersold && undersold.status === "fail" && (
+            <p className="border-t px-6 py-3.5 text-[13px] text-gray-900">
+              Undersold counts false sold-outs: buyers told &ldquo;sold out&rdquo; while stock still
+              existed somewhere (another bucket, or a returned unit not yet back). The stock can
+              still sell out later — the harm is the buyers turned away early, not unsold stock at
+              the end.
+            </p>
+          )}
           <p className="border-t px-6 py-3.5 text-[13px] text-gray-900">
             {flow ? (
               <>

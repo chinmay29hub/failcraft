@@ -43,6 +43,14 @@ func TestDoctorPassesOnAHealthyMachine(t *testing.T) {
 	}
 }
 
+func TestDoctorRejectsProfileOnDocker(t *testing.T) {
+	a, _, errOut := testApp()
+	if code := run([]string{"doctor", "--profile", "full"}, a); code != 1 ||
+		!strings.Contains(errOut.String(), "only applies to --target k8s") {
+		t.Fatalf("exit %d, stderr %q", code, errOut)
+	}
+}
+
 func TestDoctorRejectsUnknownSimAndDesign(t *testing.T) {
 	for _, args := range [][]string{{"doctor", "nope"}, {"doctor", "--design", "99"}} {
 		a, _, errOut := testApp()

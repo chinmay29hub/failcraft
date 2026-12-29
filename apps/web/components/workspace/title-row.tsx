@@ -212,7 +212,11 @@ export function TitleRow({
                 {ENGINE_LABEL[v.runEngine]}
               </Badge>
             ) : (
-              <Badge>{ENGINE_LABEL[v.engine]}</Badge>
+              <Badge>
+                {v.stale && v.runEngine !== v.engine
+                  ? `${ENGINE_LABEL[v.runEngine]} · previous run`
+                  : ENGINE_LABEL[v.engine]}
+              </Badge>
             )}
             <EngineSwitch disabled={running} />
             <SeedControl />

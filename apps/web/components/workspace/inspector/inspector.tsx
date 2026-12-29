@@ -99,6 +99,12 @@ export function Inspector() {
         : "scenario";
   return (
     <div key={key} ref={root} data-testid="inspector" className="min-w-0">
+      {!editable && (
+        <p className="border-b border-gray-400 bg-bg-100 px-6 py-3 text-[13px] text-gray-900">
+          Read-only on this screen size: editing the design needs a wider screen (768px or more).
+          You can still switch strategy, run and inspect.
+        </p>
+      )}
       {box && box.kind !== "buyers" ? (
         <BoxPanel
           box={box}

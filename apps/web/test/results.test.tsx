@@ -167,6 +167,13 @@ test("checks list statuses as text", () => {
   expect(screen.getByText(/every count is exact, not an estimate/)).toBeVisible();
 });
 
+test("the latency row warns over target and is marked warn-only", () => {
+  show(<ChecksPanel />);
+  const row = screen.getByText("Latency p99 (warn-only)").closest("li");
+  expect(row).toHaveTextContent(/WARN.*992ms/);
+  expect(row).toHaveTextContent("target 500ms");
+});
+
 test("a check without witnesses is aria-disabled, and rows set the focus", async () => {
   const user = userEvent.setup();
   const store = show(<ChecksPanel />);
@@ -203,7 +210,7 @@ test("a polite status announces that the run finished and what the checks found"
   });
   expect(status).toHaveTextContent(/^$/);
   act(() => store.getState().runDone(run.summary, { jumpToEnd: true }, "r2"));
-  expect(status).toHaveTextContent("Run finished: 1 failing, 1 warning, 1 passing.");
+  expect(status).toHaveTextContent("Run finished: 1 failing, 2 warning, 1 passing.");
 });
 
 test("loading a finished run announces nothing", () => {

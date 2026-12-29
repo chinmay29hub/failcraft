@@ -147,3 +147,20 @@ test("a check with no timestamp says so instead of staying silent", async () => 
   await user.click(screen.getByRole("button", { name: "Show where it broke" }));
   expect(screen.getByText(/no single moment to jump to/)).toBeVisible();
 });
+
+test("correct but slow: the headline counts the latency warning", () => {
+  const doc = presetDoc();
+  const store = createWorkspaceStore(doc);
+  const summary = {
+    ...fixture.summary,
+    sim_summary: {
+      ...(fixture.summary.sim_summary as object),
+      checks: [{ id: "oversold", status: "pass", value: 0, witnesses: [] }],
+    },
+  };
+  store.getState().loadRun(doc, summary as typeof fixture.summary, fixture.buckets, "r1");
+  render(wrapWith(store, <ResultHeadline />));
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "PASS Correct, with 1 warning: latency p99 992ms over the 500ms target.",
+  );
+});

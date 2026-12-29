@@ -24,7 +24,7 @@ const PICKS: [PresetId, string, string][] = [
   [
     "04-conditional-update",
     "See the simple fix",
-    "One atomic conditional UPDATE. Correct, and it stays fast.",
+    "One atomic conditional UPDATE. Correct — watch what the queue does to p99.",
   ],
   [
     "17-k8s-retry-amplification",

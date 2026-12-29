@@ -355,16 +355,21 @@ export function Workspace({
           onManage={() => setDesignsOpen(true)}
         />
         <Tabs value={tab} onValueChange={(t) => setTab(t as TabId)}>
-          <TabsList
-            aria-label="Workspace sections"
-            className="overflow-x-auto max-md:[mask-image:linear-gradient(to_right,#000_calc(100%-32px),transparent)]"
-          >
-            {TABS.map((t) => (
-              <TabsTrigger key={t.id} value={t.id} className="shrink-0">
-                {t.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
+          <div className="relative">
+            <TabsList aria-label="Workspace sections" className="overflow-x-auto">
+              {TABS.map((t) => (
+                <TabsTrigger key={t.id} value={t.id} className="shrink-0">
+                  {t.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+            {/* The tab list scrolls sideways on narrow screens: fade its right edge as a hint.
+                An overlay, not a mask on the list, so labels stay visible. */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-linear-to-r from-transparent to-bg-100 md:hidden"
+            />
+          </div>
           {TABS.map((t) => (
             <TabsContent
               key={t.id}
@@ -391,8 +396,18 @@ export function Workspace({
                     data-testid="workspace-panel"
                     className="mt-4 grid grid-cols-1 overflow-hidden min-[900px]:h-[max(640px,60vh)] min-[900px]:grid-cols-[1fr_384px]"
                   >
-                    <div className={`min-w-0 ${wide ? "h-[520px] min-[900px]:h-auto" : ""}`}>
-                      {wide ? <Canvas /> : <BoxList />}
+                    <div className="min-w-0">
+                      {!wide && (
+                        <p className="border-b border-gray-400 bg-bg-100 px-4 py-3 text-[13px] text-gray-900">
+                          Read-only diagram: the design playground (drag, add, connect, edit) needs
+                          a wider screen. On mobile you can switch presets, run and tap a box to
+                          inspect it.
+                        </p>
+                      )}
+                      <div className="h-[420px] min-[768px]:h-[520px] min-[900px]:h-auto min-[900px]:min-h-[640px]">
+                        <Canvas />
+                      </div>
+                      {!wide && <BoxList />}
                     </div>
                     <aside
                       id="inspector-panel"

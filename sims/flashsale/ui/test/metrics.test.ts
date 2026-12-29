@@ -2,6 +2,7 @@ import type { BoxSpec, BucketSnapshot, FlashSaleSummary, Role } from "@failcraft
 import { expect, test } from "vitest";
 import {
   bucketAt,
+  latencyCheck,
   metricId,
   metricIdsFor,
   metricNames,
@@ -356,4 +357,9 @@ test("a cache_kv node labels the two outcomes the engine publishes", () => {
   expect(text).toContain("reserved 5 · sold out 2");
   expect(text).toContain("3 stock restored (INCR)");
   expect(text).toContain("4 writes lost in failover");
+});
+
+test("latencyCheck warns over the 500ms p99 target, passes at or under it", () => {
+  expect(latencyCheck(500_000_000).status).toBe("pass");
+  expect(latencyCheck(3_900_000_000)).toMatchObject({ status: "warn", targetMs: 500 });
 });

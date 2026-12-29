@@ -29,6 +29,9 @@ func newDoctorCmd(a *app) *cobra.Command {
 			}
 			switch target {
 			case "docker":
+				if cmd.Flags().Changed("profile") {
+					return fmt.Errorf("--profile %q only applies to --target k8s (cluster size); the docker target has no cluster", profile)
+				}
 			case "k8s":
 				return a.doctorKube(cmd.Context(), sim, d, profile)
 			default:

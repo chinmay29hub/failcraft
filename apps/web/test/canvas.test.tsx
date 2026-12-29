@@ -102,11 +102,7 @@ test("small screens get a read-only canvas", async () => {
   render(ui());
   expect(screen.queryByRole("button", { name: /Add smart box/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Auto layout" })).not.toBeInTheDocument();
-  expect(
-    screen.getByText(
-      "Editing the layout needs a wider screen. You can still switch strategy, run and inspect.",
-    ),
-  ).toBeVisible();
+  expect(screen.getByText(/Read-only: editing the design needs a wider screen/)).toBeVisible();
   await waitFor(() =>
     expect(document.querySelectorAll(".react-flow__node").length).toBeGreaterThan(0),
   );

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -662,10 +663,16 @@ func (a *app) kubeStackDeps(ctx context.Context, st stack.State) (deps realrun.D
 func (a *app) kubeAsyncEndpoints(ctx context.Context, c *kube.Cluster, svcs []stack.Service, toxi *faults.Toxiproxy) (eps map[string]map[int]string, stop func(), err error) {
 	eps = map[string]map[int]string{}
 	var stops []func()
+	var watchers sync.WaitGroup
+	var once sync.Once
+	// stop waits for the watchers too: none may still be polling the cluster when it returns.
 	stop = func() {
-		for _, s := range stops {
-			s()
-		}
+		once.Do(func() {
+			for _, s := range stops {
+				s()
+			}
+			watchers.Wait()
+		})
 	}
 	for _, s := range svcs {
 		switch s.Kind {
@@ -688,7 +695,11 @@ func (a *app) kubeAsyncEndpoints(ctx context.Context, c *kube.Cluster, svcs []st
 				// proxies at every start (a pod killed between runs) and whenever the ready pod changes (mid-run).
 				cur := func(ctx context.Context) ([]string, error) { return c.ReadyPods(ctx, sel) }
 				wctx, cancelWatch := context.WithCancel(context.WithoutCancel(ctx))
-				go watchReplaced(wctx, cur, time.Second, func() { bounceStore(wctx, toxi, upstream) })
+				watchers.Add(1)
+				go func() {
+					defer watchers.Done()
+					watchReplaced(wctx, cur, time.Second, func() { bounceStore(wctx, toxi, upstream) })
+				}()
 				stops = append(stops, cancelWatch)
 				bounceStore(ctx, toxi, upstream)
 				stops = append(stops, relay.stop)

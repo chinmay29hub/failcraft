@@ -189,6 +189,9 @@ func saveCalibration(home, out string, p engine.Profile) (string, error) {
 }
 
 func (a *app) printCalibration(p engine.Profile, path string) error {
+	if len(p.Components) == 0 {
+		return fmt.Errorf("calibration profile %q has no components to report", p.ID)
+	}
 	pg := p.Components[0]
 	table := tabwriter.NewWriter(a.out, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintf(table, "PARAM\tVALUE\nstmt_time\t%s\ncommit_time\t%s\n", pg.StmtTime, pg.CommitTime)
