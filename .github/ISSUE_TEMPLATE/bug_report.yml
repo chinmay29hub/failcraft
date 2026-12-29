@@ -1,0 +1,49 @@
+name: Bug report
+description: Something in Failcraft does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Security problems do not belong here: see [SECURITY.md](../blob/main/SECURITY.md).
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did it happen?
+      options:
+        - Browser workspace (/sim/flashsale/)
+        - Embed player (/embed/)
+        - Docs or marketing pages
+        - CLI, real mode (Docker)
+        - CLI, Kubernetes target (kind)
+        - Engine or a simulation result
+        - Build, tests or CI
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: For a simulation, include the preset or design, the engine (Exact or Flow) and the seed. A share link or an exported run file is ideal.
+      placeholder: |
+        1. Open the workspace and load preset 04
+        2. Change ...
+        3. Press Run
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Engine version (shown in the run details) or the commit SHA you built.
+  - type: input
+    id: env
+    attributes:
+      label: Browser and OS, or Docker and Go versions
+      placeholder: "Chrome 140 on macOS 15"

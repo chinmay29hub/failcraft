@@ -2,6 +2,17 @@
 
 Failcraft is licensed under Apache-2.0. Contributions are accepted under the same licence, and dependencies must be OSI-licensed (MIT, Apache-2.0, BSD, ISC, MPL-2.0).
 
+By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report security problems privately, as described in [SECURITY.md](SECURITY.md), not as public issues.
+
+## Ways to help
+
+- **Report a bug** with the [bug template](https://github.com/chinmay29hub/failcraft/issues/new/choose). For a simulation, include the preset, the engine (Exact or Flow) and the seed.
+- **Suggest a scenario or a box.** A public post-mortem of a real incident is the best starting point.
+- **Improve the docs.** The docs live in `apps/web/content/docs/` and the box pages cite their sources from `research/`.
+- **Fix something.** Open an issue first for anything larger than a small fix, so we agree on the approach before you spend the time.
+
+A pull request should pass `make ci`, include a test for new behaviour, and follow the [commit message](#commit-messages) rules. The pull request template lists the rest.
+
 ## Prerequisites
 
 - Rust via [rustup](https://rustup.rs). `rust-toolchain.toml` pins 1.99.1, rustfmt, clippy and the `wasm32-unknown-unknown` and `wasm32-wasip1` targets.
@@ -40,7 +51,7 @@ Failcraft is licensed under Apache-2.0. Contributions are accepted under the sam
 | `make scripts-test`   | `node --test scripts/*.test.mjs`                                                                                                                                                                                               |
 | `make ci`             | Everything CI runs: fmt, clippy, schema-check, tests, typechecks, lint, e2e, go-lint, go-test                                                                                                                                  |
 
-Run `make ci` before opening a pull request. `make e2e` checks the initial JavaScript for every exported public page against a 300 KiB gzip budget. The browser engine has a separate 1.5 MiB gzip budget.
+Run `make ci` before opening a pull request. `make e2e` checks the initial JavaScript for every exported public page against a 320 KiB gzip budget. The browser engine has a separate 1.5 MiB gzip budget.
 
 The production deployment uses `@vercel/analytics` under the MIT license. Local and preview builds omit the analytics client.
 

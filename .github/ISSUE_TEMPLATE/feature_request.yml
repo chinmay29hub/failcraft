@@ -1,0 +1,26 @@
+name: Feature or scenario idea
+description: A new box, failure mode, preset, check or improvement
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to simulate or change?
+      description: Describe the failure or the workflow, not just the feature. A real incident or a public post-mortem makes a great source.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What do you imagine?
+      description: How it would look in the workspace, or the design and checks you would expect.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to work on this myself
