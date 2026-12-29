@@ -11,6 +11,7 @@
       "!**/out",
       "!**/pkg",
       "!**/dist",
+      "!dist-engine",
       "!**/playwright-report",
       "!**/test-results",
       "!.local",
