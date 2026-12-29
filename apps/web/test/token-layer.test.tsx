@@ -36,6 +36,6 @@ test("when Pixi fails to start, the layer marks itself unavailable and nothing t
   expect(layer).toHaveAttribute("aria-hidden", "true");
   await waitFor(() => expect(layer).toHaveAttribute("data-state", "unavailable"));
   expect(info).toHaveBeenCalledTimes(1);
-  expect(onState).toHaveBeenLastCalledWith("unavailable");
+  await waitFor(() => expect(onState).toHaveBeenLastCalledWith("unavailable"));
   info.mockRestore();
 });
