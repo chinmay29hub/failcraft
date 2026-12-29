@@ -18,7 +18,7 @@
 | ---- | ---- |
 | `ISSUE_TEMPLATE/bug_report.yml`, `feature_request.yml` | Issue forms. `config.yml` turns off blank issues and points security reports to a private advisory |
 | `PULL_REQUEST_TEMPLATE.md` | Checklist for contributors (checks run, tests, engine and golden changes, docs) |
-| `assets/` | Images the root `README.md` shows: `failing-run.gif` (a recording of the `/embed/` player on preset 01) and `workspace-failing.png`. Recapture them when the workspace UI changes noticeably |
+| `assets/` | Images the root `README.md` shows: `failing-run.gif` (a recording of the `/embed/` player on preset 01), `workspace-failing.png` and `logo.svg`. `social-preview.png` (1280×640) is the repository's social card: upload it under Settings, General, Social preview, because GitHub does not read it from the repo. Recapture them when the workspace UI changes noticeably |
 
 `SECURITY.md`, `CODE_OF_CONDUCT.md` and `CHANGELOG.md` live in the repository root so GitHub links them from the Security, Community and Releases pages.
 
