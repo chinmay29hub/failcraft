@@ -326,8 +326,6 @@ func (r *renderer) checkoutStock(b Box) (links checkoutLinks, err error) {
 				links.pinnedShare = pool.PinProb
 			}
 		}
-		if r.d.requiresManagedCompose() && links.dialect == "" { // the mysql dialect rejects a store kind
-		}
 		if r.consumesOrders("reservation_expiry", orderRole, pg.ID) {
 			links.orders = &checkoutOrderLink{BoxID: pg.ID, Expiry: true}
 		}

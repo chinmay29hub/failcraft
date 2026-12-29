@@ -30,7 +30,7 @@ func ManagedKV(d Design, endpoints map[string]map[int]string, password string, p
 		case KindTech{"cache_kv", "memcached"}:
 			addr := endpoints[b.ID][11211]
 			if addr == "" {
-				return nil, 0, 0, fmt.Errorf("Memcached %s has no published port", b.ID)
+				return nil, 0, 0, fmt.Errorf("memcached %s has no published port", b.ID)
 			}
 			return &memcachedKV{mc: memcache.New(addr)}, 0, 0, nil
 		case KindTech{"nosql", "dynamodb"}:

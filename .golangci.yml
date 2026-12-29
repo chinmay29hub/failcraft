@@ -12,6 +12,12 @@ linters:
     - gosec
     - misspell
     - noctx
+  exclusions:
+    rules:
+      # Test code builds throwaway fixtures: context plumbing, closed-handle checks and
+      # security heuristics add noise there, so they only apply to production code.
+      - path: _test\.go$
+        linters: [errcheck, errorlint, gosec, noctx]
 formatters:
   enable:
     - gofmt

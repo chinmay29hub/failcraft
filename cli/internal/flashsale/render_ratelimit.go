@@ -267,7 +267,7 @@ func apisixLimitPlugins(c limiterSpec) string {
 		if c.Algorithm == "sliding_window" {
 			window = "sliding"
 		}
-		fmt.Fprintf(&b, "      limit-count:\n        count: %d\n        time_window: %d\n        window_type: %s\n        key_type: var\n        key: %s\n        rejected_code: 429\n", c.RatePerS*uint32(c.windowS()), c.windowS(), window, key)
+		fmt.Fprintf(&b, "      limit-count:\n        count: %d\n        time_window: %d\n        window_type: %s\n        key_type: var\n        key: %s\n        rejected_code: 429\n", c.RatePerS*uint32(c.windowS()), c.windowS(), window, key) //nolint:gosec // windowS is clamped to >= 1 and bounded by the design validator
 	}
 	// limit-req and limit-count send no Retry-After
 	fmt.Fprintf(&b, "      response-rewrite:\n        vars: [[\"status\", \"==\", 429]]\n        headers:\n          set:\n            Retry-After: \"%d\"\n", c.retryAfter())

@@ -25,8 +25,8 @@ type MySQLStore struct {
 }
 
 // NewMySQLStore builds a store over db; the server's stock factory sets the app-time and expiry hooks.
-func NewMySQLStore(db *sql.DB, strat Strategy, iso sql.IsolationLevel, limit string, direct bool, appTime func() time.Duration, onAcquire func(time.Duration)) *MySQLStore {
-	return &MySQLStore{DB: db, Strategy: strat, Iso: iso, Limit: limit, Direct: direct, AppTime: appTime, OnAcquire: onAcquire}
+func NewMySQLStore(db *sql.DB, strategy Strategy, iso sql.IsolationLevel, limit string, direct bool, appTime func() time.Duration, onAcquire func(time.Duration)) *MySQLStore {
+	return &MySQLStore{DB: db, Strategy: strategy, Iso: iso, Limit: limit, Direct: direct, AppTime: appTime, OnAcquire: onAcquire}
 }
 
 const (

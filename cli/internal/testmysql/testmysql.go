@@ -53,7 +53,7 @@ func useDockerContext(ctx context.Context) {
 
 func ref(t *testing.T, imagesJSON string) string {
 	t.Helper()
-	raw, err := os.ReadFile(imagesJSON)
+	raw, err := os.ReadFile(imagesJSON) //nolint:gosec // test helper: the path comes from the harness, not from input
 	if err != nil {
 		t.Fatal(err)
 	}

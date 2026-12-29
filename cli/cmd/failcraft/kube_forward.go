@@ -51,7 +51,7 @@ func startStoreRelay(ctx context.Context, pods func(context.Context) ([]string, 
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		r.stopFwd()
 		return nil, "", err

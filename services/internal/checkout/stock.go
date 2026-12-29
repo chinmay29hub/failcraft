@@ -161,7 +161,7 @@ type pinningConnector struct {
 
 func (p pinningConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	c, err := p.Connector.Connect(ctx)
-	if err != nil || p.share <= 0 || rand.Float64() >= p.share {
+	if err != nil || p.share <= 0 || rand.Float64() >= p.share { //nolint:gosec // jitter for a fault injector, not security
 		return c, err
 	}
 	if _, err := c.(driver.ExecerContext).ExecContext(ctx, "SET @failcraft_pin = 1", nil); err != nil {

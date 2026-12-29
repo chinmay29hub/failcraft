@@ -328,9 +328,9 @@ func TestFromRolloutsStartsAndAborts(t *testing.T) {
 }
 
 func TestRolloutPatchesTheTemplateAndRollsBack(t *testing.T) {
-	x, _, dyn := kexec()
+	x, _, _ := kexec()
 	gvr := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "rollouts"}
-	dyn = dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "RolloutList",
+	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "RolloutList",
 		chaosGVR("PodChaos"): "PodChaosList", chaosGVR("NetworkChaos"): "NetworkChaosList"},
 		&unstructured.Unstructured{Object: map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
 			"metadata": map[string]any{"name": "checkout", "namespace": kns}, "spec": map[string]any{}}})

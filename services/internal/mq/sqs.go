@@ -197,7 +197,7 @@ func (b *sqsBus) Purge(queue string) (int, error) {
 	for _, q := range []string{queue, queue + "-dlq"} {
 		_, err := b.cli.PurgeQueue(ctx, &sqs.PurgeQueueInput{QueueUrl: b.url(q)})
 		var missing *types.QueueDoesNotExist
-		if err != nil && !(q != queue && errors.As(err, &missing)) {
+		if err != nil && (q == queue || !errors.As(err, &missing)) {
 			return 0, err
 		}
 	}

@@ -128,7 +128,7 @@ func patroniConfig(b Box, node string, etcdHosts []string, pw string, maxConn in
 			"pg_hba":         []string{"local all all trust", "host replication replicator 0.0.0.0/0 scram-sha-256", "host all all 0.0.0.0/0 scram-sha-256"},
 			"post_bootstrap": `sh -c 'psql "$1" -c "CREATE DATABASE failcraft"' sh`,
 		},
-		"postgresql": map[string]any{
+		"postgresql": map[string]any{ //nolint:gosec // G101 false positive: patroni config keys, no credentials
 			"listen": "0.0.0.0:5432", "connect_address": connectAddr,
 			"data_dir": "/var/lib/postgresql/patroni", "bin_dir": "/usr/lib/postgresql/18/bin", "pgpass": "/tmp/pgpass",
 			"authentication": map[string]any{"superuser": user, "rewind": user,

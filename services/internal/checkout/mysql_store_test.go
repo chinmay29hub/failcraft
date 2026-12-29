@@ -108,7 +108,7 @@ func TestPinnedShareValidationAndConnector(t *testing.T) {
 
 type fakeConnector struct{ pinned *int }
 
-func (f fakeConnector) Connect(context.Context) (driver.Conn, error) { return fakeConn{f.pinned}, nil }
+func (f fakeConnector) Connect(context.Context) (driver.Conn, error) { return fakeConn(f), nil }
 func (fakeConnector) Driver() driver.Driver                          { return nil }
 
 type fakeConn struct{ pinned *int }

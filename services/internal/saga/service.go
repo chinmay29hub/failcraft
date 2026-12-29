@@ -228,7 +228,7 @@ func pollBacklog(c client.Client, m *svc.Metrics, id string) (stop func()) {
 				continue // a missed sample keeps the last value
 			}
 			var n int64
-			for _, v := range d.VersionsInfo {
+			for _, v := range d.VersionsInfo { //nolint:staticcheck // SA1019: deprecated SDK field; move to VersioningInfo with the next Temporal SDK upgrade
 				for _, ti := range v.TypesInfo {
 					if ti.Stats != nil {
 						n += ti.Stats.ApproximateBacklogCount

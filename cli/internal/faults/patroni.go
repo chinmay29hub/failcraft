@@ -67,7 +67,7 @@ func patroniLeader(ctx context.Context, base string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var body struct {
 		Members []struct{ Name, Role string } `json:"members"`
 	}
