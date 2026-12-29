@@ -58,6 +58,8 @@ test("canvas draws every box and link in a real browser", async ({ page }) => {
   await page.getByRole("option", { name: /Load balancer/ }).click();
   await expect(page.getByTestId("node-load-balancer-1")).toBeVisible();
   await expect(page.locator(".react-flow__node")).toHaveCount(6);
+  // Nodes exist even when the container has collapsed to 0px, so check the canvas has real height.
+  expect((await page.locator(".react-flow").boundingBox())?.height ?? 0).toBeGreaterThan(300);
 });
 
 test("keyboard focus on a segmented control is visible", async ({ page }) => {

@@ -404,7 +404,7 @@ export function Workspace({
                           inspect it.
                         </p>
                       )}
-                      <div className="h-[420px] min-[768px]:h-[520px] min-[900px]:h-auto min-[900px]:min-h-[640px]">
+                      <div className="h-[420px] min-[768px]:h-[520px] min-[900px]:h-full">
                         <Canvas />
                       </div>
                       {!wide && <BoxList />}
