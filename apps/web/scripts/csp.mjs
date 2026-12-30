@@ -7,6 +7,15 @@ import { parse } from "parse5";
 export const CSP_BASE =
   "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'";
 
+// Google Tag Manager is off unless NEXT_PUBLIC_GTM_ID is set, so forks and local builds keep the strict policy.
+const GTM_HOSTS = {
+  script: "https://www.googletagmanager.com",
+  connect:
+    "https://www.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com",
+  img: "https://www.googletagmanager.com https://www.google-analytics.com",
+};
+const gtmOn = () => /^GTM-[A-Z0-9]{4,}$/.test(process.env.NEXT_PUBLIC_GTM_ID ?? "");
+
 function inspect(html) {
   const document = parse(html, { sourceCodeLocationInfo: true });
   const hashes = new Set();
@@ -50,7 +59,15 @@ export function inlineScriptHashes(html) {
 }
 
 function policy(hashes) {
-  return `${CSP_BASE}; script-src ${["'self'", ...hashes, "'wasm-unsafe-eval'"].join(" ")}`;
+  const g = gtmOn();
+  const base = g
+    ? CSP_BASE.replace("img-src 'self' data: blob:", `$& ${GTM_HOSTS.img}`).replace(
+        "connect-src 'self'",
+        `$& ${GTM_HOSTS.connect}`,
+      )
+    : CSP_BASE;
+  const script = ["'self'", ...hashes, ...(g ? [GTM_HOSTS.script] : []), "'wasm-unsafe-eval'"];
+  return `${base}; script-src ${script.join(" ")}`;
 }
 
 export function cspFor(html) {
@@ -81,6 +98,10 @@ async function rewriteExport(directory) {
     if (entry.isFile() && entry.name.endsWith(".html")) {
       const path = join(entry.parentPath, entry.name);
       const html = await readFile(path, "utf8");
+      // Plain-text verification files (Search Console) are not pages and have no head.
+      if (!html.includes("<html")) {
+        continue;
+      }
       const updated = injectCsp(html);
       if (updated !== html) {
         await writeFile(path, updated);

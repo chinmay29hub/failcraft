@@ -79,6 +79,9 @@ test("every exported page carries one CSP", async ({ browserName }) => {
   for (const page of pages) {
     const path = join(page.parentPath, page.name);
     const html = await readFile(path, "utf8");
+    if (!html.includes("<html")) {
+      continue; // a plain-text Search Console verification file, not a page
+    }
     expect(html, path).toMatch(/<head[^>]*><meta http-equiv="Content-Security-Policy"/);
     expect(html.match(/<meta http-equiv="Content-Security-Policy"/g), path).toHaveLength(1);
   }

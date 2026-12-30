@@ -13,6 +13,13 @@ const Analytics: typeof import("@vercel/analytics/next").Analytics | null =
     ? require("@vercel/analytics/next").Analytics
     : null;
 
+// Google Tag Manager loads only when NEXT_PUBLIC_GTM_ID is set (Vercel production), never in forks or CI.
+const GTM_ID = /^GTM-[A-Z0-9]{4,}$/.test(process.env.NEXT_PUBLIC_GTM_ID ?? "")
+  ? process.env.NEXT_PUBLIC_GTM_ID
+  : undefined;
+// shortcut: no consent banner, so this tag must not set cookies before consent is added where required.
+const GTM_LOADER = `if(window.top===window){window.dataLayer=window.dataLayer||[];window.gtag=function(){dataLayer.push(arguments)};gtag("js",new Date());var s=document.createElement("script");s.async=true;s.src="https://www.googletagmanager.com/gtm.js?id=${GTM_ID}";document.head.appendChild(s)}`;
+
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: { default: "Failcraft: break systems on purpose", template: "%s · Failcraft" },
@@ -48,6 +55,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
               'try{localStorage.getItem("failcraft:guide-dismissed")==="1"&&(document.documentElement.dataset.guide="off")}catch(e){}',
           }}
         />
+        {GTM_ID && (
+          // Skipped inside iframes, so embeds on other sites are not tracked.
+          // biome-ignore lint/security/noDangerouslySetInnerHtml: static string with a validated id, hashed into the CSP by scripts/csp.mjs
+          <script dangerouslySetInnerHTML={{ __html: GTM_LOADER }} />
+        )}
       </head>
       <body className="flex min-h-screen flex-col">
         <a

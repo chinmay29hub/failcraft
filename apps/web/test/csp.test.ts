@@ -28,6 +28,24 @@ describe("exported Content Security Policy", () => {
     expect(value).not.toContain("frame-ancestors");
   });
 
+  it("allows Google Tag Manager hosts only when NEXT_PUBLIC_GTM_ID is set", () => {
+    const html = "<head><script>a</script></head>";
+    expect(cspFor(html)).not.toContain("googletagmanager");
+    process.env.NEXT_PUBLIC_GTM_ID = "GTM-ABCD1234";
+    try {
+      const value = cspFor(html);
+      expect(value).toContain("script-src 'self' 'sha256-");
+      expect(value).toMatch(/script-src [^;]*https:\/\/www\.googletagmanager\.com/);
+      expect(value).toMatch(/connect-src 'self' https:\/\/www\.googletagmanager\.com/);
+      expect(value).toMatch(/img-src 'self' data: blob: https:\/\/www\.googletagmanager\.com/);
+      expect(value).not.toContain("'unsafe-inline' 'wasm");
+      process.env.NEXT_PUBLIC_GTM_ID = "GTM-x";
+      expect(cspFor(html)).not.toContain("googletagmanager");
+    } finally {
+      delete process.env.NEXT_PUBLIC_GTM_ID;
+    }
+  });
+
   it("writes the policy first, replaces existing policies and is idempotent", () => {
     const html = `<html><head data-example="x"><meta content="old" http-equiv='content-security-policy'><script>a</script></head><body></body></html>`;
     const injected = injectCsp(html);
