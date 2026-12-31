@@ -61,7 +61,7 @@
       "kind": "postgres",
       "isolation": "read_committed",
       "max_connections": 100,
-      "cpu_cores": 4,
+      "cpu_cores": 8,
       "stmt_time": {
         "kind": "exponential",
         "mean_ns": 300000

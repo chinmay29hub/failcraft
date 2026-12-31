@@ -314,13 +314,17 @@ impl FlashSale {
                 } else {
                     self.attempts[a as usize].order
                 };
+                // D8: a key write touches no stock row; any fixed one spares the bucket draw
+                let key_row = self.attempts[a as usize]
+                    .key_write
+                    .map(|_| self.db.stock.rows_of(0).start);
                 (
                     s,
                     counts,
                     kind,
                     order,
                     self.topo.checkouts[c].pooler.is_some(),
-                    None,
+                    key_row,
                 )
             }
             Caller::Job(j) => {
@@ -557,6 +561,9 @@ impl FlashSale {
             .pause_len(self.topo.stores[s].box_ix, ctx.now().as_ns())
         {
             ctx.schedule_in(pause_len, Event::StmtDone { txn: t, seq });
+            if self.sends_end_ns != u64::MAX {
+                self.faults.parked.push((t, seq, 0)); // a drain's fault cut may unpause sooner
+            }
             return;
         }
         let retired = self.next_seq();
@@ -679,12 +686,20 @@ impl FlashSale {
         }
     }
 
+    /// D8: `t` is an attempt's idempotency key write.
+    fn is_key_write(&self, t: u32) -> bool {
+        matches!(self.db.txns.get(t).owner, Caller::Attempt(a) if self.attempts[a as usize].key_write.is_some())
+    }
+
     fn program(&self, t: u32) -> &'static [Step] {
         let txn = self.db.txns.get(t);
         if let Caller::Attempt(a) = txn.owner
             && self.attempts[a as usize].health_probe.is_some()
         {
             return &[Step::Read];
+        }
+        if self.is_key_write(t) {
+            return &[Step::Read, Step::Commit];
         }
         let s = usize::from(txn.store);
         let guarded = txn.kind == TxnKind::Confirm && self.topo.expiry.is_some();
@@ -870,6 +885,10 @@ impl FlashSale {
     /// lock on the buyer. `checked`: the D4 deadlock check already ran for this request.
     fn acquire(&mut self, ctx: &mut Ctx<Event>, t: u32, checked: bool) {
         let step = self.step_of(t);
+        if self.is_key_write(t) {
+            self.request_cpu(ctx, t, false); // D8: the key row is the buyer's own: no lock wait
+            return;
+        }
         if rules(&self.topo.stores[self.store_of(t)].cfg).autocommit {
             self.item_submit(ctx, t);
             return;
@@ -1177,19 +1196,17 @@ impl FlashSale {
             }
             _ => stmt_time.sample_ns(stream),
         };
-        let d = d.saturating_add(
-            self.faults
-                .extra_ns(self.topo.stores[s].box_ix, ctx.now().as_ns()),
-        );
+        let (b, now) = (self.topo.stores[s].box_ix, ctx.now().as_ns());
+        let paused = self.faults.pause_left(b, now);
+        let d = d.saturating_add(self.faults.extra_ns(b, now));
         let txn = self.db.txns.get_mut(t);
         txn.in_service = true;
-        ctx.schedule_in(
-            d,
-            Event::StmtDone {
-                txn: t,
-                seq: txn.seq,
-            },
-        );
+        let seq = txn.seq;
+        ctx.schedule_in(d, Event::StmtDone { txn: t, seq });
+        if paused > 0 && self.sends_end_ns != u64::MAX {
+            // a drain's fault cut may unpause sooner: the service then starts
+            self.faults.parked.push((t, seq, d - paused));
+        }
     }
 
     /// The statement finished its service: apply it, then run the next step.
@@ -1197,6 +1214,14 @@ impl FlashSale {
         let owner = self.db.txns.get(t).owner;
         if matches!(owner, Caller::Attempt(a) if self.attempts[a as usize].health_probe.is_some()) {
             self.free(ctx, t, owner, End::Committed(Outcome::Ok));
+            return;
+        }
+        if self.is_key_write(t) {
+            if self.step_of(t) == Step::Commit {
+                self.free(ctx, t, owner, End::Committed(Outcome::Ok));
+            } else {
+                self.advance(ctx, t);
+            }
             return;
         }
         let now = ctx.now().as_ns();

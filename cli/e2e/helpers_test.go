@@ -18,12 +18,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -506,13 +504,9 @@ func recordCLI(ps *os.ProcessState) {
 	if ps == nil {
 		return
 	}
-	ru, ok := ps.SysUsage().(*syscall.Rusage)
+	mib, ok := peakRSSMiB(ps)
 	if !ok {
 		return
-	}
-	mib := float64(ru.Maxrss) / (1 << 10) // Linux reports KiB
-	if runtime.GOOS == "darwin" {
-		mib = float64(ru.Maxrss) / (1 << 20) // macOS reports bytes
 	}
 	ramMu.Lock()
 	peakMiB["cli"] = max(peakMiB["cli"], mib)

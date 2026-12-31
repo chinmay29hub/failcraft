@@ -1,10 +1,10 @@
 {
   "cases": [
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 16130,
       "name": "seed7-l800-uniform-0.5to1.5ms-10s",
-      "output_hash": "d6b72fe40ce3347d",
+      "output_hash": "8d5bd74d38ee6d7a",
       "request": {
         "duration_ms": 10000,
         "engine": "exact",
@@ -28,10 +28,10 @@
       "result_hash": "d16053368f8c06d2"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 16340,
       "name": "seed8-l800-lognormal-0.9ms-s0.3-10s",
-      "output_hash": "cd7f54db159a2b46",
+      "output_hash": "b0452035061c5075",
       "request": {
         "duration_ms": 10000,
         "engine": "exact",
@@ -55,10 +55,10 @@
       "result_hash": "efe561fd16282ba1"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 16039,
       "name": "seed9-l800-constant-1ms-10s",
-      "output_hash": "f11a26a2a22e2f3e",
+      "output_hash": "59f0d2685e8e10e5",
       "request": {
         "duration_ms": 10000,
         "engine": "exact",

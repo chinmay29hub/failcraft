@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { expect, test, vi } from "vitest";
 import { TitleRow } from "@/components/workspace/title-row";
+import { ENGINE_VERSION } from "@/lib/engine-version.generated";
 import { toRunRequest } from "@/lib/workspace/doc";
 import { createRunController, type RunController } from "@/lib/workspace/run-controller";
 import { createWorkspaceStore } from "@/lib/workspace/store";
@@ -17,7 +18,7 @@ function ctlWith(info: { sims: string[] }, store = createWorkspaceStore(presetDo
   const client = {
     crashed: false,
     info: async () => ({
-      engine_version: "0.1.0",
+      engine_version: ENGINE_VERSION,
       protocol_version: 1,
       schema_version: 1,
       ...info,
@@ -32,7 +33,7 @@ function ctlWith(info: { sims: string[] }, store = createWorkspaceStore(presetDo
 const fakeCtl = (): RunController => ({
   run: vi.fn(),
   cancel: vi.fn(),
-  checkEngine: vi.fn(async () => ({ ok: true as const, version: "0.1.0" })),
+  checkEngine: vi.fn(async () => ({ ok: true as const, version: ENGINE_VERSION })),
 });
 
 test("the strategy picker loads that preset without running it", async () => {

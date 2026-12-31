@@ -110,6 +110,13 @@ impl Limiter {
         }
     }
 
+    /// The shared counter's round trip, allowed or throttled; 0 without a reachable backend.
+    pub(super) fn backend_ns(&self, backend: Option<Effect>) -> u64 {
+        backend.filter(|effect| !effect.down).map_or(0, |effect| {
+            self.backend_rtt_ns.saturating_add(effect.delay_ns)
+        })
+    }
+
     pub(super) fn step(
         &mut self,
         k: usize,
@@ -135,9 +142,7 @@ impl Limiter {
         let mass = sends.total();
         let dt_ns = self.dt_ns;
         let backend_down = backend.is_some_and(|effect| effect.down);
-        let backend_ns = backend.filter(|effect| !effect.down).map_or(0, |effect| {
-            self.backend_rtt_ns.saturating_add(effect.delay_ns)
-        });
+        let backend_ns = self.backend_ns(backend);
         if let Some(buckets) = &mut self.shared_leaky
             && !backend_down
         {

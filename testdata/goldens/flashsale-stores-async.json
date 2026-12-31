@@ -1,10 +1,10 @@
 {
   "cases": [
     {
-      "engine_version": "0.1.0",
-      "events_processed": 12088,
+      "engine_version": "0.2.0",
+      "events_processed": 23240,
       "name": "preset-05-group-commit-seed42",
-      "output_hash": "0f0383780ea0c099",
+      "output_hash": "906a92e2253b4a5f",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -143,13 +143,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "c66629ecbc5e5328"
+      "result_hash": "6bd07c75fd79e2ac"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 12944,
+      "engine_version": "0.2.0",
+      "events_processed": 24248,
       "name": "preset-06-row-per-unit-seed42",
-      "output_hash": "1a92dccce917baf1",
+      "output_hash": "b0911df74a926ef1",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -303,13 +303,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "56f14d2ff2283aa6"
+      "result_hash": "575416928bc34dc1"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 13458,
+      "engine_version": "0.2.0",
+      "events_processed": 24724,
       "name": "preset-07-bucketed-seed42",
-      "output_hash": "3351edb91c179942",
+      "output_hash": "462a3376053611a0",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -448,13 +448,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "f2694c66054ea7a0"
+      "result_hash": "1312e02ec02f0c07"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 13381,
+      "engine_version": "0.2.0",
+      "events_processed": 23596,
       "name": "preset-08-redis-queue-seed42",
-      "output_hash": "7c142b6df6a18fe5",
+      "output_hash": "59f720c8a53d6f54",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -526,7 +526,7 @@
                   "kind": "exponential",
                   "mean_ns": 1000000
                 },
-                "cpu_cores": 4,
+                "cpu_cores": 8,
                 "id": "pg",
                 "isolation": "read_committed",
                 "kind": "postgres",
@@ -739,13 +739,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "49194ec997e84306"
+      "result_hash": "06a700f6662ded90"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 17349,
+      "engine_version": "0.2.0",
+      "events_processed": 27622,
       "name": "preset-08-redis-failover-seed42",
-      "output_hash": "0c70b7ac3f717946",
+      "output_hash": "712e745d4fabccef",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -817,7 +817,7 @@
                   "kind": "exponential",
                   "mean_ns": 1000000
                 },
-                "cpu_cores": 4,
+                "cpu_cores": 8,
                 "id": "pg",
                 "isolation": "read_committed",
                 "kind": "postgres",
@@ -1039,13 +1039,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "06e9750386752565"
+      "result_hash": "c2c0be70834feff9"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 13381,
+      "engine_version": "0.2.0",
+      "events_processed": 23591,
       "name": "preset-08-kafka-seed42",
-      "output_hash": "edc7f8b85b9e0998",
+      "output_hash": "7a71455cdb9cf12c",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -1117,7 +1117,7 @@
                   "kind": "exponential",
                   "mean_ns": 1000000
                 },
-                "cpu_cores": 4,
+                "cpu_cores": 8,
                 "id": "pg",
                 "isolation": "read_committed",
                 "kind": "postgres",
@@ -1332,13 +1332,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "a9b9ef8f959f8277"
+      "result_hash": "077d9867c6cc72d9"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 15187,
+      "engine_version": "0.2.0",
+      "events_processed": 26131,
       "name": "preset-01-mysql-rr-seed42",
-      "output_hash": "346c9be7b43c2485",
+      "output_hash": "ae444d6dd5d7a20b",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -1478,13 +1478,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "11a26cd0366a8416"
+      "result_hash": "26bf89461ece4ca3"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 17219,
+      "engine_version": "0.2.0",
+      "events_processed": 29057,
       "name": "preset-04-yugabyte-seed42",
-      "output_hash": "eba990900ba74d27",
+      "output_hash": "e70cd4dd1a693286",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -1630,13 +1630,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "2466b8873e602077"
+      "result_hash": "ceb0850d38d4fada"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 11382,
+      "engine_version": "0.2.0",
+      "events_processed": 19560,
       "name": "preset-04-dynamodb-seed42",
-      "output_hash": "cc7ee98466df370e",
+      "output_hash": "f074254b913bb071",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -1770,7 +1770,7 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "b81b979b53398619"
+      "result_hash": "eec535faa847fe69"
     }
   ]
 }

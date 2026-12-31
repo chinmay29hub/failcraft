@@ -1,6 +1,9 @@
 mod common;
 
-use common::{base_scenario, counter, edge_design, go, request, run, summary, with_bots};
+use common::{
+    base_scenario, counter, edge_design, flow_request, go, request, run, run_flow, summary,
+    with_bots,
+};
 use serde_json::{Value, json};
 
 fn bots_cfg(adapt: bool) -> Value {
@@ -89,4 +92,18 @@ fn tarpit_slows_flagged() {
         p50 >= 500_000_000,
         "expected latency p50 >= 500ms, got {p50}"
     );
+}
+
+/// A denied human waits for the 1 ms inspection that flagged them, as gate/botfilter.go does.
+#[test]
+fn blocked_reply_waits_for_the_inspection() {
+    let d = edge_design(&[filter_box(0.9, 1.0, json!({"kind": "deny"}))]);
+    let mut req = flow_request(d, base_scenario(), 30_000);
+    let flow = run_flow(&req);
+    req.engine = failcraft_schema::EngineKind::Exact;
+    let exact = run(&req);
+    for (engine, s) in [("exact", &exact.summary), ("flow", &flow.summary)] {
+        let p50 = s.sim_summary["latency"]["p50_ns"].as_u64().unwrap();
+        assert!((1_000_000..1_100_000).contains(&p50), "{engine} p50 {p50}");
+    }
 }

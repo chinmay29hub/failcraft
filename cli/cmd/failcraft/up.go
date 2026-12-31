@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -118,6 +119,11 @@ func newUpCmd(a *app) *cobra.Command {
 			if err := uf.validate(); err != nil {
 				return err
 			}
+			for _, name := range []string{"postgres", "mysql"} {
+				if cmd.Flags().Changed(name) && cmd.Flag(name).Value.String() == "" {
+					return exitError{code: 2, err: fmt.Errorf("--%s needs a connection string (use no flag to run a container instead)", name)}
+				}
+			}
 			switch target {
 			case "docker":
 			case "k8s":
@@ -133,12 +139,15 @@ func newUpCmd(a *app) *cobra.Command {
 				if emulateAMD64 {
 					return exitError{code: 2, err: errors.New("--emulate-amd64 works only with --target docker")}
 				}
+				if len(optIn) > 0 { // the k8s target installs its images from charts; it has no opt-in list
+					return exitError{code: 2, err: errors.New("--opt-in works only with --target docker")}
+				}
 				// Helm marks an interrupted install failed (not pending) only when its context is cancelled.
 				ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 				defer stop()
 				return a.upKube(ctx, sim, upFlags{design: design, profile: profile, yes: yes, noUI: noUI, observability: observability, ui: uf})
 			default:
-				return fmt.Errorf("unknown target %q: use docker or k8s", target)
+				return exitError{code: 2, err: fmt.Errorf("unknown target %q: use docker or k8s", target)}
 			}
 			id, raw, d, err := realDesign(sim, design, target)
 			if err != nil {
@@ -173,6 +182,9 @@ func newUpCmd(a *app) *cobra.Command {
 			var own *flashsale.OwnPostgres
 			var facts flashsale.OwnFacts
 			if ownDSN != "" {
+				if len(d.IDsOfKind("postgres")) == 0 {
+					return exitError{code: 2, err: errors.New("--postgres needs a design whose stock store is a postgres box")}
+				}
 				o, err := flashsale.ParseOwnPostgres(cmd.Context(), ownDSN, a.lookup)
 				if err != nil {
 					return ownExit(err)
@@ -205,10 +217,19 @@ func newUpCmd(a *app) *cobra.Command {
 				return err
 			case prev.Target == "k8s" || prev.OwnPostgres != ownDSN || prev.OwnMySQL != ownMySQLDSN: // D6: one target at a time
 				return fmt.Errorf("a stack is already up (%s): run failcraft down --purge first", a.targetName(cmd.Context(), prev))
+			case (prev.DesignID != id || !sameJSON(prev.Design, raw)) && a.stackHasContainers(cmd.Context(), home, sim, prev):
+				// Compose recreates only part of a running stack when the design changes, and the new one can fail to start.
+				// Every design file has the id "custom", so the content is compared too.
+				return fmt.Errorf("design %s is still up: run failcraft down first (your data is kept), then failcraft up %s --design %s", prev.DesignID, sim, design)
 			}
 			imgs, err := images.Load()
 			if err != nil {
 				return err
+			}
+			for _, name := range optIn {
+				if _, ok := imgs[name]; !ok {
+					return exitError{code: 2, err: fmt.Errorf("unknown --opt-in %q: use one of %s", name, strings.Join(slices.Sorted(maps.Keys(imgs)), ", "))}
+				}
 			}
 			svcs, err := flashsale.Services(d, flashsale.RenderOptions{Images: imgs, Secrets: secrets, Observability: observability, Own: own, OwnMySQL: ownMy})
 			if err != nil {
@@ -393,7 +414,20 @@ func ownHostPort(o flashsale.OwnPostgres) string {
 	return net.JoinHostPort(o.Host, strconv.Itoa(int(o.Port)))
 }
 
+// stackHasContainers reports whether the sim's Compose project has any container, running or not.
+func (a *app) stackHasContainers(ctx context.Context, home, sim string, st stack.State) bool {
+	cs, err := a.docker.In(stack.Dir(home, sim)).ComposePs(ctx, st.Project)
+	return err == nil && len(cs) > 0
+}
+
+// sameJSON reports whether two JSON documents hold the same value, whatever their formatting.
+func sameJSON(x, y []byte) bool {
+	var a, b any
+	return json.Unmarshal(x, &a) == nil && json.Unmarshal(y, &b) == nil && reflect.DeepEqual(a, b)
+}
+
 // targetName names a saved stack's target without its password.
+
 func (a *app) targetName(ctx context.Context, st stack.State) string {
 	if st.Target == "k8s" {
 		return "kind cluster " + st.Project

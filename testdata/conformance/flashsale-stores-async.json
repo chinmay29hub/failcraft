@@ -91,6 +91,7 @@
     {
       "name": "p08-nats",
       "preset": "flashsale/presets/08-redis-queue.json",
+      "seed": "0000000000000001",
       "patch": {
         "/boxes/3/script_time/mean_ns": 50000,
         "/boxes/6/broker": {
@@ -113,6 +114,7 @@
     {
       "name": "p08-redis-streams",
       "preset": "flashsale/presets/08-redis-queue.json",
+      "seed": "0000000000000001",
       "patch": {
         "/boxes/3/script_time/mean_ns": 50000,
         "/boxes/6/broker": {
@@ -134,6 +136,7 @@
     {
       "name": "p08-sqs",
       "preset": "flashsale/presets/08-redis-queue.json",
+      "seed": "0000000000000001",
       "patch": {
         "/boxes/3/script_time/mean_ns": 50000,
         "/boxes/6/broker": {

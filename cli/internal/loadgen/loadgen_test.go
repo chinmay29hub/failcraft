@@ -292,6 +292,39 @@ func TestRetriesOnErrorNotOnSoldOut(t *testing.T) {
 	}
 }
 
+func TestThrottledRetryWaitsRetryAfter(t *testing.T) {
+	var calls [3]atomic.Int32
+	srv := newServer(t, func(w http.ResponseWriter, _ *http.Request, buyer int) {
+		if calls[buyer].Add(1) > 1 {
+			okHandler(w, nil, buyer)
+			return
+		}
+		if buyer == 1 {
+			w.Header().Set("Retry-After", "1")
+		}
+		respond(w, 429, `rate limited`)
+	})
+	backoff := uint64(20 * ms)
+	plans := []engine.BuyerPlan{plan(1, 5*ms, backoff), plan(2, 5*ms, backoff)}
+	res, err := Run(context.Background(), plans, cfg(srv.URL), time.Now().Add(20*time.Millisecond), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for buyer, wait := range map[uint32]uint64{1: uint64(time.Second), 2: backoff} {
+		b := byBuyer(res.Ledger, buyer)
+		if len(b) != 2 {
+			t.Fatalf("buyer %d: %d entries, want 2: %+v", buyer, len(b), b)
+		}
+		first, retry := b[0], b[1]
+		if first.Req > retry.Req {
+			first, retry = retry, first
+		}
+		if retry.Kind != engine.KindRetry || retry.IntendedNs != first.DoneNs+wait {
+			t.Errorf("buyer %d retry %+v, want intended first done %d + %d", buyer, retry, first.DoneNs, wait)
+		}
+	}
+}
+
 func TestDoubleClickUsesSameKeyAndNeverRetries(t *testing.T) {
 	srv := newServer(t, func(w http.ResponseWriter, _ *http.Request, _ int) {
 		respond(w, 503, `{"outcome":"error","code":"timeout"}`)
@@ -449,6 +482,8 @@ func TestClassify(t *testing.T) {
 		{409, `{"outcome":"ok"}`, nil, "error", "unexpected_409"},
 		{404, `not found`, nil, "error", "unexpected_404"},
 		{429, ``, nil, "error", "unexpected_429"},
+		{403, `{"outcome":"blocked"}`, nil, "blocked", ""},
+		{403, `<html>403 Forbidden</html>`, nil, "blocked", ""},
 	}
 	for _, c := range cases {
 		t.Run(strconv.Itoa(c.status)+" "+c.body, func(t *testing.T) {

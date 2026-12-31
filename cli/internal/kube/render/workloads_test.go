@@ -107,11 +107,30 @@ func TestCapacityWorkloadsFitQuotaAdmission(t *testing.T) {
 	}
 	normal := find[*appsv1.Deployment](t, ms, "Deployment", "normal").Spec.Template.Spec.Containers[0]
 	attached := find[*appsv1.Deployment](t, ms, "Deployment", "attached").Spec.Template.Spec.Containers[0]
-	if r := normal.Resources.Requests; r.Cpu().MilliValue() != 2000 || r.Memory().Value() != 96<<20 {
+	// A capped service requests one CPU, not its whole cap (see CapRequestMilli).
+	if r := normal.Resources.Requests; r.Cpu().MilliValue() != 1000 || r.Memory().Value() != 96<<20 {
 		t.Fatalf("existing service requests: %v", r)
 	}
 	if r := attached.Resources.Requests; r.Cpu().MilliValue() != 500 || r.Memory().Value() != 1<<20 {
 		t.Fatalf("attached workload requests: %v", r)
 	}
 	find[*corev1.ResourceQuota](t, ms, "ResourceQuota", "failcraft-capacity")
+}
+
+// A box's cpu_cores is a cap (Docker's --cpus): it must not become an 8-CPU reservation that never schedules.
+func TestCappedServiceRequestsOneCPU(t *testing.T) {
+	for _, tc := range []struct {
+		cpus      float64
+		wantLimit int64
+		wantReq   int64
+	}{{8, 8000, 1000}, {0.5, 500, 500}} {
+		ms, err := Render(ns, "flashsale", []stack.Service{{Name: "pg", Image: "image", CPUs: tc.cpus, MemEstimateMiB: 144}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := find[*appsv1.Deployment](t, ms, "Deployment", "pg").Spec.Template.Spec.Containers[0]
+		if c.Resources.Limits.Cpu().MilliValue() != tc.wantLimit || c.Resources.Requests.Cpu().MilliValue() != tc.wantReq || c.Resources.Requests.Memory().Value() != 144<<20 {
+			t.Errorf("cpus %g: limits %v, requests %v", tc.cpus, c.Resources.Limits, c.Resources.Requests)
+		}
+	}
 }

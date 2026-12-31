@@ -170,3 +170,28 @@ func TestProfileRejectsTrailingJSON(t *testing.T) {
 		t.Fatal("accepted a second JSON value")
 	}
 }
+
+func TestResolveByNameTakesTheNewestCalibratedProfile(t *testing.T) {
+	home := t.TempDir()
+	published := readFixture(t, publishedFixture)
+	old := calibratedProfile("cal-a", "2026-01-01T00:00:00Z") // sorts first by id, so only the date can pick cal-z
+	old.Name = "laptop"
+	newer := calibratedProfile("cal-z", "2026-02-01T00:00:00Z")
+	newer.Name = "laptop"
+	clash := calibratedProfile("cal-m", "2026-03-01T00:00:00Z") // its name is another profile's id
+	clash.Name = "cal-a"
+	for _, p := range []engine.Profile{old, newer, clash} {
+		if _, err := Save(home, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p, err := Resolve(home, "laptop", published); err != nil || p.ID != "cal-z" {
+		t.Fatalf("Resolve by name = %q, %v, want cal-z", p.ID, err)
+	}
+	if p, err := Resolve(home, "cal-a", published); err != nil || p.ID != "cal-a" {
+		t.Fatalf("an id must win over a name: %q, %v", p.ID, err)
+	}
+	if _, err := Resolve(home, "desktop", published); err == nil || !strings.Contains(err.Error(), "profile name or id") {
+		t.Fatalf("unknown name error = %v", err)
+	}
+}

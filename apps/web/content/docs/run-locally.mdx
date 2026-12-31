@@ -61,11 +61,11 @@ Not every technology runs on every target. See the [real-mode catalogue](/docs/r
 
 ## Open a real run on the site
 
-Run `failcraft export latest`. In the workspace, open **Runs**, choose **Import file**, and select the exported `.failcraft-run.json.gz` file. Imported real runs are labelled *measured (real)* and can be compared with modelled runs in **Compare**.
+Run `failcraft export latest` (add `--force` to replace a file that already exists). In the workspace, open **Runs**, choose **Import file**, and select the exported `.failcraft-run.json.gz` file. Imported real runs are labelled *measured (real)* and can be compared with modelled runs in **Compare**.
 
 ## Calibrate
 
-`failcraft calibrate` measures the stack that is up, including a stack that uses your own Postgres instance.
+`failcraft calibrate` measures the stack that is up, including a stack that uses your own Postgres instance. It measures Postgres and the network time of one HTTP hop (timed round trips through the load balancer to the checkout's health endpoint, divided by the hops on the way). On a MySQL stack it refuses, so run with the published defaults.
 
 ```bash
 failcraft calibrate
@@ -73,7 +73,7 @@ failcraft calibrate --quick
 failcraft run --profile <id>
 ```
 
-Use `--quick` for fewer samples. The command prints the saved profile’s ID and file path. Import that file in the workspace’s **Calibration** tab and choose **Apply to design** to use its Postgres settings in the model.
+Use `--quick` for fewer samples; it is faster, but its predictions can be worse than the published defaults. Use `--name <name>` to pick the profile later with `failcraft run --profile <name>`. The command prints the saved profile’s ID and file path. Import that file in the workspace’s **Calibration** tab and choose **Apply to design** to use its Postgres settings and HTTP hop time in the model.
 
 ## Run the site from source
 

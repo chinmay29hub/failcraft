@@ -29,7 +29,6 @@ pub(super) struct RetryTiming {
     pub(super) reply_at: usize,
     pub(super) send_at: usize,
     pub(super) age_s: f64,
-    pub(super) abandoned: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -72,19 +71,14 @@ impl DrawRetries {
             });
     }
 
-    pub(super) fn finish_replies(&mut self, k: usize, horizon: usize) -> [f64; 2] {
+    pub(super) fn finish_replies(&mut self, k: usize, horizon: usize) -> f64 {
         let mut retry = 0.0;
-        let mut abandoned = 0.0;
         for reply in self.replies.remove(&k).into_iter().flatten() {
             partition(
                 reply.visit,
                 self.active.get(&reply.visit.origin),
                 |part, active| {
                     if active.is_some_and(|active| active > attempt(part)) {
-                        return;
-                    }
-                    if reply.timing.abandoned {
-                        abandoned += part.mass();
                         return;
                     }
                     retry += part.mass();
@@ -100,7 +94,7 @@ impl DrawRetries {
                 },
             );
         }
-        [retry, abandoned]
+        retry
     }
 
     pub(super) fn take_sends(&mut self, k: usize) -> Option<Sends> {

@@ -285,7 +285,7 @@ func (r Report) Print(w io.Writer) {
 	}
 	_, _ = fmt.Fprintf(w, "services: %s\n", strings.Join(r.Services, ", "))
 	_, _ = fmt.Fprintf(w, "download: %d MiB\n", r.DownloadBytes>>20)
-	_, _ = fmt.Fprintf(w, "RAM estimate: %d MiB\n", r.MemMiB)
+	_, _ = fmt.Fprintf(w, "RAM estimate: %d MiB for the containers (the memory check adds %d MiB of headroom on top)\n", r.MemMiB, HeadroomMiB)
 	_, _ = fmt.Fprintf(w, "CPUs: %.1f\n", r.CPUs)
 }
 

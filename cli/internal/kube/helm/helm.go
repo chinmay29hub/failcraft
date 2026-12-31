@@ -26,6 +26,10 @@ import (
 	"github.com/chinmay29hub/failcraft/cli/internal/kube"
 )
 
+// Helm names the owner of every field it applies after the binary (failcraft-rc4, failcraft.exe, ...), so a renamed
+// or rebuilt binary would conflict with the fields its earlier run owns. One fixed name keeps upgrades working.
+func init() { hkube.ManagedFieldsManager = "failcraft" }
+
 // Runner applies releases, keeping one action.Configuration per namespace.
 type Runner struct {
 	newConfig func(namespace string) (*action.Configuration, error)
@@ -139,6 +143,8 @@ func (r *Runner) Apply(ctx context.Context, rel Release) error {
 		up.WaitStrategy = waitStrategy(rel.Wait)
 		up.Timeout = rel.Timeout
 		up.ResetValues = true // the catalogue's values are the whole truth
+		// failcraft owns every object of its releases; an older binary applied them as another field manager.
+		up.ForceConflicts = true
 		if _, err := up.RunWithContext(ctx, rel.Name, rel.Chart, rel.Values); err != nil {
 			return fmt.Errorf("upgrade %s: %w", rel.Name, err)
 		}

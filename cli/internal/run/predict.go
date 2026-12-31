@@ -31,7 +31,10 @@ var MetricNames = []string{
 func Extract(d flashsale.Design, s engine.RunSummary, buckets []engine.BucketSnapshot, durationMS uint64) ([]Value, error) {
 	var summary struct {
 		Latency engine.HistSummary `json:"latency"`
-		Checks  []struct {
+		Skus    []struct {
+			Confirmed float64 `json:"confirmed"`
+		} `json:"skus"`
+		Checks []struct {
 			ID    string  `json:"id"`
 			Value float64 `json:"value"`
 		} `json:"checks"`
@@ -45,12 +48,13 @@ func Extract(d flashsale.Design, s engine.RunSummary, buckets []engine.BucketSna
 	counts := make(map[string]uint64)
 	stock := make(map[string]struct{})
 	var orders uint64
+	var counted bool
 	var peakQueue, peakConnections float64
 	for _, bucket := range buckets {
 		for id, n := range bucket.Counters {
 			counts[id] += n
 			if strings.HasPrefix(id, "orders_confirmed_total{sku=") {
-				orders += n
+				orders, counted = orders+n, true
 			}
 		}
 		for id := range bucket.Gauges {
@@ -65,12 +69,19 @@ func Extract(d flashsale.Design, s engine.RunSummary, buckets []engine.BucketSna
 	stockIDs := slices.Sorted(maps.Keys(stock))
 	for _, bucket := range buckets {
 		var total float64
+		var seen bool
 		for _, id := range stockIDs {
-			total += bucket.Gauges[id]
+			v, ok := bucket.Gauges[id]
+			total, seen = total+v, seen || ok
 		}
-		if total <= 0.5 {
+		if seen && total <= 0.5 { // a bucket before the first stock sample is not a sell-out
 			sellOut = float64(bucket.EndNs) / 1e9
 			break
+		}
+	}
+	if !counted { // async designs confirm in the worker, which emits no orders_confirmed_total
+		for _, sku := range summary.Skus {
+			orders += uint64(sku.Confirmed)
 		}
 	}
 	outcomes := func(outcome string) float64 {
@@ -163,11 +174,25 @@ func Predict(ctx context.Context, run ModelRun, request []byte, p engine.Profile
 
 	var preds []engine.Prediction
 	var warnings []string
+	// The model resolves an attempt by its client timeout at the latest; a model slower than the
+	// real stack needs that long to count every attempt sent before duration_ms, as the real run does.
+	drain := max(drainMS(measured.Buckets, req.DurationMS), scenarioTimeoutMS(req.Params))
 	for _, candidate := range []struct{ mode, warning string }{
 		{"exact", "exact prediction failed: "}, {"flow", "flow prediction skipped: "},
 	} {
 		req.Engine = candidate.mode
+		req.Options.DrainMS = 0 // the flow engine has no drain
+		if candidate.mode == "exact" {
+			req.Options.DrainMS = drain
+		}
 		pred, err := predictOne(ctx, run, req, d, actual)
+		if err != nil && req.Options.DrainMS > 0 { // e.g. a long drain over the model's attempt budget
+			req.Options.DrainMS = 0
+			pred, err = predictOne(ctx, run, req, d, actual)
+			if err == nil {
+				warnings = append(warnings, "exact prediction ran without the drain past --duration-ms, so it can undercount")
+			}
+		}
 		if err != nil {
 			warnings = append(warnings, candidate.warning+err.Error())
 			continue
@@ -175,6 +200,37 @@ func Predict(ctx context.Context, run ModelRun, request []byte, p engine.Profile
 		preds = append(preds, pred)
 	}
 	return preds, warnings
+}
+
+// drainMS is how long the real run kept completing requests after duration_ms: up to the end of
+// its last bucket with any count. The model drains as long, so both sides count the same requests.
+func drainMS(buckets []engine.BucketSnapshot, durationMS uint64) uint64 {
+	var lastNs uint64
+	for _, b := range buckets {
+		for _, n := range b.Counters {
+			if n > 0 {
+				lastNs = max(lastNs, b.EndNs)
+				break
+			}
+		}
+	}
+	if endMS := (lastNs + 999_999) / 1_000_000; endMS > durationMS {
+		return endMS - durationMS
+	}
+	return 0
+}
+
+// scenarioTimeoutMS is the buyers' client timeout (buyers.timeout_ms), or 0 if the request has none.
+func scenarioTimeoutMS(params json.RawMessage) uint64 {
+	var p struct {
+		Scenario struct {
+			Buyers struct {
+				TimeoutMS uint64 `json:"timeout_ms"`
+			} `json:"buyers"`
+		} `json:"scenario"`
+	}
+	_ = json.Unmarshal(params, &p)
+	return p.Scenario.Buyers.TimeoutMS
 }
 
 func applyPredictionProfile(request []byte, p engine.Profile) (engine.RunRequest, flashsale.Design, error) {

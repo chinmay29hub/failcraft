@@ -1,8 +1,8 @@
 mod common;
 
 use common::{
-    Run, k8s, mesh, push_box, push_link, request, run, scenario, set, summary, tiny, with_chaos,
-    with_deployment, with_gateway, with_mesh,
+    Run, k8s, mesh, preset, push_box, push_link, request, run, run_flow, scenario, set, summary,
+    tiny, with_chaos, with_deployment, with_gateway, with_mesh,
 };
 use failcraft_schema::CheckId;
 use serde_json::{Value, json};
@@ -46,6 +46,87 @@ fn sidecar_limit_overflows() {
         r.counters[r#"errors_total{box="checkout",code="overflow"}"#],
         overflow
     );
+}
+
+/// Envoy's circuit-breaker overflow is a local 503: its router never retries it and outlier
+/// detection never sees it, so the lone pod stays in and no mesh retry is spent.
+#[test]
+fn sidecar_overflow_is_neither_retried_nor_ejected() {
+    let r = simulate(meshed(1, mesh(1, 0, 2, 0), true), 50, 1000, 1);
+    assert!(r.counters[r#"mesh_overflow_total{box="mesh"}"#] > 5);
+    assert_eq!(r.counters.get(r#"mesh_retries_total{box="mesh"}"#), None);
+    assert_eq!(r.counters.get(r#"mesh_ejections_total{box="mesh"}"#), None);
+    assert_eq!(
+        r.counters
+            .get(r#"errors_total{box="checkout",code="no_endpoints"}"#),
+        None
+    );
+}
+
+/// A proxy 503 (overflow, or no endpoint once the only pod is ejected after resets) crosses the
+/// client entry and the mesh proxy (1 ms of network each) and the proxy's 100 µs
+/// `cpu_per_request` at a 1000m limit, but not the checkout (2 ms `app_time`).
+#[test]
+fn proxy_rejection_pays_the_proxy_hop() {
+    let cases = [
+        (meshed(1, mesh(1, 0, 0, 0), true), "overflow"),
+        (
+            reset(meshed(1, mesh(64, 64, 0, 0), true), "checkout"),
+            "no_endpoints",
+        ),
+    ];
+    for (d, code) in cases {
+        let r = simulate(d, 50, 1000, 1);
+        let c = r.engine.model().outcome_counts();
+        let id = format!(r#"errors_total{{box="checkout",code="{code}"}}"#);
+        assert!(r.counters[&id] * 2 > c.ok + c.error + c.sold_out, "{code}");
+        let p50 = summary(&r).latency.p50_ns;
+        assert!((2_100_000..4_000_000).contains(&p50), "{code} p50 {p50}");
+    }
+    let mut req = request(
+        meshed(1, mesh(1, 0, 0, 0), true),
+        scenario(50, 1000, 1),
+        "000000000000002a",
+        60_000,
+    );
+    req.engine = failcraft_schema::EngineKind::Flow;
+    let p50 = run_flow(&req).summary.sim_summary["latency"]["p50_ns"]
+        .as_u64()
+        .unwrap();
+    assert!((2_100_000..4_000_000).contains(&p50), "flow p50 {p50}");
+}
+
+/// Preset 17 under the saved kind run's spike: Flow's sidecar-overflow errors come back after
+/// the gateway tries before them, not after one proxy hop (4 ms), and not after mesh tries,
+/// which Envoy never spends on its own overflow (Exact p50 ~0.37 s, the real run 0.57 s).
+#[test]
+fn flow_overflow_errors_pay_the_retry_chain() {
+    let traffic = json!({
+        "skus": [{"id": "sku-0", "stock": 500, "per_user_limit": 1}],
+        "buyers": {
+            "count": 2000, "arrival": {"kind": "spike", "window_ms": 2000},
+            "double_click_prob": 0.05,
+            "double_click_delay": {"kind": "uniform", "min_ns": 50_000_000, "max_ns": 300_000_000},
+            "think_time": {"kind": "constant", "ns": 0},
+            "retry": {"max_attempts": 3, "backoff": {"kind": "full_jitter", "base_ms": 200, "cap_ms": 2000}},
+            "timeout_ms": 10000
+        },
+        "payment_window_ms": 900000
+    });
+    let mut req = request(
+        preset("17-k8s-retry-amplification"),
+        traffic,
+        "000000000000002a",
+        10_000,
+    );
+    req.engine = failcraft_schema::EngineKind::Flow;
+    let flow = run_flow(&req);
+    let total = flow.counters[r#"requests_total{box="buyers",outcome="error"}"#];
+    assert!(total > 1000, "errors {total}");
+    let p50 = flow.summary.sim_summary["latency"]["p50_ns"]
+        .as_u64()
+        .unwrap();
+    assert!((250_000_000..500_000_000).contains(&p50), "flow p50 {p50}");
 }
 
 #[test]

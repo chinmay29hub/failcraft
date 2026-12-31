@@ -731,3 +731,18 @@ func TestKubeAsyncEndpoints(t *testing.T) {
 		t.Fatalf("async %+v jobs %+v err %v", async, jobs, err)
 	}
 }
+
+// list reads a k8s stack's state from its pods: Compose has no containers for it.
+func TestListReportsAKubeStackFromItsPods(t *testing.T) {
+	e := newKubeEnv(t)
+	if err := stack.SaveState(e.home, stack.State{Sim: "flashsale", DesignID: "11-k8s-hpa-spike", Project: "failcraft-flashsale", Target: "k8s",
+		Kube: &stack.KubeState{Cluster: "failcraft-flashsale", Namespace: "failcraft-flashsale", Profile: "lean"}}); err != nil {
+		t.Fatal(err)
+	}
+	if code := run([]string{"list"}, e.a); code != 0 {
+		t.Fatalf("exit %d, stderr %s", code, e.errOut)
+	}
+	if out := e.out.String(); !strings.Contains(out, "design 11-k8s-hpa-spike on kind cluster failcraft-flashsale") || strings.Contains(out, "data kept; run `failcraft up flashsale` to start it") {
+		t.Fatalf("stack line:\n%s", out)
+	}
+}

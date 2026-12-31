@@ -1,1 +1,12 @@
-{ "engines": [] }
+{
+  "engines": [
+    {
+      "version": "0.1.0",
+      "base": "https://github.com/chinmay29hub/failcraft/releases/download/v0.1.0/",
+      "sha256": {
+        "worker.js": "48d2685aaa3b62874b826681aacfdb5e21a7de8e2073647a2278c4f769fa417b",
+        "failcraft_engine_wasm_bg.wasm": "265a78c84ecb069dae37233cbbf1b0519ec42d72174bcf98757277d09f5606c4"
+      }
+    }
+  ]
+}

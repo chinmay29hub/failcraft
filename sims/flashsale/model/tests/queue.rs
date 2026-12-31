@@ -31,7 +31,8 @@ fn buyers_hear_ok_before_their_order_exists() {
         scenario(20, 20, 1000),
         60_000,
     ));
-    assert!(s.latency.p50_ns < 5_000_000); // under one process_time
+    // under one process_time past the 1 ms client entry hop
+    assert!(s.latency.p50_ns < 6_000_000, "{}", s.latency.p50_ns);
 }
 
 #[test]

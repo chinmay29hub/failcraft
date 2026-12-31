@@ -212,17 +212,21 @@ impl FlashSale {
             self.compensate(ctx, a, TxnKind::Restore);
             return;
         }
+        let paused = self.faults.pause_left(pay_box, now);
         let extra = self.faults.extra_ns(pay_box, now);
         let latency = raw_latency.saturating_add(delay).saturating_add(extra);
+        let drain = self.sends_end_ns != u64::MAX;
         let failed = u_decline < cfg.fail_prob;
         self.attempts[a as usize].pay_failed = failed;
-        if latency <= deadline {
-            ctx.schedule_in(latency, Event::PaymentDone { attempt: a });
+        let done = if latency <= deadline {
+            Some(Event::PaymentDone { attempt: a })
         } else {
             ctx.schedule_in(deadline, Event::PaymentDeadline { attempt: a });
-            if !failed {
-                ctx.schedule_in(latency, Event::LateCapture { order });
-            }
+            (!failed).then_some(Event::LateCapture { order })
+        };
+        if let Some(ev) = done {
+            ctx.schedule_in(latency, ev);
+            self.faults.hold(drain, ev, now, latency, paused);
         }
     }
 
@@ -404,15 +408,19 @@ impl FlashSale {
             self.retry_after(ctx, p, 0, PayResult::Failed);
             return;
         }
+        let paused = self.faults.pause_left(pay_box, now);
         let extra = self.faults.extra_ns(pay_box, now);
         let latency = raw_latency.saturating_add(delay).saturating_add(extra);
+        let drain = self.sends_end_ns != u64::MAX;
         let pm = &mut self.payments[p as usize];
         pm.draws = draws;
         // A later attempt can see this provider request still running, but it cannot
         // change when the original provider call crossed a fault.
         pm.provider_started_ns = now;
         pm.waiting = latency <= deadline;
-        ctx.schedule_in(latency, Event::PayDone { payment: p, n });
+        let ev = Event::PayDone { payment: p, n };
+        ctx.schedule_in(latency, ev);
+        self.faults.hold(drain, ev, now, latency, paused);
         if latency > deadline {
             self.retry_after(ctx, p, deadline, PayResult::Unknown);
         }

@@ -365,6 +365,16 @@
       "description": "RFC 3339 timestamp.",
       "type": "string"
     },
+    "http_hop_ns": {
+      "description": "Network round trip of one HTTP hop, in ns; absent (profiles saved before it) is 1 ms.",
+      "format": "uint64",
+      "maximum": 1000000000,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "id": {
       "type": "string"
     },

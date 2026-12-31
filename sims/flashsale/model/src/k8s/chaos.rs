@@ -38,6 +38,15 @@ impl FlashSale {
         }
     }
 
+    /// A drain's fault cut (`cut_faults`): every chaos window still open closes.
+    pub(crate) fn cut_chaos(&mut self, ctx: &mut Ctx<Event>) {
+        for i in 0..self.topo.k8s.chaos.len() {
+            if self.k8s.as_ref().is_some_and(|k| k.chaos[i].active) {
+                self.chaos_end(ctx, i);
+            }
+        }
+    }
+
     pub(crate) fn chaos_start(&mut self, ctx: &mut Ctx<Event>, ix: usize) {
         let fault = self.topo.k8s.chaos[ix].1.fault.clone();
         match fault {

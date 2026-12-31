@@ -114,6 +114,30 @@ func TestExtractFromModelRun(t *testing.T) {
 	}
 }
 
+func TestExtractFromAsyncRealRun(t *testing.T) {
+	_, d, _ := testPredictionInput(t, "8", 1000)
+	// a real async-order run: the worker confirms orders without an orders_confirmed_total counter,
+	// and the first bucket closes before the first stock sample
+	s := engine.RunSummary{SimSummary: json.RawMessage(`{"skus":[{"confirmed":496}],"checks":[]}`)}
+	stock := `stock_true{sku="sku-0"}`
+	buckets := []engine.BucketSnapshot{
+		{EndNs: 100e6, Gauges: map[string]float64{}},
+		{EndNs: 200e6, Gauges: map[string]float64{stock: 261}},
+		{EndNs: 300e6, Gauges: map[string]float64{stock: 0}},
+	}
+	values, err := Extract(d, s, buckets, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]float64)
+	for _, v := range values {
+		got[v.Metric] = v.V
+	}
+	if got["orders_confirmed"] != 496 || got["sell_out_s"] != 0.3 {
+		t.Fatalf("orders_confirmed = %v, sell_out_s = %v; want 496, 0.3", got["orders_confirmed"], got["sell_out_s"])
+	}
+}
+
 func TestPredictIsDeterministic(t *testing.T) {
 	req, _, p := testPredictionInput(t, "4", 1000)
 	e := testEngine(t)
@@ -200,5 +224,66 @@ func TestPredictExactFailureKeepsRun(t *testing.T) {
 	}
 	if len(updates) != 1 || !strings.Contains(string(updates[0]), `"type":"done"`) {
 		t.Fatalf("unexpected updates %s", updates)
+	}
+}
+
+// The real run keeps completing requests after duration_ms; the exact model drains as long, the flow model cannot.
+func TestPredictDrainsExactToTheLastMeasuredBucket(t *testing.T) {
+	req, _, p := testPredictionInput(t, "4", 3000)
+	drains := map[string]uint64{}
+	run := func(_ context.Context, raw []byte) (engine.RunSummary, []json.RawMessage, error) {
+		var in engine.RunRequest
+		if err := json.Unmarshal(raw, &in); err != nil {
+			t.Fatal(err)
+		}
+		if in.DurationMS != 3000 {
+			t.Errorf("%s: duration_ms %d, want 3000", in.Engine, in.DurationMS)
+		}
+		drains[in.Engine] = in.Options.DrainMS
+		return engine.RunSummary{SimSummary: json.RawMessage(`{}`)}, nil, nil
+	}
+	measured := engine.RunFile{Summary: engine.RunSummary{SimSummary: json.RawMessage(`{}`)}, Buckets: []engine.BucketSnapshot{
+		{EndNs: 100_000_000, Counters: map[string]uint64{"x": 1}},
+		{EndNs: 9_650_000_001, Counters: map[string]uint64{"x": 2}},
+		{EndNs: 20_000_000_000, Counters: map[string]uint64{"x": 0}}, // settle time with nothing counted
+	}}
+	var in engine.RunRequest
+	if err := json.Unmarshal(req, &in); err != nil {
+		t.Fatal(err)
+	}
+	timeout := scenarioTimeoutMS(in.Params)
+	if timeout == 0 || drainMS(measured.Buckets, 3000) != 6651 {
+		t.Fatalf("timeout %d, measured drain %d", timeout, drainMS(measured.Buckets, 3000))
+	}
+	if _, warnings := Predict(t.Context(), run, req, p, measured); len(warnings) != 0 || drains["exact"] != max(6651, timeout) || drains["flow"] != 0 {
+		t.Fatalf("drains %v, warnings %v", drains, warnings)
+	}
+	if got := scenarioTimeoutMS(json.RawMessage(`{"scenario":{"buyers":{"timeout_ms":12000}}}`)); got != 12000 {
+		t.Fatalf("timeout %d, want 12000", got)
+	}
+	if got := drainMS(measured.Buckets[:1], 3000); got != 0 {
+		t.Fatalf("a run that ended before duration_ms drains %d ms", got)
+	}
+}
+
+// A drain the model cannot take (say over its attempt budget) falls back to no drain, with a warning.
+func TestPredictFallsBackWithoutTheDrain(t *testing.T) {
+	req, _, p := testPredictionInput(t, "4", 3000)
+	run := func(_ context.Context, raw []byte) (engine.RunSummary, []json.RawMessage, error) {
+		var in engine.RunRequest
+		if err := json.Unmarshal(raw, &in); err != nil {
+			t.Fatal(err)
+		}
+		if in.Options.DrainMS > 0 {
+			return engine.RunSummary{}, nil, errors.New("design: probes and retries exceed the attempt budget")
+		}
+		return engine.RunSummary{SimSummary: json.RawMessage(`{}`)}, nil, nil
+	}
+	measured := engine.RunFile{Summary: engine.RunSummary{SimSummary: json.RawMessage(`{}`)}, Buckets: []engine.BucketSnapshot{
+		{EndNs: 5_000_000_000, Counters: map[string]uint64{"x": 1}},
+	}}
+	preds, warnings := Predict(t.Context(), run, req, p, measured)
+	if len(preds) != 2 || len(warnings) != 1 || !strings.Contains(warnings[0], "without the drain") {
+		t.Fatalf("predictions %+v, warnings %v", preds, warnings)
 	}
 }

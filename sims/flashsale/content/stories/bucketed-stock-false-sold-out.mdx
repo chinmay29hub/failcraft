@@ -33,10 +33,10 @@ The usual remedies are to probe more than one bucket before giving up, to rebala
 Run `07-bucketed` on the default scenario: 2,000 buyers for 500 units, seed 42, 8 buckets with 1 probe. The engine run gave:
 
 - Oversold: 0, and all 500 units were confirmed by the end.
-- Undersold (false sold-out): 84 buyers were rejected as sold out while another bucket still held stock. The check fails.
-- Buyer latency: median 3.52 s, p99 3.91 s. Fairness 95.4 percent.
+- Undersold (false sold-out): 85 buyers were rejected as sold out while another bucket still held stock. The check fails.
+- Buyer latency: median 4.08 s, p99 4.19 s. Fairness 95.6 percent.
 
-Open the undersold check to see the witness pairs: a read of an empty bucket, then a "sold out" rejection. Raise `probes` and the failures shrink: 84 with 1 probe, 16 with 2, 4 with 4, at nearly the same latency. Compare against `04-conditional-update` on the same buyers, which has 0 false sold-outs.
+Open the undersold check to see the witness pairs: a read of an empty bucket, then a "sold out" rejection. Raise `probes` and the failures shrink: 85 with 1 probe, 16 with 2, 4 with 4, at nearly the same latency. Compare against `04-conditional-update` on the same buyers, which has 0 false sold-outs.
 
 ## Sources
 

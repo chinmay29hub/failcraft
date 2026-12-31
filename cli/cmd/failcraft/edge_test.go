@@ -74,7 +74,11 @@ func TestRunRefusesBadScenarioAndFlags(t *testing.T) {
 	} {
 		e.errOut.Reset()
 		argv := append([]string{"run"}, strings.Fields(strings.ReplaceAll(args, "''", "x!"))...)
-		if code := run(argv, e.a); code != 1 || !strings.Contains(e.errOut.String(), want) {
+		wantCode := 2 // a bad flag
+		if strings.HasPrefix(args, "--scenario") {
+			wantCode = 1
+		}
+		if code := run(argv, e.a); code != wantCode || !strings.Contains(e.errOut.String(), want) {
 			t.Errorf("%s: exit %d, stderr %.300s, want %q", args, code, e.errOut, want)
 		}
 	}
@@ -88,7 +92,7 @@ func TestUIPortOutOfRangeIsRefusedBeforeStartingAnything(t *testing.T) {
 		e := newLifeEnv(t)
 		for _, argv := range [][]string{{"up", "flashsale", "--yes", "--no-ui", "--ui-port", port}, {"ui", "--ui-port", port}} {
 			e.errOut.Reset()
-			if code := run(argv, e.a); code != 1 || !strings.Contains(e.errOut.String(), "invalid --ui-port "+port) {
+			if code := run(argv, e.a); code != 2 || !strings.Contains(e.errOut.String(), "invalid --ui-port "+port) {
 				t.Errorf("%v: exit %d, stderr %s", argv, code, e.errOut)
 			}
 		}
@@ -159,6 +163,71 @@ func TestExportToAnUnwritablePathFailsClearly(t *testing.T) {
 		e.errOut.Reset()
 		if code := run([]string{"export", "latest", "-o", out}, e.a); code != 1 || !strings.Contains(e.errOut.String(), "r.gz") {
 			t.Errorf("%s: exit %d, stderr %q", out, code, e.errOut)
+		}
+	}
+}
+
+func TestExportRefusesToOverwriteUnlessForced(t *testing.T) {
+	e := newLifeEnv(t)
+	rf := engine.RunFile{SchemaVersion: 1, Mode: "real", Request: engine.RunRequest{Seed: "000000000000002a"},
+		Summary: engine.RunSummary{SimSummary: json.RawMessage(`{"checks":[]}`)}}
+	if _, err := realrun.Save(e.home, rf, nil, "01-naive-rmw"); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	out := filepath.Join(dir, "r.gz")
+	if err := os.WriteFile(out, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	targets := []string{out}
+	link := filepath.Join(dir, "link.gz")
+	if err := os.Symlink(out, link); err == nil {
+		targets = append(targets, link)
+	} else if runtime.GOOS != "windows" { // Windows needs a privilege for symlinks
+		t.Fatal(err)
+	}
+	for _, target := range targets {
+		e.errOut.Reset()
+		if code := run([]string{"export", "latest", "-o", target}, e.a); code != 1 || !strings.Contains(e.errOut.String(), "--force") {
+			t.Errorf("%s: exit %d, stderr %q", target, code, e.errOut)
+		}
+	}
+	if b, _ := os.ReadFile(out); string(b) != "keep" {
+		t.Errorf("the existing file was overwritten: %q", b)
+	}
+	if len(targets) == 2 { // --force replaces the link itself and leaves the file it points to alone
+		if code := run([]string{"export", "latest", "-o", link, "--force"}, e.a); code != 0 {
+			t.Errorf("--force on a link: exit %d, stderr %q", code, e.errOut)
+		}
+		if b, _ := os.ReadFile(out); string(b) != "keep" {
+			t.Errorf("--force wrote through the link: %q", b)
+		}
+		if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+			t.Errorf("the link was not replaced by a file: %v, %v", fi, err)
+		}
+	}
+	if code := run([]string{"export", "latest", "-o", out, "--force"}, e.a); code != 0 {
+		t.Errorf("--force: exit %d, stderr %q", code, e.errOut)
+	}
+	if b, _ := os.ReadFile(out); len(b) < 2 || b[0] != 0x1f || b[1] != 0x8b {
+		t.Errorf("--force did not write the gzip export: %q", b)
+	}
+	e.errOut.Reset()
+	if code := run([]string{"export", "latest", "-o", dir, "--force"}, e.a); code != 2 || !strings.Contains(e.errOut.String(), "is a directory") {
+		t.Errorf("directory: exit %d, stderr %q", code, e.errOut)
+	}
+	if dirLink := filepath.Join(t.TempDir(), "dirlink"); os.Symlink(dir, dirLink) == nil { // --force replaces a link to a directory too
+		if code := run([]string{"export", "latest", "-o", dirLink, "--force"}, e.a); code != 0 {
+			t.Errorf("--force on a link to a directory: exit %d, stderr %q", code, e.errOut)
+		}
+		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+			t.Errorf("the directory behind the link changed: %v, %v", fi, err)
+		}
+	}
+	if runtime.GOOS != "windows" { // a device or pipe is streamed into, and the path is not printed into the stream
+		e.out.Reset()
+		if code := run([]string{"export", "latest", "-o", os.DevNull}, e.a); code != 0 || e.out.Len() != 0 {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", os.DevNull, code, e.out, e.errOut)
 		}
 	}
 }

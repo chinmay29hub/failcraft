@@ -216,3 +216,53 @@ fn sql_designs_register_no_drift_gauge() {
             .all(|b| !b.gauges.keys().any(|k| k.starts_with("stock_drift")))
     );
 }
+
+#[test]
+/// The real kv checkout spends app_time before the Lua reservation on every request, sold-out
+/// ones included (checkout/kv.go `Reserve`): 20 ms more app_time is 20 ms more latency, in both
+/// engines, whether the buyers win (stock 100) or are mostly refused (stock 1).
+fn kv_checkout_charges_app_time_before_the_reservation() {
+    let p50 = |app_ns: u64, stock: u64, engine: failcraft_schema::EngineKind| {
+        let mut checkout = checkout_box("checkout");
+        checkout["app_time"] = json!({"kind": "constant", "ns": app_ns});
+        let d = design(
+            vec![
+                buyers(),
+                checkout,
+                kv_stock("valkey", lua(), None),
+                pg_box(
+                    "db",
+                    json!({"kind": "conditional_update"}),
+                    "read_committed",
+                ),
+            ],
+            &[
+                ("buyers", "checkout", "http"),
+                ("checkout", "kv", "stock_store"),
+                ("checkout", "db", "order_store"),
+            ],
+        );
+        // 50 buyers over 10 s never queue for a thread
+        let mut req = request(d, scenario(50, stock, 10_000), "000000000000002a", 20_000);
+        req.engine = engine;
+        let sim = if engine == failcraft_schema::EngineKind::Exact {
+            run(&req).summary.sim_summary
+        } else {
+            run_flow(&req).summary.sim_summary
+        };
+        let sim: failcraft_schema::FlashSaleSummary = serde_json::from_value(sim).unwrap();
+        sim.latency.p50_ns as f64 / 1e6
+    };
+    for engine in [
+        failcraft_schema::EngineKind::Exact,
+        failcraft_schema::EngineKind::Flow,
+    ] {
+        for stock in [100, 1] {
+            let delta = p50(22_000_000, stock, engine) - p50(2_000_000, stock, engine);
+            assert!(
+                (delta - 20.0).abs() < 1.0,
+                "{engine:?}, stock {stock}: +{delta} ms"
+            );
+        }
+    }
+}

@@ -188,7 +188,11 @@ func (r *runner) buyer(p *engine.BuyerPlan, body []byte, session *gateSession) {
 			if int(n) >= len(p.RetryBackoffNs) {
 				return
 			}
-			intended, kind = e.DoneNs+p.RetryBackoffNs[n], engine.KindRetry
+			wait := p.RetryBackoffNs[n]
+			if response.retryAfterNs > 0 {
+				wait = response.retryAfterNs // a limiter's Retry-After replaces the backoff, as the model's D4
+			}
+			intended, kind = e.DoneNs+wait, engine.KindRetry
 			n++
 		default:
 			return
@@ -232,7 +236,7 @@ func (r *runner) send(p *engine.BuyerPlan, body []byte, session *gateSession, at
 	r.res.MaxLag = max(r.res.MaxLag, lag)
 	r.mu.Unlock()
 
-	status, resp, err := r.post(p, req, attempt, body, session)
+	status, resp, retryAfter, err := r.post(p, req, attempt, body, session)
 	done := time.Since(r.t0)
 	if r.ctx.Err() != nil {
 		return e, rep, false // the run failed or was cancelled: no partial ledger
@@ -244,6 +248,10 @@ func (r *runner) send(p *engine.BuyerPlan, body []byte, session *gateSession, at
 	}
 	if json.Unmarshal(resp, &rep) != nil {
 		rep = reply{}
+	}
+	// shortcut: the HTTP-date form is ignored; every rendered limiter sends whole seconds
+	if s, perr := strconv.ParseUint(retryAfter, 10, 32); status == http.StatusTooManyRequests && perr == nil {
+		rep.retryAfterNs = s * uint64(time.Second)
 	}
 	e.Outcome, e.Code = classify(status, rep, err)
 	if rep.OrderID != 0 {
@@ -266,14 +274,14 @@ func (r *runner) send(p *engine.BuyerPlan, body []byte, session *gateSession, at
 }
 
 // post sends one checkout request. A transport or body-read error comes back with status 0.
-func (r *runner) post(p *engine.BuyerPlan, req uint64, attempt uint32, body []byte, session *gateSession) (int, []byte, error) {
+func (r *runner) post(p *engine.BuyerPlan, req uint64, attempt uint32, body []byte, session *gateSession) (status int, respBody []byte, retryAfter string, err error) {
 	endpoint := r.endpoint
 	if p.Direct {
 		endpoint = r.origin
 	}
 	hr, err := http.NewRequestWithContext(r.ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, "", err
 	}
 	hr.Header.Set("Idempotency-Key", p.Key)
 	hr.Header.Set("X-Request-Id", strconv.FormatUint(req, 10))
@@ -288,15 +296,15 @@ func (r *runner) post(p *engine.BuyerPlan, req uint64, attempt uint32, body []by
 	session.attach(hr)
 	resp, err := r.client.Do(hr)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	session.update(resp)
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, "", err
 	}
-	return resp.StatusCode, b, nil
+	return resp.StatusCode, b, resp.Header.Get("Retry-After"), nil
 }
 
 func sleepUntil(ctx context.Context, t time.Time) error {

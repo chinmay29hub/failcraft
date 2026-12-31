@@ -1,10 +1,10 @@
 {
   "cases": [
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 60000,
       "name": "flow-preset-01-naive-rmw-seed42",
-      "output_hash": "9b5eb8c13155dd54",
+      "output_hash": "850d0a7d048fa82f",
       "request": {
         "duration_ms": 60000,
         "engine": "flow",
@@ -141,13 +141,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "6c5ca0e8f0c56ca5"
+      "result_hash": "9aa63d832768b908"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 60000,
       "name": "flow-preset-02-select-for-update-seed42",
-      "output_hash": "a9ba432323650e06",
+      "output_hash": "743720447982251b",
       "request": {
         "duration_ms": 60000,
         "engine": "flow",
@@ -284,13 +284,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "3f5dc9fbc8211222"
+      "result_hash": "2a7daaaf4fba5384"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 60000,
       "name": "flow-preset-03-optimistic-retry-seed42",
-      "output_hash": "c7351cf8bf9a5afc",
+      "output_hash": "0ba50077062ceec8",
       "request": {
         "duration_ms": 60000,
         "engine": "flow",
@@ -428,13 +428,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "73807950739d4f2b"
+      "result_hash": "a72d22306dc59b82"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 60000,
       "name": "flow-preset-04-conditional-update-seed42",
-      "output_hash": "493181608ba75aeb",
+      "output_hash": "4607edf3e66b0cbc",
       "request": {
         "duration_ms": 60000,
         "engine": "flow",
@@ -571,13 +571,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "93ee885adfa7ab12"
+      "result_hash": "84fde3ca54b26a96"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 60000,
       "name": "flow-preset-05-group-commit-seed42",
-      "output_hash": "0fbdda7b8db81f2a",
+      "output_hash": "171f4bcf422eb10d",
       "request": {
         "duration_ms": 60000,
         "engine": "flow",
@@ -716,13 +716,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "0faccb21fae1732d"
+      "result_hash": "4c2c760d64a3a9ae"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 60000,
       "name": "flow-preset-06-row-per-unit-seed42",
-      "output_hash": "af063a548ff5bf57",
+      "output_hash": "81246de03e6627ca",
       "request": {
         "duration_ms": 60000,
         "engine": "flow",
@@ -876,13 +876,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "431c1b66d1dba67e"
+      "result_hash": "6a1c0e7bfb06e215"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 60000,
       "name": "flow-preset-07-bucketed-seed42",
-      "output_hash": "e043714efb21fd11",
+      "output_hash": "36760f8cefad9728",
       "request": {
         "duration_ms": 60000,
         "engine": "flow",
@@ -1021,13 +1021,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "9055bef79601c2eb"
+      "result_hash": "330c55ee79c87fdd"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 60000,
       "name": "flow-preset-08-redis-queue-seed42",
-      "output_hash": "6dd00bc82bca3e10",
+      "output_hash": "798459a68a73203c",
       "request": {
         "duration_ms": 60000,
         "engine": "flow",
@@ -1099,7 +1099,7 @@
                   "kind": "exponential",
                   "mean_ns": 1000000
                 },
-                "cpu_cores": 4,
+                "cpu_cores": 8,
                 "id": "pg",
                 "isolation": "read_committed",
                 "kind": "postgres",
@@ -1312,13 +1312,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "eeba90e40ffa1eba"
+      "result_hash": "c171c7c7ad5992e3"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 60000,
       "name": "flow-preset-09-waiting-room-seed42",
-      "output_hash": "72a16fe9c8248d93",
+      "output_hash": "d369d0a99a856691",
       "request": {
         "duration_ms": 60000,
         "engine": "flow",
@@ -1518,13 +1518,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "c60ee711b62a4ef8"
+      "result_hash": "3dd67126bf224378"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 60000,
       "name": "flow-preset-10-lottery-seed42",
-      "output_hash": "6cb323e9c9165722",
+      "output_hash": "2721829cd17e8bae",
       "request": {
         "duration_ms": 60000,
         "engine": "flow",
@@ -1750,13 +1750,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "82708b515cca8dd4"
+      "result_hash": "4cf8727a32ae36d8"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 120000,
       "name": "flow-preset-11-k8s-hpa-spike-seed42",
-      "output_hash": "5cdc9b9855229a2d",
+      "output_hash": "d1453bac647fc0a0",
       "request": {
         "duration_ms": 240000,
         "engine": "flow",
@@ -1923,13 +1923,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "f057a2d7670c10e0"
+      "result_hash": "0f589d1ea62bda66"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 120000,
       "name": "flow-preset-12-k8s-rolling-headroom-seed42",
-      "output_hash": "8b9e9ee5abb7bd29",
+      "output_hash": "7ba0cdc568e479d1",
       "request": {
         "duration_ms": 120000,
         "engine": "flow",
@@ -2083,13 +2083,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "d26bd3cbf2f2aac1"
+      "result_hash": "82cba875de63adf2"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 120000,
       "name": "flow-preset-13-k8s-sidecar-limit-seed42",
-      "output_hash": "2a2017557ad06584",
+      "output_hash": "0584cea0c71e15c0",
       "request": {
         "duration_ms": 120000,
         "engine": "flow",
@@ -2289,13 +2289,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "46be4a08085f666d"
+      "result_hash": "9f6e3efd0bd5775c"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 60000,
       "name": "flow-preset-14-k8s-replica-connections-seed42",
-      "output_hash": "a9f3665d7b147c54",
+      "output_hash": "5eea6970d302e11c",
       "request": {
         "duration_ms": 60000,
         "engine": "flow",
@@ -2462,13 +2462,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "8845953edccab45a"
+      "result_hash": "aab1886ebec661ee"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 120000,
       "name": "flow-preset-15-k8s-deploy-smaller-seed42",
-      "output_hash": "a9dea80c20800053",
+      "output_hash": "7381c2de4c7556d2",
       "request": {
         "duration_ms": 120000,
         "engine": "flow",
@@ -2622,13 +2622,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "6a8f62fd641f522c"
+      "result_hash": "116f594835b02782"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 150000,
       "name": "flow-preset-16-k8s-liveness-db-seed42",
-      "output_hash": "c1524ee1d6b6cccc",
+      "output_hash": "8f2f1adc7a1c0a00",
       "request": {
         "duration_ms": 150000,
         "engine": "flow",
@@ -2825,13 +2825,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "a324d2a2f82236ca"
+      "result_hash": "32f33b9c7badc4be"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 90000,
       "name": "flow-preset-17-k8s-retry-amplification-seed42",
-      "output_hash": "30a1f55fbaafabf5",
+      "output_hash": "db4993eb045f9ad3",
       "request": {
         "duration_ms": 90000,
         "engine": "flow",
@@ -3045,13 +3045,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "cee0ec846f5c6346"
+      "result_hash": "afac777f6ecc6e59"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 60000,
       "name": "flow-preset-01-naive-rmw-rr-seed42",
-      "output_hash": "1f4c078f0fba40fd",
+      "output_hash": "0b11e804c4d2c67d",
       "request": {
         "duration_ms": 60000,
         "engine": "flow",
@@ -3188,13 +3188,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "aca299c8e22c939e"
+      "result_hash": "df15a035a63302bf"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 60000,
       "name": "flow-order-saga-seed42",
-      "output_hash": "8c905c2540e2fe0d",
+      "output_hash": "e6626a74975f4b3f",
       "request": {
         "duration_ms": 60000,
         "engine": "flow",
@@ -3348,7 +3348,7 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "5bca92fac0113de8"
+      "result_hash": "386813fa8559a135"
     }
   ]
 }

@@ -84,7 +84,7 @@ impl Filter {
         }
         match &cfg.action {
             FilterAction::Deny {} => FilterDecision {
-                step: EdgeStep::Reject(Outcome::Blocked),
+                step: EdgeStep::Reject(Outcome::Blocked, inspect_ns),
                 outcome_ix: FILTER_DENY,
                 blocked: true,
                 abandoned: false,
@@ -116,7 +116,7 @@ impl Filter {
                     }
                 } else {
                     FilterDecision {
-                        step: EdgeStep::Reject(Outcome::Blocked),
+                        step: EdgeStep::Reject(Outcome::Blocked, inspect_ns),
                         outcome_ix: FILTER_CHALLENGE,
                         blocked: true,
                         abandoned: !is_bot,

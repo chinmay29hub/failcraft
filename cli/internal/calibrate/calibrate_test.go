@@ -6,7 +6,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/chinmay29hub/failcraft/cli/internal/flashsale"
 )
 
 const storedConfig = `{"latency":{"kind":"constant","ns":7},"fail_prob":0.25,"error_prob":0,"unknown_outcome_prob":0,"rate_limit_per_s":9,"capture":{"kind":"immediate"},"pending":{"kind":"off"},"webhooks":{"kind":"off"}}`
@@ -106,6 +110,67 @@ func TestBadConcurrency(t *testing.T) {
 			if err == nil || err.Error() != "calibrate: need 1 ≤ concurrency ≤ ops" {
 				t.Errorf("%s%v: err = %v", name, c, err)
 			}
+		}
+	}
+}
+
+func TestHTTPHopDividesTheRoundTripByItsHops(t *testing.T) {
+	var gets atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method+" "+r.URL.Path != "GET /healthz" {
+			http.NotFound(w, r)
+			return
+		}
+		gets.Add(1)
+		time.Sleep(20 * time.Millisecond)
+	}))
+	defer ts.Close()
+	m, err := HTTPHop(t.Context(), ts.Client(), ts.URL, 2, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// each 20 ms round trip crossed two hops: at least 10 ms each, and under 20 ms unless the
+	// machine adds over 20 ms per request (a slow -race run adds a few)
+	if m.Component != "http" || m.Metric != "hop_ns" || m.Latency.Count != 5 || gets.Load() != 5 ||
+		m.Latency.P50Ns < 10_000_000 || m.Latency.P50Ns >= 20_000_000 {
+		t.Fatalf("measurement = %+v, gets %d", m, gets.Load())
+	}
+	if _, err := HTTPHop(t.Context(), ts.Client(), ts.URL+"/missing", 2, 1); err == nil {
+		t.Fatal("a 404 must fail the measurement")
+	}
+	if _, err := HTTPHop(t.Context(), ts.Client(), ts.URL, 0, 1); err == nil {
+		t.Fatal("zero hops must be rejected")
+	}
+}
+
+func TestLBHops(t *testing.T) {
+	box := func(id, kind string) string { return `{"id":"` + id + `","kind":"` + kind + `"}` }
+	link := func(from, to string) string { return `{"from":"` + from + `","to":"` + to + `","role":"http"}` }
+	for _, tt := range []struct {
+		name  string
+		boxes []string
+		links []string
+		want  int
+	}{
+		{"lb to checkout", []string{box("buyers", "buyers"), box("lb", "load_balancer"), box("co", "checkout")},
+			[]string{link("buyers", "lb"), link("lb", "co")}, 2},
+		{"two balancers", []string{box("lb", "load_balancer"), box("lb2", "load_balancer"), box("co", "checkout")},
+			[]string{link("lb", "lb2"), link("lb2", "co")}, 3},
+		{"gateway in front", []string{box("gw", "gateway"), box("lb", "load_balancer"), box("co", "checkout")},
+			[]string{link("gw", "lb"), link("lb", "co")}, 0},
+		{"service mesh", []string{box("lb", "load_balancer"), box("co", "checkout"), box("mesh", "service_mesh")},
+			[]string{link("lb", "co")}, 0},
+		{"no balancer", []string{box("buyers", "buyers"), box("co", "checkout")}, []string{link("buyers", "co")}, 0},
+		{"limiter after lb", []string{box("lb", "load_balancer"), box("rl", "rate_limiter"), box("co", "checkout")},
+			[]string{link("lb", "rl"), link("rl", "co")}, 0},
+		{"loop", []string{box("lb", "load_balancer"), box("lb2", "load_balancer")}, []string{link("lb", "lb2"), link("lb2", "lb")}, 0},
+	} {
+		d, err := flashsale.ParseDesign([]byte(`{"boxes":[` + strings.Join(tt.boxes, ",") + `],"links":[` + strings.Join(tt.links, ",") + `]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := LBHops(d); got != tt.want {
+			t.Errorf("%s: LBHops = %d, want %d", tt.name, got, tt.want)
 		}
 	}
 }

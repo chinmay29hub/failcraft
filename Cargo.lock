@@ -34,7 +34,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "failcraft-engine-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "failcraft-schema",
  "hdrhistogram",
@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "failcraft-engine-flow"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "failcraft-schema",
  "libm",
@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "failcraft-engine-wasi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "failcraft-registry",
  "failcraft-schema",
@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "failcraft-engine-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "failcraft-engine-core",
  "failcraft-registry",
@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "failcraft-registry"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "failcraft-engine-core",
  "failcraft-schema",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "failcraft-schema"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "schemars",
  "serde",
@@ -93,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "failcraft-sim-flashsale"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "failcraft-engine-core",
  "failcraft-engine-flow",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "failcraft-sim-toy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "failcraft-engine-core",
  "failcraft-schema",

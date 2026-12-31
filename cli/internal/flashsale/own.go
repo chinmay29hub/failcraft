@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -187,8 +188,14 @@ type OwnFacts struct {
 	Schema                                  SchemaState
 }
 
+// ownConnectTimeout bounds the first look at an own database, so an unreachable private address fails fast.
+// A variable so tests can shorten it.
+var ownConnectTimeout = 15 * time.Second
+
 // InspectOwn connects to the own instance and reads its facts; it changes nothing.
 func InspectOwn(ctx context.Context, o OwnPostgres) (OwnFacts, error) {
+	ctx, cancel := context.WithTimeout(ctx, ownConnectTimeout)
+	defer cancel()
 	conn, err := dialOwn(ctx, o)
 	if err != nil {
 		return OwnFacts{}, err

@@ -494,6 +494,7 @@ pub fn request(design: Value, scenario: Value, seed: &str, duration_ms: u64) -> 
         options: RunOptions {
             bucket_ms: 100,
             max_events: 50_000_000,
+            drain_ms: 0,
         },
     }
 }

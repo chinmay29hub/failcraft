@@ -49,6 +49,9 @@ func Load() (Table, error) {
 		im := t[ServicesImage]
 		im.Tag, _, _ = strings.Cut(servicesRef, "@")
 		im.Ref, im.DevRef = servicesRef, ""
+		// The release image is multi-arch. The sizes are approximate (compressed bytes of the v0.1.0 image) and
+		// only feed the download estimate; without them the preflight reports "no linux/<arch> build".
+		im.Sizes = map[string]int64{"linux/amd64": 90_547_876, "linux/arm64": 82_804_499}
 		t[ServicesImage] = im
 	}
 	return t, nil

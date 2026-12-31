@@ -17,6 +17,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "drain_ms": {
+          "description": "Exact engine only: the model keeps handling in-flight work this long after `duration_ms`,\nwhile no client sends start, as a real run drains. 0 (the default) means none.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "max_events": {
           "default": 50000000,
           "format": "uint64",

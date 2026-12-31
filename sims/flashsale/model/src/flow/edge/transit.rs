@@ -162,7 +162,7 @@ impl Transit {
                 let remaining = (timeout_s - sends.edge_s[a]).max(0.0);
                 if delay_ns >= (remaining * 1e9).round() as u64 {
                     let clock = sends.clock(a);
-                    let keep_session = client.session_after_timeout(a, clock.prior_s + remaining);
+                    let keep_session = client.session_after_timeout(a);
                     let keep = clock.room_share * keep_session;
                     let mut expired = Sends {
                         early: sends.early,

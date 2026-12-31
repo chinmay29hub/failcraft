@@ -574,6 +574,42 @@ pub struct Topology {
     pub front: Target,
     /// Indexed by box index.
     pub box_ids: Vec<Ident>,
+    /// Network time of one HTTP hop: the design's `http_hop_ns`, else `NET_HOP_NS`.
+    pub hop_ns: u64,
+}
+
+/// The network round trip of one HTTP hop (client entry, load balancer, gateway, mesh proxy),
+/// which no box's service time covers, when the design sets no `http_hop_ns`. Saved real runs:
+/// a waypoint 503 behind an LB took 3.3 ms on kind, a waiting-room answer 1.3 ms on compose.
+/// shortcut: charged on the recorded latency only (it delays no event); upgrade if a design's
+/// hop time ever needs to hold a resource.
+pub const NET_HOP_NS: u64 = 1_000_000;
+/// Bounds `http_hop_ns` so hops × hop time cannot overflow.
+const MAX_HTTP_HOP_NS: u64 = 1_000_000_000;
+
+impl Topology {
+    /// HTTP hops a request of `chain` crosses to reach its core checkout: the client's entry
+    /// plus each load balancer, gateway and mesh proxy on the way.
+    /// shortcut: follows the first target of each balancer; a design mixing path lengths
+    /// behind one LB charges the first path's hops.
+    pub fn core_net_hops(&self, chain: usize) -> u64 {
+        let mut hops = 1;
+        let mut target = self.chains[chain].core;
+        loop {
+            target = match target {
+                Target::Lb(l) => self.lbs[l].targets[0],
+                Target::Gateway(g) => self.k8s.gateways[g].targets[0],
+                Target::Replica { checkout, .. } | Target::Pods { checkout } => {
+                    let meshed = self
+                        .k8s
+                        .managing(checkout)
+                        .is_some_and(|d| self.k8s.deployments[d].mesh.is_some());
+                    return hops + u64::from(meshed);
+                }
+            };
+            hops += 1;
+        }
+    }
 }
 
 fn check_arrival(prefix: &str, a: &Arrival) -> Result<(), String> {
@@ -856,6 +892,12 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
     }
     if p.design.links.len() > MAX_LINKS {
         return Err(format!("design: at most {MAX_LINKS} links"));
+    }
+    let hop_ns = p.design.http_hop_ns.unwrap_or(NET_HOP_NS);
+    if hop_ns > MAX_HTTP_HOP_NS {
+        return Err(format!(
+            "design: http_hop_ns must be at most {MAX_HTTP_HOP_NS}"
+        ));
     }
     let id = |i: usize| boxes[i].id.as_str();
     let kinds: Vec<Kind> = boxes.iter().map(|b| Kind::of(&b.config)).collect();
@@ -1648,6 +1690,7 @@ pub fn validate(p: &FlashSaleParams, engine: EngineKind) -> Result<Topology, Str
         k8s: k8s::topo::build_topo(boxes, kinds, &links, &slot, &http, &target),
         front,
         box_ids: boxes.iter().map(|b| b.id.clone()).collect(),
+        hop_ns,
     };
     for (i, b) in boxes.iter().enumerate() {
         match &b.config {

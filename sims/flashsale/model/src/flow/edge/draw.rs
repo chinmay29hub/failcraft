@@ -77,6 +77,11 @@ impl Filter {
         }
     }
 
+    /// A blocked request waited for the inspection that flagged it.
+    pub(super) fn inspect_s(&self) -> f64 {
+        mean_s(&self.cfg.inspect_time)
+    }
+
     pub(super) fn step(
         &mut self,
         k: usize,

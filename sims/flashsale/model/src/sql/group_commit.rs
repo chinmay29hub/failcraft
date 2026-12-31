@@ -185,18 +185,22 @@ impl FlashSale {
         let s = self.writer_store();
         let (stmt_time, commit_time) = times(&self.topo.stores[s].cfg);
         let st = &mut self.db.stores[s];
+        let (b, now) = (self.topo.stores[s].box_ix, ctx.now().as_ns());
+        let paused = self.faults.pause_left(b, now);
         let d = if st.batches[sku].committing {
             commit_time
         } else {
             stmt_time
         }
         .sample_ns(&mut st.stream)
-        .saturating_add(
-            self.faults
-                .extra_ns(self.topo.stores[s].box_ix, ctx.now().as_ns()),
-        );
-        let txn = writer_id(sku);
-        ctx.schedule_in(d, Event::StmtDone { txn, seq: 0 });
+        .saturating_add(self.faults.extra_ns(b, now));
+        let ev = Event::StmtDone {
+            txn: writer_id(sku),
+            seq: 0,
+        };
+        ctx.schedule_in(d, ev);
+        let drain = self.sends_end_ns != u64::MAX;
+        self.faults.hold(drain, ev, now, d, paused);
     }
 
     /// The writer's core service is over: after the statement, the commit takes a core; after
@@ -207,8 +211,14 @@ impl FlashSale {
             .faults
             .pause_len(self.topo.stores[s].box_ix, ctx.now().as_ns())
         {
-            let txn = writer_id(sku);
-            ctx.schedule_in(pause_len, Event::StmtDone { txn, seq: 0 });
+            let ev = Event::StmtDone {
+                txn: writer_id(sku),
+                seq: 0,
+            };
+            ctx.schedule_in(pause_len, ev);
+            let drain = self.sends_end_ns != u64::MAX;
+            self.faults
+                .hold(drain, ev, ctx.now().as_ns(), pause_len, pause_len);
             return;
         }
         if let Some(next) = self.db.stores[s].nodes[node].release() {

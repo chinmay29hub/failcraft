@@ -369,7 +369,12 @@ impl FlashSale {
         if let Some(hop) = at.hop {
             let h = &self.http().hops[hop];
             if h.open && !h.waiting && h.try_no == at.hop_try {
-                self.complete_hop(ctx, hop, outcome);
+                if at.mesh_overflow {
+                    // Envoy's router never retries its own pending-overflow reset.
+                    self.finish_hop(ctx, hop, outcome);
+                } else {
+                    self.complete_hop(ctx, hop, outcome);
+                }
             }
         } else {
             self.client_result(ctx, attempt, outcome);
@@ -459,8 +464,11 @@ impl FlashSale {
             ctx.metrics
                 .inc(self.hd().checkouts[c].errors[metrics::OVERFLOW], 1);
             self.drop_checkout_request(a, g);
-            self.finish_mesh_request(ctx, a, Some(Outcome::Error), false);
-            self.http_result(ctx, a, Outcome::Error);
+            let delay = self.proxy_reject_ns(a);
+            // The overflow never reached the pod, so outlier detection does not see it.
+            self.finish_mesh_request(ctx, a, None, false);
+            self.attempts[a as usize].mesh_overflow = true;
+            self.reply_after(ctx, a, Outcome::Error, delay);
         } else if sidecar.gate.acquire(a) {
             self.enter_sidecar_cpu(ctx, slot, a);
         }
@@ -474,8 +482,24 @@ impl FlashSale {
         }
     }
 
-    fn start_sidecar_cpu(&mut self, ctx: &mut Ctx<Event>, a: u32) {
-        let mesh = self.attempts[a as usize].mesh_request.unwrap();
+    /// The wall time a meshed request spends in its proxy before an error answer (sidecar
+    /// overflow, no endpoint, a reset or bad release behind it); 0 off the mesh. Call it
+    /// before `finish_mesh_request`, which forgets the mesh.
+    /// shortcut: the reject takes no sidecar CPU slot or pod CPU; queue it there if overflow
+    /// storms ever need to slow admitted requests.
+    pub(crate) fn proxy_reject_ns(&mut self, a: u32) -> u64 {
+        let at = &self.attempts[a as usize];
+        let hop_mesh = at.hop.and_then(|h| match self.http().hops[h].kind {
+            HopKind::Mesh { mesh, .. } => Some(mesh),
+            HopKind::Gateway(_) => None,
+        });
+        at.mesh_request
+            .or(hop_mesh)
+            .map_or(0, |mesh| self.sidecar_cost_ns(mesh).1)
+    }
+
+    /// One request's sidecar CPU: `(cpu_ns, wall_ns)` under the sidecar's CPU limit.
+    fn sidecar_cost_ns(&mut self, mesh: usize) -> (u64, u64) {
         let cfg = &self.topo.k8s.meshes[mesh].1.sidecar;
         let limit = u128::from(cfg.cpu_limit_millis);
         let cores = u128::from(cfg.cpu_limit_millis.div_ceil(1000));
@@ -484,6 +508,12 @@ impl FlashSale {
         let delay = (u128::from(base) * cores * 1000)
             .div_ceil(limit)
             .min(u128::from(u64::MAX)) as u64;
+        (base, delay)
+    }
+
+    fn start_sidecar_cpu(&mut self, ctx: &mut Ctx<Event>, a: u32) {
+        let mesh = self.attempts[a as usize].mesh_request.unwrap();
+        let (base, delay) = self.sidecar_cost_ns(mesh);
         ctx.schedule_in(
             delay,
             Event::K8s(K8sEvent::SidecarDone {

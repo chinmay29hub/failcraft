@@ -112,10 +112,23 @@ func New(o Options) (http.Handler, error) {
 	return securityHeaders(h), nil
 }
 
+// CheckDevUI refuses a --dev-ui URL that is not plain http on a loopback host.
+func CheckDevUI(u *url.URL) error {
+	if h := strings.ToLower(u.Hostname()); u.Scheme != "http" || (h != "127.0.0.1" && h != "::1" && h != "localhost") {
+		return fmt.Errorf("--dev-ui %s: use an http URL on 127.0.0.1, ::1 or localhost", u.Redacted())
+	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("--dev-ui %s: the port must be 1..65535", u.Redacted())
+		}
+	}
+	return nil
+}
+
 // devProxy forwards the UI to a local dev server (websocket upgrades for HMR included).
 func devProxy(u *url.URL) (http.Handler, error) {
-	if h := u.Hostname(); u.Scheme != "http" || (h != "127.0.0.1" && h != "::1" && h != "localhost") {
-		return nil, fmt.Errorf("--dev-ui %s: use an http URL on 127.0.0.1, ::1 or localhost", u.Redacted())
+	if err := CheckDevUI(u); err != nil {
+		return nil, err
 	}
 	p := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) { pr.SetURL(u) },

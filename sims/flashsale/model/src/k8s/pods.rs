@@ -551,7 +551,12 @@ impl FlashSale {
 
     pub(crate) fn set_desired(&mut self, ctx: &mut Ctx<Event>, d: usize, n: u32) {
         let now_ms = ctx.now().as_ns() / MS;
-        let extra = surge_pods(&self.topo.k8s.deployments[d].cfg.rollout, n, now_ms);
+        // a drain's fault cut rolled an Argo rollout back: no new-version pods from then on
+        let extra = if ctx.now().as_ns() >= self.fault_cut_ns {
+            0
+        } else {
+            surge_pods(&self.topo.k8s.deployments[d].cfg.rollout, n, now_ms)
+        };
         let (first_pod, slot_count, rollout_active, mut active) = {
             let k8s = self.k8s.as_mut().unwrap();
             let ds = &mut k8s.deps[d];
@@ -649,7 +654,11 @@ impl FlashSale {
             } => (max_surge_pct, max_unavailable_pct),
             _ => return,
         };
-        for _ in 0..2 {
+        // The Deployment controller re-syncs after every ReplicaSet scale, so an old pod scaled
+        // down frees surge room for another new pod at once.
+        // shortcut: 4 passes a pod event (create, delete, create, settle), a longer chain waits
+        // for the next pod event; loop to a fixpoint if a design ever needs one
+        for _ in 0..4 {
             let (desired, counts) = {
                 let k8s = self.k8s.as_ref().unwrap();
                 let ds = &k8s.deps[d];
@@ -719,8 +728,7 @@ impl FlashSale {
             del_old(self, false, step.delete_old_unready);
             del_old(self, true, step.delete_old_ready);
             self.pod_gauges(ctx, d);
-            // Only scale down freeing pod-budget without a surge slot needs a follow-up pass.
-            if step.create_new > 0 || (step.delete_old_unready == 0 && step.delete_old_ready == 0) {
+            if step.create_new == 0 && step.delete_old_unready == 0 && step.delete_old_ready == 0 {
                 break;
             }
         }

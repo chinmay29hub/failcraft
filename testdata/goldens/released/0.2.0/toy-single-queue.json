@@ -1,0 +1,48 @@
+{
+  "cases": [
+    {
+      "engine_version": "0.2.0",
+      "events_processed": 15998,
+      "name": "seed42-l800-m1000-10s",
+      "output_hash": "4acce53297a38c3c",
+      "request": {
+        "duration_ms": 10000,
+        "engine": "exact",
+        "options": {
+          "bucket_ms": 100,
+          "max_events": 50000000
+        },
+        "params": {
+          "arrival_rate_per_s": 800,
+          "service_rate_per_s": 1000
+        },
+        "schema_version": 1,
+        "seed": "000000000000002a",
+        "sim": "toy.single-queue"
+      },
+      "result_hash": "13688cdacbcc321f"
+    },
+    {
+      "engine_version": "0.2.0",
+      "events_processed": 15896,
+      "name": "seedmax-l800-m1000-10s",
+      "output_hash": "8d085506ff58feae",
+      "request": {
+        "duration_ms": 10000,
+        "engine": "exact",
+        "options": {
+          "bucket_ms": 100,
+          "max_events": 50000000
+        },
+        "params": {
+          "arrival_rate_per_s": 800,
+          "service_rate_per_s": 1000
+        },
+        "schema_version": 1,
+        "seed": "ffffffffffffffff",
+        "sim": "toy.single-queue"
+      },
+      "result_hash": "a022745da7b4d9e9"
+    }
+  ]
+}

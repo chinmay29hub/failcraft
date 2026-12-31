@@ -33,8 +33,8 @@ Pair the fast path with a safety net: an outbox relay for reliable hand-off, ide
 Run `08-redis-queue` on the default scenario: 2,000 buyers for 500 units, seed 42. The engine run gave:
 
 - Oversold: 0. 497 of 500 units confirmed; the cache shows 3 left.
-- Undersold: 1. One buyer saw stock at 0 in the cache and was told sold out.
-- Buyer latency: median 0.05 ms, p99 5.5 ms, against seconds in `03` and `07`. Fairness 99.2 percent.
+- Undersold: 14. Buyers saw stock at 0 in the cache and were told sold out while 3 units were still unsold.
+- Buyer latency: median 382 ms, p99 479 ms, against seconds in `03` and `07`. Fairness 99.0 percent.
 
 The design includes a Valkey cache with async replication, an outbox relay, a RabbitMQ-style queue, workers and a reconciler. Replication is asynchronous, which is the setting that makes failover loss possible.
 

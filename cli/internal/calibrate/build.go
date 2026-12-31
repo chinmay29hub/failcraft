@@ -17,7 +17,7 @@ type Step struct {
 }
 
 // Plan returns one discarded warm-up per benchmark followed by the measured steps.
-func Plan(quick, withFakepay bool) (warmups, runs []Step) {
+func Plan(quick, withFakepay, withHTTPHop bool) (warmups, runs []Step) {
 	warmOps, fitOps, sampleOps := 100, 2000, 1000
 	concurrencies := []int{1, 2, 4, 8, 16, 32}
 	if quick {
@@ -35,18 +35,26 @@ func Plan(quick, withFakepay bool) (warmups, runs []Step) {
 		warmups = append(warmups, Step{"fakepay_overhead", 1, warmOps})
 		runs = append(runs, Step{"fakepay_overhead", 1, sampleOps})
 	}
+	if withHTTPHop {
+		warmups = append(warmups, Step{"http_hop", 1, warmOps})
+		runs = append(runs, Step{"http_hop", 1, sampleOps})
+	}
 	return warmups, runs
 }
 
 // Build turns a completed measurement series into a reusable profile.
 func Build(ms []Measurement, env engine.Environment, now time.Time, name string) (engine.Profile, error) {
-	var stmt, commit *Measurement
+	var stmt, commit, hop *Measurement
 	for i := range ms {
 		m := &ms[i]
 		if m.Concurrency != 1 {
 			continue
 		}
 		switch m.Metric {
+		case "hop_ns":
+			if hop == nil && m.Component == "http" {
+				hop = m
+			}
 		case "stmt_ns":
 			if stmt == nil {
 				stmt = m
@@ -64,6 +72,7 @@ func Build(ms []Measurement, env engine.Environment, now time.Time, name string)
 	if err != nil {
 		return engine.Profile{}, fmt.Errorf("fit stmt_ns: %w", err)
 	}
+	// COMMIT only: the model charges the idempotency claim and finish writes itself, as stmt_time + commit_time each.
 	commitTime, err := FitLogNormal(commit.Latency)
 	if err != nil {
 		return engine.Profile{}, fmt.Errorf("fit commit_ns: %w", err)
@@ -82,6 +91,13 @@ func Build(ms []Measurement, env engine.Environment, now time.Time, name string)
 		Kind: "postgres", StmtTime: stmtTime, CommitTime: commitTime,
 		Method: fmt.Sprintf("CLI calibration hooks against the stack's Postgres; log-normal fit from p50 and p99 (stmt c=1 n=%d, commit c=1 n=%d)", stmt.Latency.Count, commit.Latency.Count),
 	}
+	var hopNs *uint64
+	if hop != nil {
+		// p50: a round trip's tail is scheduling noise the model's queues already add
+		ns := max(hop.Latency.P50Ns, 1)
+		hopNs = &ns
+		component.Method += fmt.Sprintf("; http_hop_ns: p50 of n=%d sequential GET /healthz through the load balancer to a checkout, each round trip divided by its HTTP hops (client entry + load balancers)", hop.Latency.Count)
+	}
 	if env.OwnPostgres == "" && env.DockerCPUs > 0 {
 		cap := env.DockerCPUs
 		component.CPUCoresCap = &cap
@@ -89,7 +105,7 @@ func Build(ms []Measurement, env engine.Environment, now time.Time, name string)
 	p := engine.Profile{
 		SchemaVersion: 1, Sim: "flashsale", ID: "cal-" + strings.ToLower(now.Format("20060102T150405Z")),
 		Name: name, Source: "calibrated", Created: now.Format(time.RFC3339), Machine: &env,
-		Components: []engine.ComponentProfile{component}, Measurements: slices.Clone(ms),
+		Components: []engine.ComponentProfile{component}, HTTPHopNS: hopNs, Measurements: slices.Clone(ms),
 	}
 	if err := Validate(p); err != nil {
 		return engine.Profile{}, err

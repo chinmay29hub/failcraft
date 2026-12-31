@@ -254,3 +254,19 @@ func TestUnsupportedNoSQLStockWithoutOrderStore(t *testing.T) {
 		t.Fatalf("Unsupported() = %q", got)
 	}
 }
+
+func TestKubeSimulationOnlyFlagsScheduledRollingUpdates(t *testing.T) {
+	for preset, want := range map[string]bool{"11": false, "12": true, "15": true} {
+		_, raw, err := ResolveDesign(os.DirFS("../../../testdata/flashsale"), preset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := ParseDesign(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(d.KubeSimulationOnly()) > 0; got != want {
+			t.Errorf("preset %s: simulation only = %v, want %v", preset, got, want)
+		}
+	}
+}

@@ -188,7 +188,6 @@ pub struct Buyer {
     pub dc_delay_ns: u64,
     pub tries: u32,
     pub primary: u32,
-    pub first_send_ns: u64,
     pub refreshes: u32,
     /// D2: owning identity (`i` for human `i`, first account for every account of a bot).
     pub owner: u32,
@@ -203,8 +202,6 @@ pub struct Bot {
     pub first_account: u32,
     pub account_count: u32,
     pub next_account: u32,
-    pub account_tries: u32,
-    pub done: bool,
     pub stream: Xoshiro256PlusPlus,
 }
 
@@ -249,11 +246,27 @@ pub struct Attempt {
     pub(crate) hop_try: u32,
     pub(crate) mesh_request: Option<usize>,
     pub(crate) mesh_retry: Option<usize>,
+    /// Its 503 is the proxy's own circuit-breaker overflow, which Envoy never retries.
+    pub(crate) mesh_overflow: bool,
     pub(crate) health_probe: Option<crate::k8s::probes::ProbeKind>,
+    /// D8: the idempotency key write its current pooled autocommit txn runs, if any.
+    pub(crate) key_write: Option<KeyWrite>,
     /// K5: unscaled and CPU-scaled app segment durations when running on a managed pod.
     pub app_base_ns: u64,
     pub app_scaled_ns: u64,
     pub killed: bool,
+    /// Its client waits for a reply (counted in `FlashSale::awaiting`, for a drain's fault cut).
+    pub awaiting: bool,
+    /// Its client polls a waiting room for it (counted in `FlashSale::room_held`).
+    pub room_held: bool,
+}
+
+/// D8: the checkout's key writes: the claim before the purchase, the owner's finish before it
+/// answers (with that answer).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyWrite {
+    Claim,
+    Finish(Outcome),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

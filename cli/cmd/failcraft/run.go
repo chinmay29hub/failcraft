@@ -355,7 +355,7 @@ func newRunCmd(a *app) *cobra.Command {
 	var scenarioArg, seed, profileArg string
 	var durationMS uint64
 	var maxLag time.Duration
-	var asJSON bool
+	var asJSON, failOnCheck bool
 	cmd := &cobra.Command{
 		Use:   "run [sim]",
 		Short: "Run the design on the stack that is up and judge the result",
@@ -366,16 +366,16 @@ func newRunCmd(a *app) *cobra.Command {
 				sim = args[0]
 			}
 			if sim != flashsale.SimID {
-				return fmt.Errorf("unknown sim %q: only %q runs for real", sim, flashsale.SimID)
+				return exitError{code: 2, err: fmt.Errorf("unknown sim %q: only %q runs for real", sim, flashsale.SimID)}
 			}
 			if durationMS == 0 {
-				return errors.New("invalid --duration-ms 0: a run of zero length sends no requests; use at least 1")
+				return exitError{code: 2, err: errors.New("invalid --duration-ms 0: a run of zero length sends no requests; use at least 1")}
 			}
 			if maxLag < 0 {
-				return fmt.Errorf("invalid --max-lag %s: use a duration of at least 0", maxLag)
+				return exitError{code: 2, err: fmt.Errorf("invalid --max-lag %s: use a duration of at least 0", maxLag)}
 			}
 			if !seedArgRE.MatchString(seed) {
-				return fmt.Errorf("invalid --seed %q: use up to 16 lowercase hex digits", seed)
+				return exitError{code: 2, err: fmt.Errorf("invalid --seed %q: use up to 16 lowercase hex digits", seed)}
 			}
 			seed = strings.Repeat("0", 16-len(seed)) + seed
 			simFS, err := assets.Sim(sim)
@@ -451,20 +451,48 @@ func newRunCmd(a *app) *cobra.Command {
 			if errors.Is(err, loadgen.ErrBehind) || errors.Is(err, loadgen.ErrOverload) || errors.Is(err, loadgen.ErrLedgerFull) {
 				return exitError{code: 3, err: err}
 			}
+			// shortcut: matches the engine's message text; move to a typed engine error if the engine grows one.
+			// Only the engine's validation refusal has no wrapped cause; Ctrl-C, traps and decode errors keep theirs.
+			if msg, ok := strings.CutPrefix(fmt.Sprint(err), "engine schedule: "); ok && err != nil && errors.Unwrap(err) == nil {
+				msg = strings.Replace(msg, "; use the flow engine for larger runs",
+					": real mode sends every buyer for real, so this scenario is too big for a real run (try it in the browser with the Flow engine)", 1)
+				name := scenarioArg
+				if name == "" {
+					name = "(default)"
+				}
+				return fmt.Errorf("scenario %s does not fit design %s: %s", name, st.DesignID, msg)
+			}
 			if err != nil {
 				return err
+			}
+			pr.mu.Lock()
+			planned := pr.planned
+			pr.mu.Unlock()
+			if planned == 0 { // e.g. a scenario whose sale opens after --duration-ms: every check would "pass" on nothing
+				return fmt.Errorf("the run sent no requests, so it tested nothing (not saved): no buyer of this scenario reaches the sale within --duration-ms %d; raise --duration-ms", durationMS)
 			}
 			id, err := realrun.Save(home, rf, ledger, st.DesignID)
 			if err != nil {
 				return err
 			}
 			if asJSON {
-				enc := json.NewEncoder(a.out)
-				return enc.Encode(rf)
+				if err := json.NewEncoder(a.out).Encode(rf); err != nil {
+					return err
+				}
+			} else {
+				printChecks(a, rf.Summary)
+				printPredictions(a, rf.Predictions)
+				printSaved(a, home, id)
 			}
-			printChecks(a, rf.Summary)
-			printPredictions(a, rf.Predictions)
-			printSaved(a, home, id)
+			if failOnCheck {
+				failed, err := failedChecks(rf.Summary)
+				if err != nil {
+					return exitError{code: 4, err: err}
+				}
+				if len(failed) > 0 {
+					return exitError{code: 4, err: fmt.Errorf("%d correctness check(s) failed: %s", len(failed), strings.Join(failed, ", "))}
+				}
+			}
 			return nil
 		},
 	}
@@ -473,7 +501,8 @@ func newRunCmd(a *app) *cobra.Command {
 	cmd.Flags().Uint64Var(&durationMS, "duration-ms", 10000, "how long buyers keep arriving, in milliseconds")
 	cmd.Flags().DurationVar(&maxLag, "max-lag", 50*time.Millisecond, "fail the run when the generator sends a request later than this")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the run file as JSON on stdout")
-	cmd.Flags().StringVar(&profileArg, "profile", "auto", "calibration profile for the prediction: auto, published, a profile id from failcraft calibrate, or a .json path")
+	cmd.Flags().BoolVar(&failOnCheck, "fail-on-check", false, "exit 4 when a correctness check fails (by default a finished run exits 0, whatever the checks say)")
+	cmd.Flags().StringVar(&profileArg, "profile", "auto", "calibration profile for the prediction: auto, published, a profile name or id from failcraft calibrate, or a .json path")
 	return cmd
 }
 
@@ -482,7 +511,11 @@ func loadPredictionProfile(simFS fs.FS, home, arg string) (engine.Profile, error
 	if err != nil {
 		return engine.Profile{}, fmt.Errorf("load published profile: %w", err)
 	}
-	return calibrate.Resolve(home, arg, published)
+	p, err := calibrate.Resolve(home, arg, published)
+	if err != nil && strings.HasSuffix(arg, ".json") && !errors.Is(err, fs.ErrNotExist) { // that error names the file already
+		return p, fmt.Errorf("profile %s: %w", arg, err)
+	}
+	return p, err
 }
 
 func printPredictions(a *app, predictions []engine.Prediction) {
@@ -538,11 +571,28 @@ func printPredictions(a *app, predictions []engine.Prediction) {
 	_, _ = fmt.Fprintln(a.out, "accuracy = 1 − |predicted − measured| / max(|predicted|, |measured|). Accuracy is reported for tracking.")
 }
 
-// printChecks prints the checks table of a real run: status, value, the estimate label and the first witness.
 func printSaved(a *app, home, id string) {
 	_, _ = fmt.Fprintf(a.out, "\nrun saved: %s\n  file: %s\n  failcraft export %s\n", id, filepath.Join(home, "runs", id, "run.json.gz"), id)
 }
 
+// failedChecks returns the ids of the checks whose status is "fail", or an error when the checks cannot be read.
+func failedChecks(s engine.RunSummary) ([]string, error) {
+	var sum struct {
+		Checks []struct{ ID, Status string } `json:"checks"`
+	}
+	if err := json.Unmarshal(s.SimSummary, &sum); err != nil {
+		return nil, fmt.Errorf("cannot read the checks of this run, so --fail-on-check cannot pass it: %w", err)
+	}
+	var failed []string
+	for _, c := range sum.Checks {
+		if c.Status == "fail" {
+			failed = append(failed, c.ID)
+		}
+	}
+	return failed, nil
+}
+
+// printChecks prints the checks table of a real run: status, value, the estimate label and the first witness.
 func printChecks(a *app, s engine.RunSummary) {
 	var sum struct {
 		Checks []struct {

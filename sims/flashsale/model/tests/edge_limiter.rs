@@ -1,6 +1,9 @@
 mod common;
 
-use common::{base_scenario, counter, edge_design, go, request, run, set, with_bots};
+use common::{
+    base_scenario, counter, edge_design, flow_request, go, push_box, push_link, request, run,
+    run_flow, set, with_bots,
+};
 use serde_json::{Value, json};
 
 fn limiter_box(retry_after_ms: Option<u32>, scope: Value) -> Value {
@@ -80,4 +83,31 @@ fn per_client_limit_does_not_stop_multi_account_bots() {
     let (d, s) = with_bots(d, s, "limiter", bots);
     let r = run(&request(d, s, "000000000000002a", 30_000));
     assert!(counter(&r, r#"bot_orders_confirmed_total{sku="sku-0"}"#) > 0);
+}
+
+/// A 429 from a limiter whose counter lives in Valkey crosses that backend, as an allowed
+/// request does.
+#[test]
+fn throttled_reply_crosses_the_shared_backend() {
+    let mut limiter = limiter_box(None, json!({"kind": "global"}));
+    limiter["rate_per_s"] = json!(1);
+    limiter["burst"] = json!(1);
+    limiter["backend_rtt"] = json!({"kind": "constant", "ns": 5_000_000});
+    let mut d = edge_design(&[limiter]);
+    push_box(
+        &mut d,
+        json!({"id": "backend", "kind": "cache_kv", "flavor": "valkey",
+               "cmd_time": {"kind": "constant", "ns": 20_000},
+               "script_time": {"kind": "constant", "ns": 50_000},
+               "strategy": {"kind": "lua_reservation"}}),
+    );
+    push_link(&mut d, "limiter", "backend", "ratelimit_backend");
+    let mut req = flow_request(d, base_scenario(), 30_000);
+    let flow = run_flow(&req);
+    req.engine = failcraft_schema::EngineKind::Exact;
+    let exact = run(&req);
+    for (engine, s) in [("exact", &exact.summary), ("flow", &flow.summary)] {
+        let p50 = s.sim_summary["latency"]["p50_ns"].as_u64().unwrap();
+        assert!((5_000_000..5_100_000).contains(&p50), "{engine} p50 {p50}");
+    }
 }

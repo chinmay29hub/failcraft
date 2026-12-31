@@ -500,6 +500,7 @@ impl FlashSaleFlow {
             total_ticks,
             timed_checkout,
         );
+        client.core_hop_ns = topo.core_net_hops(0) * topo.hop_ns;
         if edge.has_room() {
             client.enable_room(edge.tracks_room_tickets());
         }

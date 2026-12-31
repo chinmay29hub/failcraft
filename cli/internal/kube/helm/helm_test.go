@@ -12,6 +12,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	chart "helm.sh/helm/v4/pkg/chart/v2"
+	hkube "helm.sh/helm/v4/pkg/kube"
 	rcommon "helm.sh/helm/v4/pkg/release/common"
 	release "helm.sh/helm/v4/pkg/release/v1"
 
@@ -127,5 +128,11 @@ func TestApplyReplacesPendingRelease(t *testing.T) {
 				t.Fatalf("last release status %s, want deployed", got.Info.Status)
 			}
 		})
+	}
+}
+
+func TestFieldManagerDoesNotDependOnTheBinaryName(t *testing.T) {
+	if hkube.ManagedFieldsManager != "failcraft" {
+		t.Fatalf("field manager = %q", hkube.ManagedFieldsManager)
 	}
 }

@@ -17,6 +17,8 @@ type reply struct {
 	Code        string  `json:"code"`
 	PollAfterMS uint32  `json:"poll_after_ms"`
 	RetryAtMS   *uint32 `json:"retry_at_ms"`
+	// retryAfterNs is a 429's Retry-After header (whole seconds), not part of the body.
+	retryAfterNs uint64
 }
 
 // Classify turns one checkout response, or the transport error that replaced it, into a ledger
@@ -48,7 +50,8 @@ func classify(status int, r reply, err error) (outcome, code string) {
 		return engine.OutcomeEntered, ""
 	case status == http.StatusOK && r.Outcome == "not_selected":
 		return engine.OutcomeNotDrawn, ""
-	case status == http.StatusForbidden && r.Outcome == engine.OutcomeBlocked:
+	// any 403 is a deny: ModSecurity answers with nginx's HTML page, and the model never retries a block
+	case status == http.StatusForbidden:
 		return engine.OutcomeBlocked, ""
 	case status == http.StatusConflict && (r.Outcome == engine.OutcomeSoldOut || r.Outcome == engine.OutcomeLimitExceeded):
 		return r.Outcome, r.Code

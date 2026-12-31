@@ -1,8 +1,8 @@
 //! D21 / D13: scenario fault timeline (`failover`, `latency`, `down`, `pause`, `kill`, `restart`).
 
 use failcraft_engine_core::rand_core::Rng;
-use failcraft_engine_core::{Ctx, SimTime, Xoshiro256PlusPlus};
-use failcraft_schema::{AbortReason, FaultKind, Role};
+use failcraft_engine_core::{Ctx, SimTime, Traceable, Xoshiro256PlusPlus};
+use failcraft_schema::{AbortReason, FaultKind, Role, Rollout};
 
 use crate::model::{Event, FlashSale, MS};
 use crate::nosql::ApCopies;
@@ -21,6 +21,14 @@ pub(crate) struct Faults {
     streams: Vec<Option<Xoshiro256PlusPlus>>,
     /// Aerospike partition state; `Some` only when the scenario has a `partition` fault.
     pub ap: Option<ApCopies>,
+    /// A drain: `(txn, seq, service left)` of each statement a pause held, to go on at the
+    /// fault cut.
+    pub parked: Vec<(u32, u32, u64)>,
+    /// A drain: `(event, due at, service left)` of each payment call, rate-limiter backend hop
+    /// or group-commit writer a pause delayed, to go on at the fault cut.
+    held: Vec<(Event, u64, u64)>,
+    /// `(trace key, due at)` of each held event the cut released early: its late copy is dropped.
+    released: Vec<(u64, u64)>,
 }
 
 impl Faults {
@@ -29,6 +37,9 @@ impl Faults {
             boxes: vec![BoxFault::default(); box_count],
             streams: vec![None; fault_count],
             ap: None,
+            parked: Vec::new(),
+            held: Vec::new(),
+            released: Vec::new(),
         }
     }
 
@@ -52,12 +63,38 @@ impl Faults {
         }
     }
 
-    pub fn extra_ns(&mut self, box_ix: usize, now_ns: u64) -> u64 {
-        let bf = self.boxes[box_ix];
-        let pause = match bf.pause {
+    /// What a pause of `box_ix` adds to a call it delays (part of `extra_ns`).
+    pub fn pause_left(&self, box_ix: usize, now_ns: u64) -> u64 {
+        match self.boxes[box_ix].pause {
             Some((_, end)) if now_ns < end => end - now_ns,
             _ => 0,
+        }
+    }
+
+    /// In a drain (`drain`), keeps `ev`, scheduled `d` from `now` of which `paused` is a pause's
+    /// share, for the fault cut to release early.
+    pub fn hold(&mut self, drain: bool, ev: Event, now: u64, d: u64, paused: u64) {
+        if drain && paused > 0 {
+            self.held.push((ev, now + d, d - paused));
+        }
+    }
+
+    /// True once for the late copy of an event the fault cut released early.
+    pub fn was_released(&mut self, ev: &Event, now: u64) -> bool {
+        if self.released.is_empty() {
+            return false;
+        }
+        let key = (ev.trace_key(), now);
+        let Some(i) = self.released.iter().position(|r| *r == key) else {
+            return false;
         };
+        self.released.swap_remove(i);
+        true
+    }
+
+    pub fn extra_ns(&mut self, box_ix: usize, now_ns: u64) -> u64 {
+        let bf = self.boxes[box_ix];
+        let pause = self.pause_left(box_ix, now_ns);
         let lat = match bf.latency {
             Some((ix, lat_ns, jit_ns)) => {
                 if jit_ns == 0 {
@@ -90,6 +127,7 @@ impl Faults {
 }
 
 /// Schedules every scenario fault. `Failover` preserves P2b's `FaultFire` trace key.
+/// A drain ends the faults still in effect at its fault cut (`FlashSale::cut_faults`).
 pub(crate) fn schedule(ctx: &mut Ctx<Event>, faults: &[FaultTopo]) {
     for (ix, f) in faults.iter().enumerate().take(usize::from(u16::MAX) + 1) {
         let fault = ix as u16;
@@ -128,6 +166,40 @@ pub(crate) fn schedule(ctx: &mut Ctx<Event>, faults: &[FaultTopo]) {
 }
 
 impl FlashSale {
+    /// A drain's fault cut, as the real run reverts its faults once its generator returns: every
+    /// fault that started ends (chaos too), and the statements a pause held go on now.
+    pub(crate) fn cut_faults(&mut self, ctx: &mut Ctx<Event>) {
+        let now = ctx.now().as_ns();
+        self.fault_cut_ns = now;
+        for ix in 0..self.topo.faults.len().min(usize::from(u16::MAX) + 1) {
+            if self.topo.faults[ix].at_ns <= now {
+                self.fault_end(ctx, ix);
+            }
+        }
+        for (txn, seq, after_ns) in std::mem::take(&mut self.faults.parked) {
+            ctx.schedule_in(after_ns, Event::StmtDone { txn, seq }); // stale once its own wake ran
+        }
+        for (ev, at, left) in std::mem::take(&mut self.faults.held) {
+            // only while its pause is still on: one that already ended keeps its due time
+            if at > now + left {
+                ctx.schedule_in(left, ev);
+                self.faults.released.push((ev.trace_key(), at));
+            }
+        }
+        self.cut_chaos(ctx);
+        // an Argo rollout rolls back to the stable version (`set_desired` drops its new pods)
+        for d in 0..self.topo.k8s.deployments.len() {
+            if matches!(
+                self.topo.k8s.deployments[d].cfg.rollout,
+                Rollout::Canary { .. } | Rollout::BlueGreen { .. }
+            ) && let Some(k8s) = &self.k8s
+            {
+                let desired = k8s.deps[d].desired;
+                self.set_desired(ctx, d, desired);
+            }
+        }
+    }
+
     /// P2b failover fault.
     pub(crate) fn fire_fault(&mut self, ctx: &mut Ctx<Event>, ix: usize) {
         if let FaultKind::Failover {} = self.topo.faults[ix].kind {
@@ -187,6 +259,8 @@ impl FlashSale {
                 }
             }
             FaultKind::Pause { duration_ms } => {
+                // shortcut: a drain's cut releases a paused payment call early but keeps the
+                // timeout its pause made it miss; replay the deadline if a real run disagrees.
                 let end = at_ns + u64::from(duration_ms) * MS;
                 for b in targets {
                     self.faults.boxes[b].pause = Some((at_ns, end));

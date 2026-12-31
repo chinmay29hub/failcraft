@@ -5,7 +5,7 @@ members = ["schema", "engine/core", "engine/registry", "engine/wasm", "engine/wa
 [workspace.package]
 edition = "2024"
 license = "Apache-2.0"
-version = "0.1.0"
+version = "0.2.0"
 
 [workspace.dependencies]
 # float_roundtrip: parse floats exactly, so params survive JS -> JSON -> Rust unchanged.

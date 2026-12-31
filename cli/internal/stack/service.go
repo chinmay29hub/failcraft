@@ -110,3 +110,16 @@ type CNPG struct {
 	InitSQL        string // runs once after initdb, as the superuser, in the application database
 	OwnerPassword  string // the password of the database owner role failcraft (CNPG resets it from its secret, so SQL cannot set it)
 }
+
+// StartReplicas is how many pods a Kubernetes service starts with: an autoscaler raises the
+// replicas to its minimum at once.
+func (s Service) StartReplicas() int {
+	n := max(1, s.Replicas)
+	if s.CNPG != nil {
+		n = max(n, s.CNPG.Instances)
+	}
+	if s.Kube != nil && s.Kube.Autoscale != nil {
+		n = max(n, s.Kube.Autoscale.Min)
+	}
+	return n
+}

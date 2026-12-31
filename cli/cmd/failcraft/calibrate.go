@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -34,12 +35,18 @@ func newCalibrateCmd(a *app) *cobra.Command {
 			if len(args) > 0 && args[0] != flashsale.SimID {
 				return fmt.Errorf("unknown sim %q: only %q runs for real", args[0], flashsale.SimID)
 			}
+			if name == "auto" || name == "published" || strings.HasSuffix(name, ".json") {
+				return exitError{code: 2, err: fmt.Errorf("--name %q: run --profile reads that as a keyword or a file, so pick another name", name)}
+			}
+			if quick {
+				_, _ = fmt.Fprintln(a.errOut, "warning: --quick measures fewer samples; its predictions can be worse than the published defaults. Compare with --profile published, or calibrate without --quick.")
+			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			return a.calibrateStack(ctx, quick, out, name)
 		},
 	}
-	cmd.Flags().BoolVar(&quick, "quick", false, "measure with fewer samples")
+	cmd.Flags().BoolVar(&quick, "quick", false, "measure with fewer samples (faster, but its predictions can be worse than the published defaults)")
 	cmd.Flags().StringVar(&out, "out", "", "also write the profile to this file")
 	cmd.Flags().StringVar(&name, "name", "", "name for the calibration profile")
 	return cmd
@@ -64,6 +71,10 @@ func (a *app) calibrateStack(ctx context.Context, quick bool, out, name string) 
 	deps, _, closeDB, err := a.stackDeps(ctx, flashsale.SimID)
 	if err != nil {
 		return err
+	}
+	if deps.DB == nil { // a MySQL stack: the benchmarks speak the Postgres protocol only
+		closeDB()
+		return exitError{code: 2, err: errors.New("calibration measures Postgres, and this stack's database is MySQL: run with --profile published")}
 	}
 	pool, err := openCalibrationPool(ctx, deps)
 	closeDB()
@@ -107,15 +118,19 @@ func openCalibrationPool(ctx context.Context, deps realrun.Deps) (*pgxpool.Pool,
 }
 
 func (a *app) measureCalibration(ctx context.Context, deps realrun.Deps, pool *pgxpool.Pool, quick bool) ([]calibrate.Measurement, error) {
-	warmups, runs := calibrate.Plan(quick, deps.Endpoints.Fakepay != "")
+	hops := calibrate.LBHops(deps.Design)
+	if hops == 0 {
+		_, _ = fmt.Fprintln(a.errOut, "warning: no load balancer leads straight to the checkout (or the design has a gateway or service mesh), so the HTTP hop time is not measured; the profile keeps the 1 ms default")
+	}
+	warmups, runs := calibrate.Plan(quick, deps.Endpoints.Fakepay != "", hops > 0)
 	for _, step := range warmups {
-		if _, err := calibrationStep(ctx, deps, pool, step); err != nil {
+		if _, err := calibrationStep(ctx, deps, pool, step, hops); err != nil {
 			return nil, fmt.Errorf("warm up %s: %w", step.Name, err)
 		}
 	}
 	ms := make([]calibrate.Measurement, 0, len(runs))
 	for _, step := range runs {
-		m, err := calibrationStep(ctx, deps, pool, step)
+		m, err := calibrationStep(ctx, deps, pool, step, hops)
 		if err != nil {
 			return nil, fmt.Errorf("bench %s c=%d: %w", step.Name, step.Concurrency, err)
 		}
@@ -128,7 +143,7 @@ func (a *app) measureCalibration(ctx context.Context, deps realrun.Deps, pool *p
 	return ms, nil
 }
 
-func calibrationStep(ctx context.Context, deps realrun.Deps, pool *pgxpool.Pool, step calibrate.Step) (calibrate.Measurement, error) {
+func calibrationStep(ctx context.Context, deps realrun.Deps, pool *pgxpool.Pool, step calibrate.Step, hops int) (calibrate.Measurement, error) {
 	switch step.Name {
 	case "stmt":
 		return calibrate.Statement(ctx, pool, step.Concurrency, step.Ops)
@@ -143,6 +158,14 @@ func calibrationStep(ctx context.Context, deps realrun.Deps, pool *pgxpool.Pool,
 		err := calibrate.WithStackLock(ctx, pool, func(ctx context.Context) error {
 			var err error
 			m, err = calibrate.FakepayOverhead(ctx, deps.HTTP, deps.Endpoints.Fakepay, step.Ops)
+			return err
+		})
+		return m, err
+	case "http_hop":
+		var m calibrate.Measurement
+		err := calibrate.WithStackLock(ctx, pool, func(ctx context.Context) error {
+			var err error
+			m, err = calibrate.HTTPHop(ctx, deps.HTTP, deps.Endpoints.LB, hops, step.Ops)
 			return err
 		})
 		return m, err
@@ -199,6 +222,9 @@ func (a *app) printCalibration(p engine.Profile, path string) error {
 		_, _ = fmt.Fprintf(table, "cpu_cores_cap\t%d\n", *pg.CPUCoresCap)
 	} else {
 		_, _ = fmt.Fprintln(table, "cpu_cores_cap\tnone")
+	}
+	if p.HTTPHopNS != nil {
+		_, _ = fmt.Fprintf(table, "http_hop\t%s\n", time.Duration(*p.HTTPHopNS)) //nolint:gosec // at most 1 s (Validate)
 	}
 	if err := table.Flush(); err != nil {
 		return err

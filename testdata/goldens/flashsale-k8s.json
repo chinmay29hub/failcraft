@@ -1,10 +1,10 @@
 {
   "cases": [
     {
-      "engine_version": "0.1.0",
-      "events_processed": 454371,
+      "engine_version": "0.2.0",
+      "events_processed": 746796,
       "name": "preset-11-k8s-hpa-spike-seed42",
-      "output_hash": "8bfc65ad289f50c1",
+      "output_hash": "a5cd01a65c84ce9b",
       "request": {
         "duration_ms": 240000,
         "engine": "exact",
@@ -171,13 +171,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "3ea96c05134eaed7"
+      "result_hash": "cdbe1a7a9e01df06"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 563790,
+      "engine_version": "0.2.0",
+      "events_processed": 934478,
       "name": "preset-12-k8s-rolling-headroom-seed42",
-      "output_hash": "2ab50283390b6729",
+      "output_hash": "f56d0023b5c90f88",
       "request": {
         "duration_ms": 120000,
         "engine": "exact",
@@ -331,13 +331,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "955bd107f4bc77e3"
+      "result_hash": "9809d9b4738eff6d"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 604541,
+      "engine_version": "0.2.0",
+      "events_processed": 1008253,
       "name": "preset-13-k8s-sidecar-limit-seed42",
-      "output_hash": "758247412b835ebc",
+      "output_hash": "36afae0c4509f920",
       "request": {
         "duration_ms": 120000,
         "engine": "exact",
@@ -537,13 +537,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "abf4e4122d0db20d"
+      "result_hash": "2c496a0041bcacfd"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 260318,
+      "engine_version": "0.2.0",
+      "events_processed": 419296,
       "name": "preset-14-k8s-replica-connections-seed42",
-      "output_hash": "11d4f72328cda6de",
+      "output_hash": "fe6b9b81bc3212a4",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -710,13 +710,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "c226639aebfb2c49"
+      "result_hash": "972f8fda7d3c47ac"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 578201,
+      "engine_version": "0.2.0",
+      "events_processed": 948014,
       "name": "preset-15-k8s-deploy-smaller-seed42",
-      "output_hash": "76bcfe50d7bc2e0e",
+      "output_hash": "5edcaeeaefa17c18",
       "request": {
         "duration_ms": 120000,
         "engine": "exact",
@@ -870,13 +870,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "6c166e83610782a5"
+      "result_hash": "00d7a6dbc749410f"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 471562,
+      "engine_version": "0.2.0",
+      "events_processed": 727853,
       "name": "preset-16-k8s-liveness-db-seed42",
-      "output_hash": "8e4aa82dbbd9e885",
+      "output_hash": "3e13f42c2f07f7cc",
       "request": {
         "duration_ms": 150000,
         "engine": "exact",
@@ -1073,13 +1073,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "aab62d6b76ac6aec"
+      "result_hash": "84bed4c2c31fb1f2"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 1526774,
+      "engine_version": "0.2.0",
+      "events_processed": 1515081,
       "name": "preset-17-k8s-retry-amplification-seed42",
-      "output_hash": "4e7eee24f0416308",
+      "output_hash": "c3bf9e0587dc23dd",
       "request": {
         "duration_ms": 90000,
         "engine": "exact",
@@ -1293,7 +1293,7 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "a17d55615029e57b"
+      "result_hash": "d82ee9858d027686"
     }
   ]
 }

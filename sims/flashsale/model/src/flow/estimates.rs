@@ -39,8 +39,10 @@ pub(crate) fn summary(
     latency: &Histogram<u64>,
     sku: &Ident,
 ) -> FlashSaleSummary {
+    // a sold-out run's confirmed mass can sum past the stock by float dust (~1e-11): not a unit
+    let over = f.confirmed - f.initial as f64;
     let counts = [
-        (f.confirmed - f.initial as f64).max(0.0),
+        if over < 1e-6 { 0.0 } else { over },
         f.false_sold_out,
         f.duplicates,
         f.over_limit,

@@ -30,7 +30,20 @@ fn flow_conserves_and_stays_finite_on_every_k8s_preset() {
         let attempts = req.params["scenario"]["buyers"]["retry"]["max_attempts"]
             .as_u64()
             .unwrap_or(1);
-        let exact = run(&req);
+        // A rollout's pod starts are image-pull draws (log-normal, sigma 0.5); seed 2a draws a
+        // 44 s pull, a 3.4-sigma tail that leaves 12 and 15 a pod short for 30 s of overload
+        // (exact ok on seeds 1, 2, 2a: 87k, 67k, 46k on 12; 94k, 80k, 55k on 15). The
+        // mean-field flow is held to the exact mean over three seeds, not to one seed's tail;
+        // 2a last leaves the flow run on the preset's own seed.
+        let seeds = ["0000000000000001", "0000000000000002", "000000000000002a"];
+        let exact_oks: Vec<u64> = seeds
+            .iter()
+            .map(|seed| {
+                req.seed = seed.parse().unwrap();
+                outcome(&run(&req).counters, "ok")
+            })
+            .collect();
+        let exact_ok = exact_oks.iter().sum::<u64>() / seeds.len() as u64;
         req.engine = EngineKind::Flow;
         let flow = run_flow(&req);
 
@@ -44,10 +57,9 @@ fn flow_conserves_and_stays_finite_on_every_k8s_preset() {
             all <= buyers * attempts,
             "{stem}: {all} outcomes for {buyers} buyers x {attempts}"
         );
-        let exact_ok = outcome(&exact.counters, "ok");
         assert!(
             ok.abs_diff(exact_ok) * 5 <= buyers,
-            "{stem}: flow ok {ok} vs exact ok {exact_ok}"
+            "{stem}: flow ok {ok} vs exact mean ok {exact_ok} {exact_oks:?}"
         );
 
         let mut pods_seen = false;

@@ -311,7 +311,9 @@
       "name": "p8",
       "tier": "100k",
       "preset": "08-redis-queue",
-      "patch": { "/boxes/3/script_time/mean_ns": 50000 },
+      "patch": {
+        "/boxes/3/script_time/mean_ns": 50000
+      },
       "metrics": [
         "orders_confirmed",
         "sell_out_s",
@@ -801,6 +803,126 @@
       "exact": 668,
       "flow": 2935,
       "reason": "Matches orders_confirmed discrepancy under near-livelock of synchronised un-jittered retries at 1M scale."
+    },
+    {
+      "tier": "100k",
+      "case": "p1-rr",
+      "metric": "cpu_busy_mean",
+      "exact": 3.751,
+      "flow": 2.725,
+      "reason": "0.2.0 idempotency writes: exact repeats the claim/finish under its synchronised 40001 retry cohorts; flow charges them on the fluid first-try share of pool throughput."
+    },
+    {
+      "tier": "100k",
+      "case": "p2",
+      "metric": "cpu_busy_mean",
+      "exact": 1.863,
+      "flow": 1.325,
+      "reason": "0.2.0 idempotency writes: under a saturated pool (every buyer times out) exact re-runs more claim/finish writes than the fluid first-try share flow charges."
+    },
+    {
+      "tier": "100k",
+      "case": "p6",
+      "metric": "latency_p50_ms",
+      "exact": 11.092,
+      "flow": 5.906,
+      "reason": "0.2.0 idempotency writes and edge reply latency: exact queues the claim/finish round trips on the pool and store CPU; the flow median path omits that queueing."
+    },
+    {
+      "tier": "100k",
+      "case": "p8",
+      "metric": "orders_confirmed",
+      "exact": 11002.0,
+      "flow": 14024.0,
+      "reason": "0.2.0 model changes (pooled idempotency writes, rejection latency) slow the exact Redis-queue worker so it sells out at ~120 s; the flow async model does not yet include them and drains at its own pace."
+    },
+    {
+      "tier": "100k",
+      "case": "p8",
+      "metric": "sell_out_s",
+      "exact": 120.5,
+      "flow": 260.0,
+      "reason": "0.2.0 model changes (pooled idempotency writes, rejection latency) slow the exact Redis-queue worker so it sells out at ~120 s; the flow async model does not yet include them and drains at its own pace."
+    },
+    {
+      "tier": "100k",
+      "case": "p8",
+      "metric": "ok",
+      "exact": 66627.0,
+      "flow": 105000.0,
+      "reason": "0.2.0 model changes (pooled idempotency writes, rejection latency) slow the exact Redis-queue worker so it sells out at ~120 s; the flow async model does not yet include them and drains at its own pace."
+    },
+    {
+      "tier": "100k",
+      "case": "p8",
+      "metric": "sold_out",
+      "exact": 38359.0,
+      "flow": 0.0,
+      "reason": "0.2.0 model changes (pooled idempotency writes, rejection latency) slow the exact Redis-queue worker so it sells out at ~120 s; the flow async model does not yet include them and drains at its own pace."
+    },
+    {
+      "tier": "100k",
+      "case": "p8",
+      "metric": "cpu_busy_mean",
+      "exact": 1.59,
+      "flow": 2.009,
+      "reason": "0.2.0 model changes (pooled idempotency writes, rejection latency) slow the exact Redis-queue worker so it sells out at ~120 s; the flow async model does not yet include them and drains at its own pace."
+    },
+    {
+      "tier": "100k",
+      "case": "p8",
+      "metric": "payment_captured",
+      "exact": 11002.0,
+      "flow": 14024.0,
+      "reason": "0.2.0 model changes (pooled idempotency writes, rejection latency) slow the exact Redis-queue worker so it sells out at ~120 s; the flow async model does not yet include them and drains at its own pace."
+    },
+    {
+      "tier": "100k",
+      "case": "p8",
+      "metric": "check:undersold",
+      "exact": 2.0,
+      "flow": 0.0,
+      "reason": "0.2.0 model changes (pooled idempotency writes, rejection latency) slow the exact Redis-queue worker so it sells out at ~120 s; the flow async model does not yet include them and drains at its own pace."
+    },
+    {
+      "tier": "100k",
+      "case": "p14",
+      "metric": "latency_p99_ms",
+      "exact": 11.469,
+      "flow": 32.178,
+      "reason": "0.2.0 rejection latency and per-hop cost: the flow tail adds hop and reply time per retry on top of its stationary wait; exact retries are fewer at this load."
+    },
+    {
+      "tier": "100k",
+      "case": "p17",
+      "metric": "latency_p99_ms",
+      "exact": 159.777,
+      "flow": 1004.536,
+      "reason": "0.2.0 rejection latency and mesh overflow (not retried by the mesh): flow p99 reaches the client timeout on the retry storm, exact clears it sooner."
+    },
+    {
+      "tier": "100k",
+      "case": "p2-vitess",
+      "metric": "orders_confirmed",
+      "exact": 8147.0,
+      "flow": 12589.0,
+      "reason": "0.2.0 idempotency writes: exact claim/finish writes on the hot row trip hot-row protection more often; flow charges them outside the hot-row gate."
+    },
+    {
+      "tier": "100k",
+      "case": "p2-vitess",
+      "metric": "ok",
+      "exact": 2571.0,
+      "flow": 13003.0,
+      "reason": "0.2.0 idempotency writes: exact claim/finish writes on the hot row trip hot-row protection more often; flow charges them outside the hot-row gate."
+    },
+    {
+      "tier": "100k",
+      "case": "p2-vitess",
+      "metric": "errors_hot_row",
+      "exact": 257072.0,
+      "flow": 402268.0,
+      "reason": "0.2.0 idempotency writes: exact claim/finish writes on the hot row trip hot-row protection more often; flow charges them outside the hot-row gate."
     }
   ]
 }

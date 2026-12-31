@@ -28,7 +28,16 @@ type limiterSpec struct {
 	RetryAfterMS  *uint32 `json:"retry_after_ms"`
 }
 
-func (l limiterSpec) retryAfter() int { return retryAfterS(l.RetryAfterMS, l.WindowMS) }
+// retryAfter is the Retry-After in whole seconds, 0 (no header) without a retry_after_ms hint: the
+// model's 429 then carries none either, and buyers keep their own backoff.
+// shortcut: a sub-second hint is sent rounded up to 1 s where the model waits the exact ms; fine
+// while hints are whole seconds.
+func (l limiterSpec) retryAfter() int {
+	if l.RetryAfterMS == nil {
+		return 0
+	}
+	return max(1, int(math.Ceil(float64(*l.RetryAfterMS)/1000)))
+}
 
 // windowS is the window in whole seconds; the counters of Envoy's ratelimit and APISIX's limit-count count
 // per second, minute and so on.
@@ -158,6 +167,10 @@ func nginxLimitConf(c limiterSpec, upstream string) string {
 	if c.Algorithm == "token_bucket" {
 		delay = " nodelay"
 	}
+	hdr := ""
+	if s := c.retryAfter(); s > 0 {
+		hdr = fmt.Sprintf("add_header Retry-After %d always;\n      ", s)
+	}
 	return fmt.Sprintf(`pid /tmp/nginx.pid;
 events { worker_connections 4096; }
 http {
@@ -169,8 +182,7 @@ http {
     location = /fc-health { return 200; }
     error_page 429 @limited;
     location @limited {
-      add_header Retry-After %d always;
-      return 429;
+      %sreturn 429;
     }
     location / {
       limit_req zone=rl burst=%d%s;
@@ -183,7 +195,7 @@ http {
     }
   }
 }
-`, pre, key, c.RatePerS, c.retryAfter(), c.Burst, delay, upstream)
+`, pre, key, c.RatePerS, hdr, c.Burst, delay, upstream)
 }
 
 // envoyLimitConf wires Envoy's ratelimit filter to the ratelimit service. failure_mode_deny true rejects every
@@ -204,12 +216,15 @@ func envoyLimitConf(id string, c limiterSpec, upstream string) string {
                 transport_api_version: V3
                 grpc_service: { envoy_grpc: { cluster_name: ratelimit } }
 `, c.OnBackendDown == "fail_closed")
-	local := fmt.Sprintf(`          local_reply_config:
+	local := ""
+	if s := c.retryAfter(); s > 0 {
+		local = fmt.Sprintf(`          local_reply_config:
             mappers:
             - filter: { status_code_filter: { comparison: { op: EQ, value: { default_value: 429, runtime_key: fc.limited } } } }
               headers_to_add:
               - header: { key: Retry-After, value: "%d" }
-`, c.retryAfter())
+`, s)
+	}
 	more := fmt.Sprintf(`  - name: ratelimit
     type: STRICT_DNS
     connect_timeout: 1s
@@ -270,7 +285,9 @@ func apisixLimitPlugins(c limiterSpec) string {
 		fmt.Fprintf(&b, "      limit-count:\n        count: %d\n        time_window: %d\n        window_type: %s\n        key_type: var\n        key: %s\n        rejected_code: 429\n", c.RatePerS*uint32(c.windowS()), c.windowS(), window, key) //nolint:gosec // windowS is clamped to >= 1 and bounded by the design validator
 	}
 	// limit-req and limit-count send no Retry-After
-	fmt.Fprintf(&b, "      response-rewrite:\n        vars: [[\"status\", \"==\", 429]]\n        headers:\n          set:\n            Retry-After: \"%d\"\n", c.retryAfter())
+	if s := c.retryAfter(); s > 0 {
+		fmt.Fprintf(&b, "      response-rewrite:\n        vars: [[\"status\", \"==\", 429]]\n        headers:\n          set:\n            Retry-After: \"%d\"\n", s)
+	}
 	return b.String()
 }
 
@@ -291,14 +308,18 @@ func haproxyLimitConf(c limiterSpec, upstream string) string {
 		key = "req.hdr(" + buyerHeader + ")"
 	}
 	limit := uint64(c.RatePerS) * uint64(c.WindowMS) / 1000
+	hdr := ""
+	if s := c.retryAfter(); s > 0 {
+		hdr = fmt.Sprintf(" hdr Retry-After %d", s)
+	}
 	return haproxyDefaults + fmt.Sprintf(`frontend fe
   bind :8080
   monitor-uri /fc-health
   stick-table type string len 64 size 100k expire 10s store http_req_rate(%d)
   http-request track-sc0 %s
-  http-request return status 429 hdr Retry-After %d content-type text/plain string "rate limited" if { sc_http_req_rate(0) gt %d }
+  http-request return status 429%s content-type text/plain string "rate limited" if { sc_http_req_rate(0) gt %d }
   default_backend up
 backend up
   server up %s:8080
-`, c.WindowMS, key, c.retryAfter(), limit, upstream)
+`, c.WindowMS, key, hdr, limit, upstream)
 }

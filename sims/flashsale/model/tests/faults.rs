@@ -813,8 +813,9 @@ fn flow_store_restart_releases_the_lock_backlog() {
     let mut s = common::scenario(50, 100, 1);
     s["skus"][0]["per_user_limit"] = json!(1);
     s["buyers"]["arrival"] = json!({"kind": "waves", "count": 2, "window_ms": 1, "gap_ms": 999});
+    // after the ~101 ms idempotency claim, while the first purchase statements run
     s["faults"] = json!([{
-        "at_ms": 50,
+        "at_ms": 150,
         "target": "stock_store",
         "kind": {"kind": "restart"}
     }]);

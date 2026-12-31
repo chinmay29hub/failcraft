@@ -106,27 +106,36 @@ function equalJSON(a: unknown, b: unknown): boolean {
   );
 }
 
+/** What the engine charges per HTTP hop when a design sets no `http_hop_ns`. */
+const DEFAULT_HTTP_HOP_NS = 1_000_000;
+
 export function applyProfile(design: Design, p: Profile): { design: Design; changed: number } {
-  const postgres = p.components.find((c) => c.kind === "postgres");
-  if (!postgres) return { design, changed: 0 };
   let changed = 0;
+  let next = design;
+  if (p.http_hop_ns != null && (design.http_hop_ns ?? DEFAULT_HTTP_HOP_NS) !== p.http_hop_ns) {
+    next = { ...design, http_hop_ns: p.http_hop_ns };
+    changed++;
+  }
+  const postgres = p.components.find((c) => c.kind === "postgres");
+  if (!postgres) return { design: next, changed };
+  let boxChanges = 0;
   const boxes = design.boxes.map((box) => {
     if (box.kind !== "postgres") return box;
-    const next = { ...box };
+    const nextBox = { ...box };
     for (const field of ["stmt_time", "commit_time"] as const) {
       const value = postgres[field];
       if (value != null && !equalJSON(box[field], value)) {
-        next[field] = structuredClone(value);
-        changed++;
+        nextBox[field] = structuredClone(value);
+        boxChanges++;
       }
     }
     if (postgres.cpu_cores_cap != null && box.cpu_cores > postgres.cpu_cores_cap) {
-      next.cpu_cores = postgres.cpu_cores_cap;
-      changed++;
+      nextBox.cpu_cores = postgres.cpu_cores_cap;
+      boxChanges++;
     }
-    return next;
+    return nextBox;
   });
-  return { design: changed ? { ...design, boxes } : design, changed };
+  return { design: boxChanges ? { ...next, boxes } : next, changed: changed + boxChanges };
 }
 
 export function profileSourceLabel(p: Profile): string {

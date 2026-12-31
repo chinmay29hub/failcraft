@@ -141,7 +141,7 @@ func execute(ctx context.Context, d Deps, o Options, pub Publisher) (engine.RunF
 			return engine.RunFile{}, nil, errors.New("faults: this stack has no fault proxy to inject through")
 		}
 		if err := faults.Validate(fs, d.Faults.Targets, d.Faults.Caps()); err != nil {
-			return engine.RunFile{}, nil, err
+			return engine.RunFile{}, nil, fmt.Errorf("the scenario's faults cannot run on this stack: %w", err)
 		}
 	}
 

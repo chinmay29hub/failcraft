@@ -3,7 +3,6 @@ package flashsale
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 
@@ -159,12 +158,3 @@ defaults
   timeout queue 120s
   retries 0
 `
-
-// retryAfterS is the Retry-After value: the explicit hint, else the window, rounded up to whole seconds.
-func retryAfterS(retryAfterMS *uint32, windowMS uint32) int {
-	ms := windowMS
-	if retryAfterMS != nil {
-		ms = *retryAfterMS
-	}
-	return max(1, int(math.Ceil(float64(ms)/1000)))
-}

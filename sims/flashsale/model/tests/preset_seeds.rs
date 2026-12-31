@@ -63,8 +63,10 @@ fn rolling_headroom_incident_shows_on_every_seed() {
             bad(&r, 30_000_000_000, 120_000_000_000),
         );
         assert!(p99_ms >= 1_000, "seed {seed}: p99 {p99_ms} ms");
+        // two new pods start side by side (25%/25% of 4), so the dip is shorter than one pod at
+        // a time: 6-48k failures over seeds 1-8 and 2a, none before the rollout
         assert!(
-            after >= 10_000,
+            after >= 5_000,
             "seed {seed}: {after} failed after the rollout"
         );
         assert!(

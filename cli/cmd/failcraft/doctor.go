@@ -23,8 +23,11 @@ func newDoctorCmd(a *app) *cobra.Command {
 			if len(args) == 1 {
 				sim = args[0]
 			}
-			_, _, d, err := realDesign(sim, design, target)
+			_, raw, d, err := realDesign(sim, design, target)
 			if err != nil {
+				return err
+			}
+			if err := a.validateDesign(cmd.Context(), sim, raw); err != nil {
 				return err
 			}
 			switch target {
@@ -35,7 +38,7 @@ func newDoctorCmd(a *app) *cobra.Command {
 			case "k8s":
 				return a.doctorKube(cmd.Context(), sim, d, profile)
 			default:
-				return fmt.Errorf("unknown target %q: use docker or k8s", target)
+				return exitError{code: 2, err: fmt.Errorf("unknown target %q: use docker or k8s", target)}
 			}
 			imgs, err := images.Load()
 			if err != nil {

@@ -52,7 +52,7 @@ homebrew_casks:
     repository:
       owner: chinmay29hub
       name: homebrew-tap
-      token: '{{ .Env.HOMEBREW_TAP_TOKEN }}'
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
     homepage: https://failcraft.vercel.app
     description: Simulate how systems fail, then replay it on real containers
     license: Apache-2.0
@@ -60,7 +60,7 @@ homebrew_casks:
       post:
         install_steps: |
           on_macos do
-            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{staged_path}}/failcraft"]
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/failcraft"]
           end
 
 snapshot:

@@ -28,9 +28,12 @@ use lottery::{Lottery, draw};
 use room::{Room, allowed, shuffle};
 
 pub(crate) enum EdgeStep {
-    Pass { after_ns: u64 },
+    Pass {
+        after_ns: u64,
+    },
     Held,
-    Reject(Outcome),
+    /// The outcome, answered after the box's own time on this request.
+    Reject(Outcome, u64),
 }
 
 struct OriginFetch {
@@ -190,6 +193,16 @@ impl EdgeState {
         true
     }
 
+    /// Entrants wait for a lottery drawn before `end_ns`: their clients poll at the draw.
+    pub(crate) fn lottery_waits(&self, end_ns: u64) -> bool {
+        self.boxes.iter().any(|b| {
+            matches!(b, EdgeBox::Lottery { cfg, lottery, .. }
+                if !lottery.drawn
+                    && !lottery.entries.is_empty()
+                    && u64::from(cfg.entry_window_ms) * MS < end_ns)
+        })
+    }
+
     pub(crate) fn room_admissions(&self) -> Vec<(u64, u32)> {
         for b in &self.boxes {
             if let EdgeBox::WaitingRoom { room, .. } = b {
@@ -347,6 +360,7 @@ impl FlashSale {
                 },
                 EdgeHandles::RateLimiter(h),
             ) => {
+                let mut paused = 0;
                 let rtt = if let Some(b_ix) = *backend {
                     let base = cfg
                         .backend_rtt
@@ -361,17 +375,21 @@ impl FlashSale {
                             }
                             BackendDown::FailClosed => {
                                 ctx.metrics.inc(h.throttled, 1);
-                                return EdgeStep::Reject(Outcome::Throttled {
-                                    retry_after_ms: cfg.retry_after_ms.unwrap_or(0),
-                                });
+                                return EdgeStep::Reject(
+                                    Outcome::Throttled {
+                                        retry_after_ms: cfg.retry_after_ms.unwrap_or(0),
+                                    },
+                                    0,
+                                );
                             }
                         }
                     }
+                    paused = self.faults.pause_left(b_ix, now);
                     base.saturating_add(self.faults.extra_ns(b_ix, now))
                 } else {
                     0
                 };
-                match limiter.decide(now, buyer) {
+                let step = match limiter.decide(now, buyer) {
                     Decision::Allow => {
                         ctx.metrics.inc(h.allowed, 1);
                         ctx.metrics.observe_ns(h.delay_ns, 0);
@@ -384,11 +402,31 @@ impl FlashSale {
                     }
                     Decision::Reject => {
                         ctx.metrics.inc(h.throttled, 1);
-                        EdgeStep::Reject(Outcome::Throttled {
-                            retry_after_ms: cfg.retry_after_ms.unwrap_or(0),
-                        })
+                        // the shared counter was consulted: a 429 crosses the backend too
+                        EdgeStep::Reject(
+                            Outcome::Throttled {
+                                retry_after_ms: cfg.retry_after_ms.unwrap_or(0),
+                            },
+                            rtt,
+                        )
                     }
+                };
+                let drain = self.sends_end_ns != u64::MAX;
+                match step {
+                    EdgeStep::Pass { after_ns } => {
+                        let ev = Event::EdgeNext { attempt: a };
+                        self.faults.hold(drain, ev, now, after_ns, paused);
+                    }
+                    EdgeStep::Reject(outcome, after_ns) => {
+                        let ev = Event::Reply {
+                            attempt: a,
+                            outcome,
+                        };
+                        self.faults.hold(drain, ev, now, after_ns, paused);
+                    }
+                    EdgeStep::Held => {}
                 }
+                step
             }
             (
                 EdgeBox::WaitingRoom {
@@ -488,13 +526,13 @@ impl FlashSale {
                     let ttl_ns = u64::from(cfg.token_ttl_ms) * MS;
                     if lottery.token_ns[buyer as usize] == u64::MAX {
                         ctx.metrics.inc(h.requests[2], 1);
-                        EdgeStep::Reject(Outcome::NotSelected)
+                        EdgeStep::Reject(Outcome::NotSelected, 0)
                     } else if lottery.has_valid_token(buyer, now, ttl_ns) {
                         ctx.metrics.inc(h.requests[1], 1);
                         EdgeStep::Pass { after_ns: 0 }
                     } else {
                         ctx.metrics.inc(h.requests[3], 1);
-                        EdgeStep::Reject(Outcome::Blocked)
+                        EdgeStep::Reject(Outcome::Blocked, 0)
                     }
                 } else {
                     if !cfg.dedupe || !lottery.entered[buyer as usize] {
@@ -503,7 +541,7 @@ impl FlashSale {
                         ctx.metrics.inc(h.entries, 1);
                     }
                     ctx.metrics.inc(h.requests[0], 1);
-                    EdgeStep::Reject(Outcome::Entered)
+                    EdgeStep::Reject(Outcome::Entered, 0)
                 }
             }
             _ => EdgeStep::Pass { after_ns: 0 },
@@ -894,6 +932,7 @@ impl FlashSale {
             ctx.metrics
                 .inc(if is_bot { h.issued_bot } else { h.issued_human }, 1);
             let delay = notify_dist.sample_ns(&mut trait_rng(self.seed, id, TAG_NOTIFY));
+            self.count_client(ctx.now().as_ns() + delay);
             ctx.schedule_in(delay, Event::TokenNotify { identity: id });
         }
         if loser_count > 0 {

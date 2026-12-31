@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
 import { ExperimentsTab } from "@/components/workspace/experiments/experiments-tab";
+import { ENGINE_VERSION } from "@/lib/engine-version.generated";
 import { createExperimentStore } from "@/lib/experiments/store";
 import { download } from "@/lib/workspace/files";
 import type { EngineStatus } from "@/lib/workspace/run-controller";
@@ -20,7 +21,7 @@ const replicasOf = (req: RunRequest) =>
 
 const summaryOf = (req: RunRequest): RunSummary => ({
   end_time_ns: 1,
-  engine_version: "0.1.0",
+  engine_version: ENGINE_VERSION,
   events_processed: 7,
   output_hash: "0".repeat(16),
   result_hash: `hash-${replicasOf(req)}`,
@@ -57,7 +58,7 @@ function fakes({ defer = false } = {}) {
   return { newClient, release };
 }
 
-const ok = async (): Promise<EngineStatus> => ({ ok: true, version: "0.1.0" });
+const ok = async (): Promise<EngineStatus> => ({ ok: true, version: ENGINE_VERSION });
 
 let exp: ReturnType<typeof createExperimentStore>;
 beforeEach(() => {
@@ -121,7 +122,7 @@ test("Run sweep is disabled with the reason when the range is invalid", async ()
 
 test("Run sweep is disabled with the engine's reason", async () => {
   const user = userEvent.setup();
-  const reason = "This engine build (v0.1.0) has no FlashSale simulation.";
+  const reason = `This engine build (v${ENGINE_VERSION}) has no FlashSale simulation.`;
   const broken = async (): Promise<EngineStatus> => ({ ok: false, reason });
   render(withStore(<ExperimentsTab store={exp} checkEngine={broken} onOpenPoint={vi.fn()} />));
   await addReplicas(user);

@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -34,7 +36,11 @@ func EvaluateKube(f KubeFacts, svcs []stack.Service, imgs images.Table, addonMiB
 	if f.Profile != "lean" {
 		nodes = FullNodesMiB
 	}
-	all := append(slices.Clone(svcs), stack.Service{Name: "kind nodes (" + f.Profile + ")", MemEstimateMiB: nodes})
+	all := slices.Clone(svcs)
+	for i := range all { // every pod is a container
+		all[i].MemEstimateMiB *= all[i].StartReplicas()
+	}
+	all = append(all, stack.Service{Name: "kind nodes (" + f.Profile + ")", MemEstimateMiB: nodes})
 	names := make([]string, 0, len(addonMiB))
 	for n := range addonMiB {
 		names = append(names, n)
@@ -47,7 +53,7 @@ func EvaluateKube(f KubeFacts, svcs []stack.Service, imgs images.Table, addonMiB
 	d.NoCompose = true
 	r := Evaluate(d, all, imgs)
 	if f.Mesh && f.Profile == "lean" {
-		r.Items = append(r.Items, Item{Level: Refuse, Check: "mesh", Detail: "the service mesh needs --profile full (≈10–14 GB)", Hint: "re-run with --profile full"})
+		r.Items = append(r.Items, Item{Level: Refuse, Check: "mesh", Detail: "the service mesh needs --profile full (3 nodes)", Hint: "re-run with --profile full"})
 	}
 	if f.CgroupVersion != "2" {
 		r.Items = append(r.Items, Item{Level: Warn, Check: "cgroup", Detail: fmt.Sprintf("cgroup v%s: kind add-ons expect cgroup v2", f.CgroupVersion)})
@@ -59,6 +65,8 @@ type ClusterFacts struct {
 	MetricsAPI          bool
 	DefaultStorageClass string
 	AllocatableMiB      int64
+	AllocatableMilliCPU int64 // the nodes' allocatable CPU
+	RequestedMilliCPU   int64 // CPU already requested by pods outside the design's namespace (system and add-ons)
 	GatewayAPI          bool
 }
 
@@ -79,9 +87,28 @@ func GatherCluster(ctx context.Context, c *kube.Cluster) ClusterFacts {
 			}
 		}
 	}
+	usable := map[string]bool{}
 	if nodes, err := c.Client.CoreV1().Nodes().List(ctx, metav1.ListOptions{}); err == nil {
 		for _, n := range nodes.Items {
+			if !takesDesignPods(n) {
+				continue
+			}
+			usable[n.Name] = true
 			f.AllocatableMiB += n.Status.Allocatable.Memory().Value() >> 20
+			f.AllocatableMilliCPU += n.Status.Allocatable.Cpu().MilliValue()
+		}
+	}
+	if pods, err := c.Client.CoreV1().Pods("").List(ctx, metav1.ListOptions{}); err == nil {
+		for _, p := range pods.Items {
+			// The design's own pods (and its gateway's proxy) are replaced by this up.
+			if p.Namespace == c.Namespace || p.Labels["gateway.envoyproxy.io/owning-gateway-namespace"] == c.Namespace ||
+				p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed ||
+				p.Spec.NodeName != "" && !usable[p.Spec.NodeName] {
+				continue
+			}
+			for _, ct := range p.Spec.Containers {
+				f.RequestedMilliCPU += ct.Resources.Requests.Cpu().MilliValue()
+			}
 		}
 	}
 	if c.Dynamic != nil {
@@ -92,8 +119,33 @@ func GatherCluster(ctx context.Context, c *kube.Cluster) ClusterFacts {
 	return f
 }
 
+// takesDesignPods reports whether the design's pods, which carry no tolerations, can land on the node: kind
+// keeps the control plane's NoSchedule taint when the cluster has workers.
+func takesDesignPods(n corev1.Node) bool {
+	return !n.Spec.Unschedulable && !slices.ContainsFunc(n.Spec.Taints, func(t corev1.Taint) bool {
+		return t.Effect == corev1.TaintEffectNoSchedule || t.Effect == corev1.TaintEffectNoExecute
+	})
+}
+
+// WaitMetricsAPI waits up to timeout for the metrics API: metrics-server registers it a while
+// after its pod is ready, longer on a 3-node cluster, so a check right after the install can miss it.
+func WaitMetricsAPI(ctx context.Context, c *kube.Cluster, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for {
+		if _, err := c.Client.Discovery().ServerResourcesForGroupVersion("metrics.k8s.io/v1beta1"); err == nil {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
 // EvaluateCluster refuses when the running cluster cannot host what the design needs.
-func EvaluateCluster(f ClusterFacts, needMiB int, needMetrics, needGateway bool) Report {
+func EvaluateCluster(f ClusterFacts, needMiB, needCPUMilli int, needMetrics, needGateway bool) Report {
 	var r Report
 	add := func(level Level, check, detail, hint string) {
 		r.Items = append(r.Items, Item{Level: level, Check: check, Detail: detail, Hint: hint})
@@ -121,6 +173,15 @@ func EvaluateCluster(f ClusterFacts, needMiB int, needMetrics, needGateway bool)
 		add(Refuse, "node memory", fmt.Sprintf("needs about %d MiB, the nodes allocate %d MiB", needMiB, f.AllocatableMiB), "raise Docker's memory limit and recreate the cluster: failcraft down --purge")
 	} else {
 		add(OK, "node memory", fmt.Sprintf("needs about %d MiB, the nodes allocate %d MiB", needMiB, f.AllocatableMiB), "")
+	}
+	// Kubernetes leaves a pod that does not fit Pending, so without this check up would wait and then time out.
+	if free := f.AllocatableMilliCPU - f.RequestedMilliCPU; f.AllocatableMilliCPU > 0 {
+		detail := fmt.Sprintf("the pods request %.1f CPUs, the nodes have %.1f of %.1f free", float64(needCPUMilli)/1000, float64(free)/1000, float64(f.AllocatableMilliCPU)/1000)
+		if free < int64(needCPUMilli) {
+			add(Refuse, "node cpu", detail, "add nodes: failcraft down --purge, then up with --profile full (2 workers)")
+		} else {
+			add(OK, "node cpu", detail, "")
+		}
 	}
 	return r
 }

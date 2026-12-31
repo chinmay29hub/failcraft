@@ -1,10 +1,10 @@
 {
   "cases": [
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 15998,
       "name": "seed42-l800-m1000-10s",
-      "output_hash": "747193ff7968f2eb",
+      "output_hash": "4acce53297a38c3c",
       "request": {
         "duration_ms": 10000,
         "engine": "exact",
@@ -23,10 +23,10 @@
       "result_hash": "13688cdacbcc321f"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 15896,
       "name": "seedmax-l800-m1000-10s",
-      "output_hash": "5c50f6661dc98d25",
+      "output_hash": "8d085506ff58feae",
       "request": {
         "duration_ms": 10000,
         "engine": "exact",

@@ -1,6 +1,7 @@
 import type { EngineClient, RunHandle } from "@failcraft/engine-client";
 import type { BucketSnapshot, RunRequest, RunSummary, RunUpdate } from "@failcraft/schema-ts";
 import { beforeEach, expect, test, vi } from "vitest";
+import { ENGINE_VERSION } from "@/lib/engine-version.generated";
 import { canonical, toRunRequest } from "@/lib/workspace/doc";
 import { params } from "@/lib/workspace/load";
 import {
@@ -20,7 +21,7 @@ const metrics = (n: number): BucketSnapshot => ({
 });
 const summary: RunSummary = {
   end_time_ns: 300_000_000,
-  engine_version: "0.1.0",
+  engine_version: ENGINE_VERSION,
   events_processed: 1,
   output_hash: "0".repeat(16),
   result_hash: "0".repeat(16),
@@ -31,7 +32,7 @@ const summary: RunSummary = {
 };
 
 /** A hand-built engine client: the test drives updates, completion and failure. */
-function fakeClient(info = { engine_version: "0.1.0", sims: ["flashsale"] }) {
+function fakeClient(info = { engine_version: ENGINE_VERSION, sims: ["flashsale"] }) {
   const f = {
     lastRequest: undefined as RunRequest | undefined,
     cancel: vi.fn(),
@@ -213,11 +214,11 @@ test("design issues block the run with the first issue", () => {
 });
 
 test("checkEngine reports the three outcomes", async () => {
-  expect(await make().checkEngine()).toEqual({ ok: true, version: "0.1.0" });
-  fake = fakeClient({ engine_version: "0.1.0", sims: ["toy.single-queue"] });
+  expect(await make().checkEngine()).toEqual({ ok: true, version: ENGINE_VERSION });
+  fake = fakeClient({ engine_version: ENGINE_VERSION, sims: ["toy.single-queue"] });
   expect(await make().checkEngine()).toEqual({
     ok: false,
-    reason: "This engine build (v0.1.0) has no FlashSale simulation.",
+    reason: `This engine build (v${ENGINE_VERSION}) has no FlashSale simulation.`,
   });
   const boom = () => {
     throw new Error("engine client is only available in the browser");
@@ -253,7 +254,7 @@ test("onStart fires when a run starts, and a lazy check does not touch the clien
   const onStart = vi.fn();
   const client = vi.fn(() => fake.client);
   const ctl = make({ onStart, client });
-  expect(await ctl.checkEngine(true)).toEqual({ ok: true, version: "0.1.0" });
+  expect(await ctl.checkEngine(true)).toEqual({ ok: true, version: ENGINE_VERSION });
   expect(client).not.toHaveBeenCalled();
   ctl.run();
   expect(onStart).toHaveBeenCalledTimes(1);

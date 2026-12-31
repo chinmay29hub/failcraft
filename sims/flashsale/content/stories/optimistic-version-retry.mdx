@@ -32,10 +32,10 @@ The common answers are to cap the retries, add exponential backoff with jitter s
 Run `03-optimistic-retry` on the default scenario: 2,000 buyers spike over 2 seconds for 500 units, seed 42. The engine run produced these numbers:
 
 - Oversold: 0. All 500 units confirmed, so the check passes.
-- Buyer latency is the cost: median 5.36 s, p95 5.74 s, p99 5.75 s.
-- Fairness 96.4 percent, 11,934 events processed.
+- Buyer latency is the cost: median 6.29 s, p95 6.46 s, p99 6.46 s.
+- Fairness 95.4 percent, 26,751 events processed.
 
-The design allows 5 optimistic retries in Postgres and 3 checkout attempts with 50 to 500 ms exponential backoff. Changing `max_retries` on the Postgres box trades fairness for time. With 0 retries the median is 3.32 s but fairness drops to 63.4 percent; with 1 it is 4.30 s and 81.6 percent; with 5 it is 5.36 s and 96.4 percent; with 20 it is 5.52 s and 95.6 percent. Compare against `04-conditional-update` on the same buyers: also 0 oversold, median 3.58 s, fairness 98.6 percent, with no retry loop.
+The design allows 5 optimistic retries in Postgres and 3 checkout attempts with 50 to 500 ms exponential backoff. Changing `max_retries` on the Postgres box trades fairness for time. With 0 retries the median is 4.22 s but fairness drops to 63.8 percent; with 1 it is 4.97 s and 82.0 percent; with 5 it is 6.29 s and 95.4 percent; with 20 it is 6.33 s and 95.6 percent. Compare against `04-conditional-update` on the same buyers: also 0 oversold, median 4.15 s, fairness 98.4 percent, with no retry loop.
 
 ## Sources
 

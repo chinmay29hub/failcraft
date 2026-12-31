@@ -33,7 +33,7 @@ The buyers box carries no fields of its own. Traffic lives in the scenario, in `
 - `think_time` (Dist, ns)
 - `retry` (RetryPolicy: `max_attempts` and `backoff`, one of `none`, `fixed{ms}`, `exponential{base_ms, cap_ms}`, `full_jitter{base_ms, cap_ms}`, or `decorrelated_jitter{base_ms, cap_ms}`)
 - `refresh` (optional `Refresh`): `{ after_ms, max }` (ms, count `<= 10`) periodic manual refresh retries while waiting.
-- `patience_ms` (optional u32, ms, `> 0`): abandon deadline measured from `first_send`.
+- `patience_ms` (optional u32, ms, `> 0`): abandon deadline for waiting-room and lottery polls; it never cuts a retry, as the real generator checks it only before a poll.
 
 When `scenario.sale` is set (`{ start_ms, clock_skew_max_ms }`), clients hold until `start_ms - skew`, where `skew` is bounded by `clock_skew_max_ms` (ms).
 

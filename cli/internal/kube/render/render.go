@@ -55,6 +55,11 @@ func RenderWithCapacity(ns, sim string, svcs []stack.Service, nodes int, perNode
 	return append(out, quota), nil
 }
 
+// CapRequestMilli is the CPU request of a service whose box caps its cores. The cap is a limit, as Docker's --cpus;
+// without a request Kubernetes would reserve the whole limit, and an 8-core Postgres would never schedule on an
+// 8-CPU machine. One CPU gives the container the weight Docker gives every container (1024 shares).
+func CapRequestMilli(limitMilli int64) int64 { return min(limitMilli, 1000) }
+
 func renderServices(ns, sim string, svcs []stack.Service, capacity bool) ([]Manifest, error) {
 	var out []Manifest
 	seen := map[string]bool{}
@@ -161,10 +166,15 @@ func service(ns, sim string, s stack.Service, capacity bool) ([]Manifest, error)
 		}
 	}
 	if s.CPUs > 0 {
-		c.Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: *resource.NewMilliQuantity(int64(math.Round(s.CPUs*1000)), resource.DecimalSI)}
+		limit := int64(math.Round(s.CPUs * 1000))
+		c.Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: *resource.NewMilliQuantity(limit, resource.DecimalSI)}
+		c.Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: *resource.NewMilliQuantity(CapRequestMilli(limit), resource.DecimalSI)}
 	}
 	if s.MemEstimateMiB > 0 {
-		c.Resources.Requests = corev1.ResourceList{corev1.ResourceMemory: *resource.NewQuantity(int64(s.MemEstimateMiB)<<20, resource.BinarySI)}
+		if c.Resources.Requests == nil {
+			c.Resources.Requests = corev1.ResourceList{}
+		}
+		c.Resources.Requests[corev1.ResourceMemory] = *resource.NewQuantity(int64(s.MemEstimateMiB)<<20, resource.BinarySI)
 	}
 	if s.Hardened {
 		caps := &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}

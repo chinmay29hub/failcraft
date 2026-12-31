@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/chinmay29hub/failcraft/cli/internal/assets"
 	"github.com/chinmay29hub/failcraft/cli/internal/docker"
@@ -59,12 +60,11 @@ func (a *app) eng(ctx context.Context) (*engine.Engine, error) {
 }
 
 func newApp() *app {
-	fi, err := os.Stdin.Stat()
 	return &app{
 		in:           os.Stdin,
 		out:          os.Stdout,
 		errOut:       os.Stderr,
-		interactive:  err == nil && fi.Mode()&os.ModeCharDevice != 0,
+		interactive:  isTerminal(os.Stdin),
 		docker:       docker.Client{Exec: docker.SystemExec},
 		migrate:      flashsale.Migrate,
 		migrateMySQL: flashsale.MigrateMySQLTech,
@@ -79,6 +79,12 @@ func newApp() *app {
 		purgeOwnMySQL:   flashsale.PurgeOwnMySQL,
 		engine:          func(context.Context) (*engine.Engine, error) { return defaultEngine() },
 	}
+}
+
+// isTerminal reports whether f is a terminal. /dev/null is a character device too, so the mode alone is not enough.
+func isTerminal(f *os.File) bool {
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0 && term.IsTerminal(int(f.Fd()))
 }
 
 func newRootCmd(a *app) *cobra.Command {

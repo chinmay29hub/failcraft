@@ -45,6 +45,87 @@ fn confirmed(d: Value, s: Value) -> (u32, OutcomeCounts) {
 const RETRY2: fn() -> Value = || json!({"max_attempts":2,"backoff":{"kind":"fixed","ms":100}});
 
 #[test]
+fn idempotency_claim_and_finish_writes_cost_latency_only_when_enabled() {
+    // tiny(): stmt 300 µs, commit 1 ms constant, so the two key writes add exactly 2.6 ms
+    let p50 = |idem: bool| {
+        let mut d = tiny(json!({"kind":"conditional_update"}), "read_committed");
+        set(&mut d, "/boxes/1/idempotency", json!(idem));
+        summary(&run(&request(
+            d,
+            scenario(1, 10, 1),
+            "000000000000002a",
+            10_000,
+        )))
+        .latency
+        .p50_ns as i64
+    };
+    let (on, off) = (p50(true), p50(false));
+    assert!((on - off - 2_600_000).abs() <= 30_000, "on {on} off {off}");
+}
+
+#[test]
+fn idempotency_key_writes_take_the_checkout_pool() {
+    // the owner takes a pool connection for its claim, its purchase and its finish
+    for (idem, per_request) in [(false, 1), (true, 3)] {
+        let mut d = tiny(json!({"kind":"conditional_update"}), "read_committed");
+        set(&mut d, "/boxes/1/idempotency", json!(idem));
+        let r = run(&request(
+            d,
+            scenario(5, 10, 1000),
+            "000000000000002a",
+            10_000,
+        ));
+        let waits: u64 = r
+            .buckets
+            .iter()
+            .filter_map(|b| b.histograms.get(r#"pool_wait_ns{box="checkout"}"#))
+            .map(|h| h.count)
+            .sum();
+        assert_eq!(waits, 5 * per_request, "idempotency {idem}");
+    }
+}
+
+#[test]
+fn idempotency_claim_fails_at_once_on_a_down_store() {
+    let mut d = tiny(json!({"kind":"conditional_update"}), "read_committed");
+    set(&mut d, "/boxes/1/idempotency", json!(true));
+    set(
+        &mut d,
+        "/boxes/1/retry",
+        json!({"max_attempts": 3, "backoff": {"kind": "fixed", "ms": 100}}),
+    );
+    let mut s = scenario(5, 10, 1000);
+    s["faults"] = json!([{"at_ms": 0, "target": "stock_store",
+        "kind": {"kind": "down", "duration_ms": 5000}}]);
+    let r = run(&request(d, s, "000000000000002a", 10_000));
+    // the real claim answers 503 with no stock-retry loop (idempotency.go)
+    assert_eq!(
+        counter(&r, r#"requests_total{box="buyers",outcome="error"}"#),
+        5
+    );
+    assert_eq!(counter(&r, r#"retries_total{box="checkout"}"#), 0);
+}
+
+#[test]
+fn flow_idempotency_key_writes_load_the_checkout_pool() {
+    // one connection at ~150 purchases/s: 2.6 ms of key writes per purchase take it near full
+    let pool_p99 = |idem: bool| {
+        let mut d = tiny(json!({"kind":"conditional_update"}), "read_committed");
+        set(&mut d, "/boxes/1/idempotency", json!(idem));
+        set(&mut d, "/boxes/1/pool_size", json!(1));
+        let r = run_flow(&flow_request(d, scenario(300, 1000, 2000), 10_000));
+        r.buckets
+            .iter()
+            .filter_map(|b| b.histograms.get(r#"pool_wait_ns{box="checkout"}"#))
+            .map(|h| h.p99_ns)
+            .max()
+            .unwrap_or(0)
+    };
+    let (on, off) = (pool_p99(true), pool_p99(false));
+    assert!(on > 2 * off, "pool wait p99 on {on} off {off}");
+}
+
+#[test]
 fn client_timeout_then_retry_duplicates_without_idempotency() {
     let (n, o) = confirmed(
         slow_design(false, "none"),
@@ -380,8 +461,9 @@ fn refresh_storm_is_bounded() {
     );
 }
 
+/// The loadgen checks patience only before a waiting-room poll, so a retry past it still goes out.
 #[test]
-fn patience_ends_retries() {
+fn patience_never_cuts_retries() {
     let mut d = tiny(json!({"kind":"conditional_update"}), "read_committed");
     set(&mut d, "/boxes/1/db_timeout_ms", json!(1));
     set(&mut d, "/boxes/1/pool_size", json!(1));
@@ -401,7 +483,7 @@ fn patience_ends_retries() {
     let r = run(&request(d, s, "000000000000002a", 60_000));
     let o = r.engine.model().outcome_counts();
     assert!(o.error > 0);
-    assert_eq!(o.abandoned, o.error);
-    assert_eq!(o.buyer_retries, 0);
-    assert_eq!(counter(&r, r#"abandoned_total{box="buyers"}"#), o.abandoned);
+    assert_eq!(o.abandoned, 0);
+    assert!(o.buyer_retries > 0);
+    assert_eq!(counter(&r, r#"abandoned_total{box="buyers"}"#), 0);
 }

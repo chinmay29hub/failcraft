@@ -527,6 +527,14 @@ fn observe_wait(
 }
 
 pub(super) fn add_counter(m: &mut Metrics, id: CounterId, carry: &mut Carry, mass: f64) {
+    // float dust (4 − 4e-16 confirmed) must not floor a whole count away
+    let total = carry.total() + mass;
+    let whole = total.round();
+    let mass = if (total - whole).abs() <= 1e-9 {
+        whole - carry.total()
+    } else {
+        mass
+    };
     let n = carry.add(mass);
     if n > 0 {
         m.inc(id, n);
@@ -2412,8 +2420,22 @@ impl Server {
                     } else {
                         full_hold
                     };
-                    let (_adm, ovf, sc_lat) =
-                        k8s.step_sidecar(grp.checkout_ix, g_in, (hold, grp.thread_wait), k, m, h);
+                    // As Exact's outlier detection: resets, bad releases and app errors.
+                    let app_err = (grp.pool_frac + grp.checkout_chaos_fail).min(1.0);
+                    let pod_err = if offered > 0.0 {
+                        (resets[g] + bad_release[g] + g_in * app_err) / offered
+                    } else {
+                        0.0
+                    };
+                    let (_adm, ovf, sc_lat) = k8s.step_sidecar(
+                        grp.checkout_ix,
+                        g_in,
+                        pod_err,
+                        (hold, grp.thread_wait),
+                        k,
+                        m,
+                        h,
+                    );
                     sid_over[g] = ovf;
                     grp.sidecar_extra_s = sc_lat;
                 }
@@ -2576,6 +2598,9 @@ impl Server {
             }
             let discarded = sid_over[g] + resets[g] + k8s_zero_reps[g] + bad_release[g];
             if discarded > 0.0 {
+                let reject_s = self.k8s.as_ref().map_or(0.0, |k8s| {
+                    k8s.proxy_reject_s(grp.checkout_ix) + k8s.retry_wait_s
+                });
                 let ov = sid_over[g];
                 let hc = &h.checkouts[g];
                 if ov > 0.0 {
@@ -2614,7 +2639,7 @@ impl Server {
                         .filter(|visit| !visit.timed_out && visit.issued_share.is_none())
                     {
                         if let Some(part) = visit.slice(buyer_start, grp.share * drop_frac) {
-                            client.bot_checkout_response(k, 0.0, part, Some(Outcome::Error));
+                            client.bot_checkout_response(k, reject_s, part, Some(Outcome::Error));
                         }
                     }
                 }
@@ -2638,7 +2663,7 @@ impl Server {
                             m_try,
                             eff_sends.early,
                             Outcome::Error,
-                            0.0,
+                            reject_s,
                             eff_sends.clock(try_ix),
                             m,
                             h,
@@ -2654,7 +2679,7 @@ impl Server {
                         m_dc,
                         eff_sends.early,
                         Outcome::Error,
-                        0.0,
+                        reject_s,
                         eff_sends.clock(MAX_TRIES),
                         m,
                         h,
@@ -4181,6 +4206,19 @@ impl Server {
                 + g.through * g.replicas * rpu_fast_sold_out_frac
                 + pre_stmts;
             commits += g.lock_served * co + g.rest_served * g.rs.commits + conf * g.cf.commits;
+            if g.idempotency {
+                // D8: each request's claim and finish are one autocommit statement each, once per
+                // request (not per DB retry), so only the first-try share of the pool's throughput
+                let tries: f64 = g.comp.iter().sum();
+                let first = if tries > 0.0 {
+                    (g.started.iter().sum::<f64>() / tries).min(1.0)
+                } else {
+                    1.0
+                };
+                let key_writes = 2.0 * g.through * g.replicas * first;
+                stmts += key_writes;
+                commits += key_writes;
+            }
         }
         if batch.is_some() {
             // Member walks exclude the shared write; charge it once per fluid batch.
@@ -4598,6 +4636,7 @@ impl Server {
         let q_pub_lat = self.groups[g].pub_queue.map_or(0.0, |qi| {
             self.queues[qi].pub_svc.mean_s + self.queues[qi].pub_wait_s
         });
+        let idem_s = self.groups[g].key_writes_s(&self.cost);
         let grp = &mut self.groups[g];
         let e = grp.db_try_fail(self.lock_frac);
         let (rerun_extra, exhausted) = grp.rerun_times(q);
@@ -4611,7 +4650,7 @@ impl Server {
                 * (1.0 - busy_frac)
                 * (1.0 - db_fail)
                 * (1.0 - exhausted);
-        let extra = retry_extra + rerun_extra;
+        let extra = retry_extra + rerun_extra + idem_s;
         let app_mean = grp.app.mean_s;
         let path_lat = |path: &Path, j: usize| {
             let lock = if path.locks {
@@ -4619,8 +4658,11 @@ impl Server {
             } else {
                 0.0
             };
+            // the kv checkout spends app_time before its reservation (checkout/kv.go `Reserve`)
+            // shortcut: the reservation still runs at the thread's start, app_time early; shift
+            // it if the sell-out instant matters to within one app_time
             let kv = if is_kv_stock {
-                kv_svc_s + kv_wait.quantile_s(probe_u(POOL, j))
+                grp.app_q[j] * grp.app_cpu_scale + kv_svc_s + kv_wait.quantile_s(probe_u(POOL, j))
             } else {
                 0.0
             };
@@ -4764,7 +4806,7 @@ impl Server {
                 let try_ix = if class == DC { MAX_TRIES } else { class };
                 let early = pre_e / pre_mass;
                 let lat = if is_kv_stock {
-                    grp.wait_s + kv_svc_s + kv_wait.mean_s()
+                    grp.wait_s + grp.app.mean_s + kv_svc_s + kv_wait.mean_s()
                 } else {
                     grp.wait_s + grp.app.mean_s + self.cost.stmt.mean_s
                 };
@@ -4815,7 +4857,7 @@ impl Server {
             if pub_mass > 0.0 {
                 let try_ix = if class == DC { MAX_TRIES } else { class };
                 let early = pub_e / pub_mass;
-                let lat = grp.wait_s + kv_svc_s + kv_wait.mean_s() + q_pub_lat;
+                let lat = grp.wait_s + grp.app.mean_s + kv_svc_s + kv_wait.mean_s() + q_pub_lat;
                 counts[outcome_ix(Outcome::Ok)] += pub_mass;
                 if is_bot {
                     bot_replies[outcome_ix(Outcome::Ok)] += pub_mass;
@@ -5146,9 +5188,17 @@ impl Server {
                     (1.0 - pow(e, grp.tries)) * (1.0 - exhausted) * p * (1.0 - grp.limited);
                 hbar += orders * t_pay;
             }
-            grp.hbar = hbar + rerun_extra + kv_extra;
+            // D8: the key writes take the pool connection too, once per purchase try
+            let key_s = grp.key_writes_s(&self.cost);
+            // a kv checkout's app_time holds the thread once per request, before the reservation
+            let kv_app = if self.kv_stock.is_some() {
+                grp.app.mean_s
+            } else {
+                0.0
+            };
+            grp.hbar = hbar + rerun_extra + kv_extra + kv_app + key_s;
             // the pool serves purchases, confirms and restores
-            let held = (grp.through + grp.stmt_timeout) * grp.t_conn
+            let held = (grp.through + grp.stmt_timeout) * (grp.t_conn + key_s)
                 + grp.conf_thr * t_cf
                 + grp.rest_thr * t_rs;
             let thr = grp.through + grp.stmt_timeout + grp.conf_thr + grp.rest_thr;
@@ -5472,7 +5522,7 @@ impl Group {
                     &visits,
                 );
                 let now_s = k as f64 * dt_s;
-                let keep = client.session_after_timeout(class, clock.prior_s + clock.queued_s);
+                let keep = client.session_after_timeout(class);
                 let kept = mass * clock.valid_room(now_s) * keep;
                 if self.verify_room
                     && !visits.is_empty()
@@ -6191,6 +6241,17 @@ impl Group {
         match self.race {
             Race::Abort => self.stale * inv_rep,
             Race::None | Race::LostUpdate | Race::Rerun => 0.0,
+        }
+    }
+
+    /// F10/D8: a request's idempotency claim and finish, two pooled autocommit writes
+    /// (`stmt_time` + `commit_time` each). shortcut: charged per purchase try (a retry pays them
+    /// again) and not on replays; split them out if key-write load matters.
+    fn key_writes_s(&self, cost: &PgCost) -> f64 {
+        if self.idempotency {
+            2.0 * (cost.stmt.mean_s + cost.commit.mean_s)
+        } else {
+            0.0
         }
     }
 

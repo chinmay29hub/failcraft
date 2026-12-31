@@ -13,6 +13,8 @@ cd "$ROOT"
 mkdir -p .vercel/cache/target
 [ -e target ] || ln -s .vercel/cache/target target
 make engine-assets
+# Old engines listed in engine-archive.json, so runs saved on an earlier engine version still open.
+node scripts/engine-archive.mjs restore
 pnpm --filter @failcraft/web build
 
 # Vercel keeps at most 5 GB of build cache (all plans) and keeps nothing if a build fails, so stop it growing:

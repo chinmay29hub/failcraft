@@ -118,6 +118,8 @@ func inspectMySQL(ctx context.Context, d *sql.DB) (OwnMySQLFacts, error) {
 
 // InspectOwnMySQL connects and reads the facts; it changes nothing.
 func InspectOwnMySQL(ctx context.Context, o OwnMySQL) (OwnMySQLFacts, error) {
+	ctx, cancel := context.WithTimeout(ctx, ownConnectTimeout)
+	defer cancel()
 	d, err := ownMySQLOpen(ctx, o, "")
 	if err != nil {
 		return OwnMySQLFacts{}, err

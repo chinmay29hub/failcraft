@@ -18,6 +18,10 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<Environment>,
     pub components: Vec<ComponentProfile>,
+    /// Network round trip of one HTTP hop, in ns; absent (profiles saved before it) is 1 ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 1_000_000_000))]
+    pub http_hop_ns: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub measurements: Vec<Measurement>,
 }
@@ -92,6 +96,7 @@ mod tests {
         );
         assert_eq!(pg.cpu_cores_cap, None);
         assert_eq!(pg.sources.len(), 5);
+        assert_eq!(p.http_hop_ns, Some(1_000_000));
         assert_eq!(serde_json::to_value(&p).unwrap(), raw);
     }
 

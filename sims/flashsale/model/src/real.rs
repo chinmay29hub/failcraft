@@ -374,7 +374,12 @@ pub fn real_summary(input: &RealRunInput, engine_version: &str) -> Result<RunSum
         .collect();
 
     let mut latency = Histogram::<u64>::new(3).expect("3 sigfig is valid");
-    for e in &ledger {
+    // Buyers' checkout replies only, as the collector and the model count latency: no
+    // waiting-room "queued" replies and no bots (numbered from buyers.count up).
+    for e in ledger
+        .iter()
+        .filter(|e| e.outcome != Outcome::Queued && e.buyer < params.scenario.buyers.count)
+    {
         latency
             .record(e.done_ns.saturating_sub(e.intended_ns))
             .expect("auto-resizing histogram records any value");

@@ -526,17 +526,14 @@ fn flow_limiter_delays_count_toward_the_same_attempt_deadline() {
         let mut traffic = scenario(12, 100, 1);
         traffic["skus"][0]["per_user_limit"] = json!(1);
         traffic["buyers"]["timeout_ms"] = json!(150);
-        traffic["buyers"]["patience_ms"] = json!(155);
-        traffic["buyers"]["retry"] = json!({"max_attempts":2,"backoff":{"kind":"fixed", "ms":10}});
         let mut req = flow_request(design, traffic, 2_000);
         req.options.bucket_ms = 10;
         let flow = run_flow(&req);
         req.engine = failcraft_schema::EngineKind::Exact;
         let exact = run(&req);
         let timed_out = r#"requests_total{box="buyers",outcome="timeout"}"#;
-        let abandoned = r#"abandoned_total{box="buyers"}"#;
         let buyer_ok = r#"requests_total{box="buyers",outcome="ok"}"#;
-        for label in [timed_out, abandoned, CONFIRMED] {
+        for label in [timed_out, CONFIRMED] {
             assert_eq!(exact.counters[label], 12, "{rtt}/{threads} Exact {label}");
             assert!(
                 total(&flow, label).abs_diff(12) <= 1,
@@ -659,8 +656,9 @@ fn flow_cdn_origin_hold_rearms_the_buyer_deadline() {
     }
 }
 
+/// The loadgen checks patience only before a waiting-room poll: a retry past it still goes out.
 #[test]
-fn flow_retry_patience_includes_the_cdn_hold_before_throttling() {
+fn flow_patience_never_cuts_a_retry() {
     let defaults = testdata("flashsale/box-defaults.json");
     let mut cdn = defaults["cdn"].clone();
     cdn["id"] = json!("cdn");
@@ -687,7 +685,7 @@ fn flow_retry_patience_includes_the_cdn_hold_before_throttling() {
     traffic["buyers"]["retry"] = json!({"max_attempts":2,"backoff":{"kind":"none"}});
     let abandoned = r#"abandoned_total{box="buyers"}"#;
     let retries = r#"retries_total{box="buyers"}"#;
-    for (patience, expected) in [(250, [7, 0]), (270, [0, 7])] {
+    for (patience, expected) in [(250, [0, 7]), (270, [0, 7])] {
         traffic["buyers"]["patience_ms"] = json!(patience);
         let mut req = flow_request(design.clone(), traffic.clone(), 1_000);
         let flow = run_flow(&req);
@@ -778,7 +776,7 @@ fn flow_lottery_rechecks_queued_human_and_bot_tokens_at_checkout() {
 }
 
 #[test]
-fn flow_lottery_winner_retry_respects_token_expiry_and_original_patience() {
+fn flow_lottery_winner_retry_respects_token_expiry_not_patience() {
     let draw = json!({
         "id":"lottery", "kind":"lottery", "entry_window_ms":100, "tokens":4,
         "dedupe":true, "token_ttl_ms":80, "verify_at_checkout":true,
@@ -800,9 +798,9 @@ fn flow_lottery_winner_retry_respects_token_expiry_and_original_patience() {
     for (ttl, patience, expired, retries, prefixed) in [
         (80, None, 4, 4, false),
         (400, None, 0, 4, false),
-        (400, Some(250), 0, 0, false),
+        (400, Some(250), 0, 4, false), // patience never cuts a retry
         (400, Some(300), 0, 4, false),
-        (400, Some(250), 0, 0, true),
+        (400, Some(250), 0, 4, true),
         (400, Some(300), 0, 4, true),
     ] {
         let mut design = design.clone();
@@ -935,7 +933,7 @@ fn flow_checkout_verifies_tokens_when_one_route_bypasses_the_lottery() {
         (true, false, 1, false, [4, 4, 0, 0, 0, 0, 6]),
         (false, true, 1, false, [2, 0, 2, 4, 4, 0, 2]),
         (false, false, 1, false, [2, 0, 2, 0, 0, 0, 6]),
-        (true, true, 3, false, [4, 4, 0, 12, 0, 12, 4]),
+        (true, true, 3, false, [4, 4, 0, 4, 0, 4, 4]), // one blocked send per account
         (true, true, 1, true, [4, 4, 0, 2, 0, 2, 4]),
         (false, true, 1, true, [2, 0, 2, 8, 8, 0, 2]),
     ] {
@@ -1179,7 +1177,7 @@ fn flow_lottery_and_waiting_room_preserve_winners_and_sessions() {
     room["id"] = json!("room");
     room["kind"] = json!("waiting_room");
     room["mode"] = json!("fifo");
-    room["session_ms"] = json!(20);
+    room["session_ms"] = json!(25);
     for (room_first, outflow, expected) in [
         (true, 10_000, [8, 4, 0, 4, 4, 0, 4]),
         (true, 10, [4, 0, 4, 0, 0, 0, 0]),
@@ -1952,12 +1950,14 @@ fn flow_lottery_prefixed_winner_revisits_keep_checkout_ownership() {
 #[test]
 fn flow_lottery_bot_deadline_spans_edge_and_checkout() {
     for (delay_at, app_ms, ttl, threads, timeout_at, ok) in [
-        (None, 20, 500, 64, None, 4),
+        // 70 ms limiter RTT + app + the stock and key-write transactions + the hot-row queue of
+        // four bots: app 20 puts the last reply ~at the 100 ms deadline, 15 fits with room (rows 1, 6)
+        (None, 15, 500, 64, None, 4),
         (None, 60, 500, 64, Some(220), 0),
         (None, 60, 500, 1, Some(220), 0),
         (Some(110), 20, 500, 64, Some(220), 0),
         (Some(110), 20, 140, 64, Some(220), 0),
-        (Some(0), 20, 500, 64, Some(100), 4),
+        (Some(0), 15, 500, 64, Some(100), 4),
     ] {
         let before_draw = delay_at == Some(0);
         let entry_window = if before_draw { 250 } else { 100 };
@@ -2063,11 +2063,16 @@ fn flow_lottery_bot_deadline_spans_edge_and_checkout() {
 
 #[test]
 fn flow_lottery_bot_accounts_retry_and_advance_on_results() {
+    // Each bot's second account sends 10 ms after its first, whatever the first was answered.
     for (prefix, active_ticks, physical_entries, unique_entries, issued) in [
-        ("delayed original", &[60, 70][..], 13, 9, 8),
+        // all 8 accounts time out and retry 10 ms later; the late originals enter again
+        ("delayed original", &[60, 70][..], 17, 9, 8),
+        // a 429's 40 ms Retry-After replaces the 10 ms backoff
         ("backend down", &[40, 50][..], 8, 8, 8),
-        ("retry cap", &[80][..], 4, 4, 4),
-        ("tarpit", &[70][..], 5, 5, 4),
+        // first accounts retry at 40 ms into the outage and stop; second ones retry at 50 ms
+        ("retry cap", &[50][..], 4, 4, 4),
+        // the 70 ms tarpit lets both accounts enter before the 120 ms window closes
+        ("tarpit", &[70, 80][..], 9, 9, 8),
         ("deny", &[][..], 1, 1, 0),
     ] {
         let mut traffic = scenario(1, 100, 1);
@@ -2090,7 +2095,7 @@ fn flow_lottery_bot_accounts_retry_and_advance_on_results() {
             let kind = if prefix == "delayed original" {
                 json!({"kind":"latency","duration_ms":20,"latency_ms":120})
             } else {
-                let duration = if prefix == "retry cap" { 75 } else { 20 };
+                let duration = if prefix == "retry cap" { 45 } else { 20 };
                 json!({"kind":"down","duration_ms":duration})
             };
             traffic["faults"] = json!([{"at_ms":0,"target":"ratelimit_backend","kind":kind}]);
@@ -2154,17 +2159,14 @@ fn flow_lottery_bot_accounts_retry_and_advance_on_results() {
             (entered, issued),
             (
                 r#"requests_total{box="bots",outcome="timeout"}"#,
-                if prefix == "delayed original" { 4 } else { 0 },
+                if prefix == "delayed original" { 8 } else { 0 },
             ),
-            (
-                r#"requests_total{box="bots",outcome="not_selected"}"#,
-                if prefix == "tarpit" { 4 } else { 0 },
-            ),
+            (r#"requests_total{box="bots",outcome="not_selected"}"#, 0),
             (
                 r#"requests_total{box="bots",outcome="throttled"}"#,
                 match prefix {
-                    "backend down" => 4,
-                    "retry cap" => 8,
+                    "backend down" => 8,
+                    "retry cap" => 12,
                     _ => 0,
                 },
             ),
@@ -3207,7 +3209,9 @@ fn flow_bots_share_room_capacity_and_reuse_seats_on_retry() {
         ("fifo", true, true, Some(25), false, [2, 1, 2, 2, 0]),
         ("fifo", true, false, None, false, [1, 0, 1, 0, 0]),
         ("fifo", false, true, None, false, [2, 0, 2, 2, 0]),
-        ("fifo", true, true, None, true, [3, 0, 3, 2, 1]),
+        // the second bot account sends at 10 ms on its fixed plan, ahead of the human at 20 ms,
+        // so the human is admitted third, into the limiter window the second account used
+        ("fifo", true, true, None, true, [3, 0, 2, 2, 1]),
         (
             "shuffled_prequeue",
             true,
@@ -3727,12 +3731,13 @@ fn flow_per_client_buyer_buckets_keep_expired_room_sessions_ended() {
     req.engine = failcraft_schema::EngineKind::Exact;
     let exact = run(&req);
     for (metric, expected) in [
+        // patience never cuts the retry, which finds the session expired and re-queues
         (r#"admitted_total{box="room"}"#, 4),
-        (r#"requests_total{box="buyers",outcome="timeout"}"#, 4),
-        (r#"abandoned_total{box="buyers"}"#, 4),
-        (r#"requests_total{box="limiter",outcome="allowed"}"#, 4),
+        (r#"requests_total{box="buyers",outcome="timeout"}"#, 8),
+        (r#"abandoned_total{box="buyers"}"#, 0),
+        (r#"requests_total{box="limiter",outcome="allowed"}"#, 8),
         (r#"requests_total{box="checkout",outcome="blocked"}"#, 4),
-        (CONFIRMED, 0),
+        (CONFIRMED, 4),
     ] {
         assert_eq!(
             exact.counters.get(metric).copied().unwrap_or(0),
@@ -4282,7 +4287,7 @@ fn flow_routes_bots_and_filters_without_a_lottery() {
     for (case, timeouts, denied, bot_orders, orders) in [
         ("human tarpit", 4, 0, 0, 4),
         ("human challenge", 0, 0, 0, 4),
-        ("shared filter", 0, 8, 0, 4),
+        ("shared filter", 0, 4, 0, 4), // a blocked bot account never re-sends
         ("bot-only filter", 0, 4, 0, 4),
         ("buyer-only filter", 0, 0, 4, 4),
         ("direct bots", 0, 0, 4, 8),
@@ -4311,7 +4316,7 @@ fn flow_routes_bots_and_filters_without_a_lottery() {
         );
         let mut traffic = scenario(4, 100, 1);
         traffic["skus"][0]["per_user_limit"] = json!(1);
-        traffic["buyers"]["timeout_ms"] = json!(if case == "human tarpit" { 20 } else { 50 });
+        traffic["buyers"]["timeout_ms"] = json!(if case == "human tarpit" { 20 } else { 60 });
         if !case.starts_with("human") {
             let to = if matches!(case, "direct bots" | "buyer-only filter") {
                 "lb"
@@ -4400,8 +4405,10 @@ fn flow_direct_bots_retry_after_checkout_rejects_an_early_send() {
     let flow = run_flow(&req);
     req.engine = failcraft_schema::EngineKind::Exact;
     let exact = run(&req);
+    // Each account retries its 503s every 20 ms until the 50 ms start; the second account sends
+    // at 20 ms on the fixed plan, whatever the first was answered: 3 + 2 rejects per bot.
     for (metric, count) in [
-        (r#"requests_total{box="bots",outcome="not_started"}"#, 6),
+        (r#"requests_total{box="bots",outcome="not_started"}"#, 10),
         (r#"bot_orders_confirmed_total{sku="sku-0"}"#, 4),
         (CONFIRMED, 8),
     ] {
@@ -4696,9 +4703,11 @@ fn flow_per_client_windows_and_leaky_buckets_track_bot_accounts() {
 
 #[test]
 fn flow_lottery_per_client_bot_buckets_follow_account_identity() {
+    // Both accounts of a bot send by 10 ms and time out behind the 70 ms backend; their
+    // retries 10 ms later find their own one-token buckets empty. The notices come after a refill.
     for (outage, notify_ms, allowed, throttled, confirmed) in [
-        (false, 20, 6, 4, 3),
-        (false, 100, 8, 2, 5),
+        (false, 20, 8, 4, 5),
+        (false, 100, 8, 4, 5),
         (true, 20, 8, 0, 5),
     ] {
         let mut design = bot_lottery_with_limiter();
@@ -4751,7 +4760,7 @@ fn flow_lottery_per_client_bot_buckets_follow_account_identity() {
             (refused, throttled),
             (
                 r#"requests_total{box="bots",outcome="timeout"}"#,
-                if outage { 0 } else { 2 },
+                if outage { 0 } else { 4 },
             ),
             (r#"tokens_issued_total{box="lottery",who="bot"}"#, 4),
             (r#"tokens_issued_total{box="lottery",who="human"}"#, 1),
@@ -4775,26 +4784,20 @@ fn flow_lottery_per_client_bot_buckets_follow_account_identity() {
                     .filter(|b| b.counters.contains_key(refused))
                     .map(|b| b.start_ns / 1_000_000)
                     .collect();
-                assert_eq!(
-                    times,
-                    if notify_ms == 20 {
-                        &[60, 120][..]
-                    } else {
-                        &[60][..]
-                    }
-                );
+                assert_eq!(times, [60, 70]);
             }
         }
     }
 }
 
 #[test]
-fn flow_lottery_bot_notice_throttle_applies_retry_after_to_rotation() {
+/// A bot's throttled notice is its last send: no account waits on its Retry-After.
+fn flow_lottery_throttled_bot_notice_sends_nothing_more() {
     let mut design = bot_lottery_with_limiter();
     common::set_box(&mut design, "limiter", "/rate_per_s", json!(10));
     common::set_box(&mut design, "limiter", "/burst", json!(2));
     common::set_box(&mut design, "limiter", "/retry_after_ms", json!(120));
-    common::set_box(&mut design, "lottery", "/tokens", json!(3));
+    common::set_box(&mut design, "lottery", "/tokens", json!(5));
     common::set_box(&mut design, "lottery", "/entry_window_ms", json!(90));
     common::set_box(&mut design, "lottery", "/notify/ns", json!(5_000_000));
     let mut traffic = scenario(1, 100, 1);
@@ -4819,13 +4822,14 @@ fn flow_lottery_bot_notice_throttle_applies_retry_after_to_rotation() {
     let flow = run_flow(&req);
     req.engine = failcraft_schema::EngineKind::Exact;
     let exact = run(&req);
-    let unselected = r#"requests_total{box="bots",outcome="not_selected"}"#;
+    // Every account and its retry time out behind the two backend faults; the five entries all
+    // win, and the four bot notices find their accounts' buckets spent.
     for (metric, expected) in [
-        (r#"requests_total{box="bots",outcome="throttled"}"#, 2),
-        (r#"requests_total{box="bots",outcome="timeout"}"#, 4),
+        (r#"requests_total{box="bots",outcome="throttled"}"#, 4),
+        (r#"requests_total{box="bots",outcome="timeout"}"#, 8),
         (r#"requests_total{box="buyers",outcome="timeout"}"#, 1),
-        (unselected, 2),
-        (CONFIRMED, 3),
+        (r#"requests_total{box="bots",outcome="not_selected"}"#, 0),
+        (CONFIRMED, 5),
     ] {
         assert_eq!(
             exact.counters.get(metric).copied().unwrap_or(0),
@@ -4835,17 +4839,19 @@ fn flow_lottery_bot_notice_throttle_applies_retry_after_to_rotation() {
         assert_eq!(total(&flow, metric), expected, "Flow {metric}");
     }
     for buckets in [&exact.buckets, &flow.buckets] {
-        let times: Vec<_> = buckets
+        let last = buckets
             .iter()
-            .filter(|b| b.counters.contains_key(unselected))
+            .filter(|b| b.counters.keys().any(|k| k.contains(r#"box="bots""#)))
             .map(|b| b.start_ns / 1_000_000)
-            .collect();
-        assert_eq!(times, [210]);
+            .max();
+        // the retries' timeouts; nothing follows the 90 ms notices' 120 ms Retry-After
+        assert_eq!(last, Some(120));
     }
 }
 
 #[test]
-fn flow_lottery_non_adapting_bots_retry_blocked_accounts() {
+/// A real bot account is a loadgen buyer, which never re-sends a 403: each account sends once.
+fn flow_lottery_bots_never_resend_blocked_accounts() {
     for (kind, detect) in [("deny", 1.0), ("deny", 0.5), ("challenge", 1.0)] {
         let action = if kind == "deny" {
             json!({"kind":"deny"})
@@ -4891,21 +4897,21 @@ fn flow_lottery_non_adapting_bots_retry_blocked_accounts() {
         let entered = r#"requests_total{box="bots",outcome="entered"}"#;
         let exact_blocked = exact.counters[blocked];
         let exact_entered = exact.counters.get(entered).copied().unwrap_or(0);
-        assert_eq!(exact_blocked + 2 * exact_entered, 128);
-        assert_eq!(total(&flow, blocked) + 2 * total(&flow, entered), 128);
+        assert_eq!(exact_blocked + exact_entered, 64);
+        assert_eq!(total(&flow, blocked) + total(&flow, entered), 64);
         if detect == 1.0 {
-            assert_eq!(exact_blocked, 128);
+            assert_eq!(exact_blocked, 64);
             for buckets in [&flow.buckets, &exact.buckets] {
                 let dates: Vec<_> = buckets
                     .iter()
                     .filter(|b| b.counters.contains_key(blocked))
                     .map(|b| b.start_ns / 1_000_000)
                     .collect();
-                assert_eq!(dates, [0, 10, 20, 30]);
+                assert_eq!(dates, [0, 10]);
             }
         } else {
             assert!(exact_blocked > 0 && exact_entered > 0);
-            assert_eq!(total(&flow, blocked), 64);
+            assert_eq!(total(&flow, blocked), 32);
             assert_eq!(total(&flow, entered), 32);
         }
     }
@@ -5169,12 +5175,17 @@ fn flow_lottery_late_bot_packets_share_checkout_with_their_notices() {
 }
 
 #[test]
-fn flow_lottery_bot_notice_can_resolve_an_active_account() {
-    for (tokens, app_ms, selected_followup_at, selected_passes, bot_timeouts) in [
-        (4, 2, 150, 4, 4),
-        (2, 2, 150, 2, 4),
-        (4, 35, 250, 8, 4),
-        (4, 60, 270, 8, 8),
+fn flow_lottery_bot_notice_leaves_the_account_schedule_alone() {
+    // Each first account times out at 50 ms and retries 100 ms later, at 150 ms; its original
+    // enters at 70 ms. The second accounts send at 100 ms on the fixed plan, after the draw.
+    // The winners' notice at 120 ms is one more send: the 150 ms retry still goes out.
+    for (tokens, app_ms, passes, bot_timeouts, dates) in [
+        (4, 2, 8, 4, &[100][..]),
+        // the two losers' retries are refused too
+        (2, 2, 4, 4, &[100, 150][..]),
+        (4, 35, 8, 4, &[100][..]),
+        // the notices and the retries each outlast the 50 ms timeout behind 60 ms checkouts
+        (4, 60, 8, 8, &[100][..]),
     ] {
         let mut design = bot_lottery_with_limiter();
         common::set_box(&mut design, "lottery", "/tokens", json!(tokens));
@@ -5208,20 +5219,17 @@ fn flow_lottery_bot_notice_can_resolve_an_active_account() {
         req.engine = failcraft_schema::EngineKind::Exact;
         let exact = run(&req);
         let rejected = r#"requests_total{box="bots",outcome="not_selected"}"#;
+        let case = format!("{tokens} tokens, {app_ms} ms checkout");
         for (label, expected) in [
             (r#"entries_total{box="lottery"}"#, 4),
-            (
-                r#"requests_total{box="lottery",outcome="pass"}"#,
-                selected_passes,
-            ),
+            (r#"requests_total{box="lottery",outcome="pass"}"#, passes),
             (
                 r#"requests_total{box="bots",outcome="timeout"}"#,
                 bot_timeouts,
             ),
             (r#"bot_orders_confirmed_total{sku="sku-0"}"#, tokens),
-            (rejected, 4),
+            (rejected, 4 + 4 - tokens),
         ] {
-            let case = format!("{tokens} tokens, {app_ms} ms checkout");
             assert_eq!(
                 exact.counters.get(label).copied().unwrap_or(0),
                 expected,
@@ -5234,21 +5242,12 @@ fn flow_lottery_bot_notice_can_resolve_an_active_account() {
             );
         }
         for buckets in [&flow.buckets, &exact.buckets] {
-            let dates: Vec<_> = buckets
+            let got: Vec<_> = buckets
                 .iter()
                 .filter(|b| b.counters.contains_key(rejected))
                 .map(|b| b.start_ns / 1_000_000)
                 .collect();
-            assert_eq!(
-                dates.first().copied(),
-                Some(selected_followup_at),
-                "{tokens} tokens, {app_ms} ms checkout"
-            );
-            let upper = selected_followup_at + if app_ms == 35 { 10 } else { 0 };
-            assert!(
-                dates.iter().all(|&date| date <= upper),
-                "{tokens} tokens, {app_ms} ms checkout: {dates:?}"
-            );
+            assert_eq!(got, dates, "{case}");
         }
     }
 }
@@ -5832,7 +5831,19 @@ fn flow_room_modes_match_exact_fairness_at_a_tight_session_cap() {
             total(flow, admits).abs_diff(exact.counters[admits]) <= 1,
             "{mode}"
         );
-        let exact_fairness = fairness(&exact.summary);
+        // A random draw's share is one sample of ~40 winners (seeds 1-12: 0.95-0.975, 2a: 0.9),
+        // so flow's mean-field share is held to the exact mean over four seeds.
+        let seeds: &[&str] = if mode == "random" {
+            &["0000000000000001", "0000000000000002", "0000000000000003"]
+        } else {
+            &[]
+        };
+        let mut exact_fairness = fairness(&exact.summary);
+        for seed in seeds {
+            req.seed = seed.parse().unwrap();
+            exact_fairness += fairness(&run(&req).summary);
+        }
+        exact_fairness /= (seeds.len() + 1) as f64;
         let flow_fairness = fairness(&flow.summary);
         assert!(
             (flow_fairness - exact_fairness).abs() <= failcraft_sim_flashsale::flow::FAIRNESS_ABS,
@@ -6331,7 +6342,8 @@ fn flow_room_retry_with_patience_reenters_after_session_expiry() {
     traffic["buyers"]["timeout_ms"] = json!(60);
     traffic["buyers"]["retry"] = json!({"max_attempts":2,"backoff":{"kind":"fixed","ms":10}});
     for (session_ms, patience_ms, extra_tickets, retries) in
-        [(30, 120, 4, 4), (1000, 120, 0, 4), (30, 68, 0, 0)]
+        // patience never cuts a retry: 68 ms behaves as 120 ms
+        [(30, 120, 4, 4), (1000, 120, 0, 4), (30, 68, 4, 4)]
     {
         room["session_ms"] = json!(session_ms);
         traffic["buyers"]["patience_ms"] = json!(patience_ms);
@@ -6582,8 +6594,9 @@ fn flow_shuffled_prequeue_patience_expires_old_cohorts_before_open() {
     assert!(total(&flow, admitted).saturating_add(total(&flow, abandoned)) >= 999);
 }
 
+/// A `Retry-After` wait past patience still retries: the loadgen checks patience only before polls.
 #[test]
-fn flow_retry_after_must_fit_the_buyer_patience_deadline() {
+fn flow_retry_after_ignores_the_buyer_patience() {
     let mut limiter = testdata("flashsale/box-defaults.json")["rate_limiter"].clone();
     limiter["id"] = json!("limiter");
     limiter["kind"] = json!("rate_limiter");
@@ -6596,7 +6609,7 @@ fn flow_retry_after_must_fit_the_buyer_patience_deadline() {
     traffic["buyers"]["retry"] = json!({"max_attempts":2, "backoff":{"kind":"fixed", "ms":10}});
     let abandoned = r#"abandoned_total{box="buyers"}"#;
     let retries = r#"retries_total{box="buyers"}"#;
-    for (patience_ms, expected) in [(999, [15, 0]), (1_000, [0, 15])] {
+    for (patience_ms, expected) in [(999, [0, 15]), (1_000, [0, 15])] {
         traffic["buyers"]["patience_ms"] = json!(patience_ms);
         let mut req = flow_request(design.clone(), traffic.clone(), 3_000);
         let flow = run_flow(&req);
@@ -6640,9 +6653,10 @@ fn flow_fifo_room_retry_patience_uses_age_from_the_original_ticket() {
     req.engine = failcraft_schema::EngineKind::Exact;
     let exact = run(&req);
     for (label, expected) in [
-        (r#"admitted_total{box="room"}"#, 20),
-        (r#"retries_total{box="buyers"}"#, 10),
-        (r#"abandoned_total{box="buyers"}"#, 20),
+        // retries run past patience; only room polls past it abandon
+        (r#"admitted_total{box="room"}"#, 10),
+        (r#"retries_total{box="buyers"}"#, 20),
+        (r#"abandoned_total{box="buyers"}"#, 10),
     ] {
         assert_eq!(exact.counters[label], expected, "Exact {label}");
         assert!(
@@ -7240,6 +7254,23 @@ fn flow_payment_latency_shows_in_client_latency() {
     assert!(s.latency.p50_ns >= 120_000_000, "{:?}", s.latency);
 }
 
+#[test]
+fn flow_idempotency_key_writes_add_latency_only_when_enabled() {
+    // tiny(): stmt 300 µs, commit 1 ms constant, so the two key writes add 2.6 ms
+    let p50 = |idem: bool| {
+        let mut d = common::tiny(json!({"kind":"conditional_update"}), "read_committed");
+        common::set(&mut d, "/boxes/1/idempotency", json!(idem));
+        let r = common::run_flow(&common::flow_request(
+            d,
+            common::scenario(50, 100, 5000),
+            10_000,
+        ));
+        summary_of(r).latency.p50_ns as i64
+    };
+    let (on, off) = (p50(true), p50(false));
+    assert!((on - off - 2_600_000).abs() <= 100_000, "on {on} off {off}");
+}
+
 fn summary_of(r: FlowRun) -> failcraft_schema::FlashSaleSummary {
     serde_json::from_value(r.summary.sim_summary).unwrap()
 }
@@ -7653,11 +7684,11 @@ fn kv_stock_design(
 
 #[test]
 fn flow_cache_kv_lua_and_slow_script() {
-    let r = run_flow(&flow_request(
-        kv_stock_design("valkey", json!({"kind": "lua_reservation"}), None, None),
-        scenario(400, 100, 200),
-        60_000,
-    ));
+    // 2,000 buyers a second hold a thread for app_time (2 ms) before the reservation: 64 threads
+    // keep the checkout out of the way, so only the kv script sets the latency
+    let mut fast = kv_stock_design("valkey", json!({"kind": "lua_reservation"}), None, None);
+    set(&mut fast, "/boxes/1/threads_per_replica", json!(64));
+    let r = run_flow(&flow_request(fast.clone(), scenario(400, 100, 200), 60_000));
     let s = summary_of(r);
     assert_eq!(
         check(&s, failcraft_schema::CheckId::Oversold).status,
@@ -7669,7 +7700,7 @@ fn flow_cache_kv_lua_and_slow_script() {
     );
     assert_eq!(s.skus[0].cache_value, Some(0));
 
-    let mut slow = kv_stock_design("valkey", json!({"kind": "lua_reservation"}), None, None);
+    let mut slow = fast;
     set(
         &mut slow,
         "/boxes/2/script_time",
@@ -7927,11 +7958,10 @@ fn flow_async_design(
 fn flow_queue_direct_dlq_memory_alarm_and_kafka_hot_partition() {
     // 1. Buyers hear ok before worker completes + RabbitMQ poison hits DLQ
     let rb = json!({"kind": "rabbitmq", "prefetch": 4, "delivery_limit": 5, "dead_letter": true, "memory_alarm_msgs": 100_000});
-    let r = run_flow(&flow_request(
-        flow_async_design(rb.clone(), true, 0.1, 0.0),
-        scenario(400, 100, 200),
-        60_000,
-    ));
+    // 64 threads: 2,000 buyers a second each hold one for app_time (2 ms) before the reservation
+    let mut direct = flow_async_design(rb.clone(), true, 0.1, 0.0);
+    set(&mut direct, "/boxes/1/threads_per_replica", json!(64));
+    let r = run_flow(&flow_request(direct, scenario(400, 100, 200), 60_000));
     let dead = total(&r, r#"dead_letters_total{box="q"}"#);
     assert!(dead > 0 && total(&r, r#"redeliveries_total{box="q"}"#) >= 4 * dead);
     assert!(summary_of(r).latency.p50_ns < 5_000_000);
@@ -8453,7 +8483,8 @@ fn flow_sidecar_limit_caps_throughput() {
         &[("mesh", "/sidecar/max_concurrency", json!(16))],
     );
     assert!(total(&tight, r#"mesh_overflow_total{box="mesh"}"#) > 0);
-    assert!(total(&tight, r#"mesh_ejections_total{box="mesh"}"#) > 0);
+    // Envoy's overflow 503s never count toward outlier ejection.
+    assert_eq!(total(&tight, r#"mesh_ejections_total{box="mesh"}"#), 0);
     assert!(k8s_summary_of(&tight).scale_events.is_empty());
     assert_eq!(total(&roomy, r#"mesh_overflow_total{box="mesh"}"#), 0);
     assert_eq!(total(&roomy, r#"mesh_ejections_total{box="mesh"}"#), 0);

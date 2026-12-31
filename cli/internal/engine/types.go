@@ -21,6 +21,7 @@ type RunRequest struct {
 type RunOptions struct {
 	BucketMS  uint32 `json:"bucket_ms,omitempty"`
 	MaxEvents uint64 `json:"max_events,omitempty"`
+	DrainMS   uint64 `json:"drain_ms,omitempty"` // exact engine only: model in-flight work past duration_ms
 }
 
 type HistSummary struct {
@@ -224,6 +225,7 @@ type Profile struct {
 	Created       string             `json:"created"`
 	Machine       *Environment       `json:"machine,omitempty"`
 	Components    []ComponentProfile `json:"components"`
+	HTTPHopNS     *uint64            `json:"http_hop_ns,omitempty"` // nil: a profile saved before it, 1 ms
 	Measurements  []Measurement      `json:"measurements,omitempty"`
 }
 

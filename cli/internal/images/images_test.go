@@ -203,6 +203,11 @@ func TestLoadOverlaysReleaseRef(t *testing.T) {
 	if tbl[ServicesImage].Tag != "ghcr.io/acme/failcraft-services" {
 		t.Fatalf("tag = %q", tbl[ServicesImage].Tag)
 	}
+	for _, platform := range []string{"linux/amd64", "linux/arm64"} {
+		if !tbl.HasPlatform(ServicesImage, platform) {
+			t.Fatalf("release image has no %s build in the table: doctor would refuse every run", platform)
+		}
+	}
 }
 
 func TestLoadRejectsBadReleaseRefs(t *testing.T) {

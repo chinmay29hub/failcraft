@@ -711,6 +711,8 @@ pub(crate) struct Client {
     total_ticks: usize,
     max_attempts: usize,
     timeout_ms: u32,
+    /// Network time a core answer records on top (`Topology::core_net_hops`); 0 at the edge.
+    pub(super) core_hop_ns: u64,
     dc_prob: f64,
     dc_delays: Delays,
     draw_schedules_clicks: bool,
@@ -798,11 +800,9 @@ struct DrawVisits {
 }
 
 struct TimedRetries {
-    deadline_ns: Option<u64>,
     backoff: Vec<Vec<(f64, f64)>>,
-    /// `[eligible to retry, abandoned, timed out]` when the attempt ends.
-    decisions: DelayLine<3>,
-    abandoned: Carry,
+    /// `[eligible to retry, timed out]` when the attempt ends.
+    decisions: DelayLine<2>,
 }
 
 impl Client {
@@ -834,6 +834,7 @@ impl Client {
             total_ticks,
             max_attempts,
             timeout_ms: b.timeout_ms,
+            core_hop_ns: 0,
             dc_prob: b.double_click_prob,
             dc_delays: delays(double_click_s(s), dt_s),
             draw_schedules_clicks: false,
@@ -871,7 +872,6 @@ impl Client {
             timed: (timed_edge
                 || (max_attempts > 1 && (b.patience_ms.is_some() || b.refresh.is_some())))
             .then(|| TimedRetries {
-                deadline_ns: b.patience_ms.map(|ms| u64::from(ms) * 1_000_000),
                 backoff: (1..max_attempts)
                     .map(|r| {
                         let probes = backoff_s(&b.retry.backoff, r);
@@ -886,7 +886,6 @@ impl Client {
                     })
                     .collect(),
                 decisions: DelayLine::new(horizon),
-                abandoned: Carry::default(),
             }),
             room_departures: None,
             room_visit_departures: None,
@@ -1499,10 +1498,32 @@ impl Client {
         early: f64,
         o: Outcome,
         latency_s: f64,
+        clock: AttemptClock,
+        m: &mut Metrics,
+        h: &Handles,
+        visits: &[DrawVisit],
+    ) {
+        let hop_ns = self.core_hop_ns;
+        self.reply(
+            k, try_ix, mass, early, o, latency_s, clock, m, h, visits, hop_ns,
+        );
+    }
+
+    /// `respond_with_visits` recording `hop_ns` of network time on top of the latency.
+    #[allow(clippy::too_many_arguments)]
+    fn reply(
+        &mut self,
+        k: usize,
+        try_ix: usize,
+        mass: f64,
+        early: f64,
+        o: Outcome,
+        latency_s: f64,
         mut clock: AttemptClock,
         m: &mut Metrics,
         h: &Handles,
         visits: &[DrawVisit],
+        hop_ns: u64,
     ) {
         clock.refresh_used =
             self.schedule_refreshes(k, try_ix, mass, early, latency_s, clock, visits);
@@ -1510,7 +1531,7 @@ impl Client {
         self.record(
             ix,
             mass,
-            ((latency_s + clock.edge_s + clock.held_s) * 1e9).round() as u64,
+            ((latency_s + clock.edge_s + clock.held_s) * 1e9).round() as u64 + hop_ns,
             m,
             h,
         );
@@ -1605,7 +1626,7 @@ impl Client {
         {
             let at = k.saturating_add((clock.until_reply(latency_s) / self.dt_s).ceil() as usize);
             if at < self.total_ticks {
-                timed.decisions.add(k, at, [0.0, 0.0, mass]);
+                timed.decisions.add(k, at, [0.0, mass]);
             }
         } else {
             self.record(TIMEOUT, mass, u64::from(self.timeout_ms) * 1_000_000, m, h);
@@ -1752,7 +1773,7 @@ impl Client {
         h: &Handles,
     ) {
         if mass[0] > 0.0 {
-            self.respond(
+            self.reply(
                 k,
                 MAX_TRIES,
                 mass[0],
@@ -1762,6 +1783,8 @@ impl Client {
                 AttemptClock::default(),
                 m,
                 h,
+                &[],
+                0,
             );
         }
         if mass[1] > 0.0 {
@@ -1774,6 +1797,7 @@ impl Client {
         k: usize,
         sends: Sends,
         retry_after_ms: u32,
+        latency_s: f64,
         m: &mut Metrics,
         h: &Handles,
     ) {
@@ -1789,47 +1813,51 @@ impl Client {
                             .filter(|v| v.live_try(try_ix) && v.replay == replay)
                             .copied()
                             .collect();
-                        self.respond_with_visits(
+                        self.reply(
                             k,
                             try_ix,
                             mass,
                             sends.early,
                             outcome,
-                            0.0,
+                            latency_s,
                             sends.clock(try_ix),
                             m,
                             h,
                             &visits,
+                            0,
                         );
                     }
                 }
             } else if full + replay > 0.0 {
                 let clock = sends.clock(try_ix);
-                self.respond_with_visits(
+                self.reply(
                     k,
                     try_ix,
                     full + replay,
                     sends.early,
                     outcome,
-                    0.0,
+                    latency_s,
                     clock,
                     m,
                     h,
                     &sends.draw_visits,
+                    0,
                 );
             }
         }
         if sends.double_click > 0.0 {
-            self.respond(
+            self.reply(
                 k,
                 MAX_TRIES,
                 sends.double_click,
                 sends.early,
                 outcome,
-                0.0,
+                latency_s,
                 sends.clock(MAX_TRIES),
                 m,
                 h,
+                &[],
+                0,
             );
         }
         self.edge_result(k, [0.0, sends.live_bots()], outcome, 0.0, m, h);
@@ -1887,24 +1915,12 @@ impl Client {
 
     /// A primary timeout keeps its session while another try is scheduled. A double
     /// click's timeout leaves the primary session alone.
-    pub(super) fn session_after_timeout(&self, try_ix: usize, age_s: f64) -> f64 {
-        if try_ix == MAX_TRIES {
-            return 1.0;
+    pub(super) fn session_after_timeout(&self, try_ix: usize) -> f64 {
+        if try_ix == MAX_TRIES || try_ix + 1 < self.max_attempts {
+            1.0
+        } else {
+            0.0
         }
-        if try_ix + 1 >= self.max_attempts {
-            return 0.0;
-        }
-        let Some(timed) = &self.timed else {
-            return 1.0;
-        };
-        let Some(deadline) = timed.deadline_ns else {
-            return 1.0;
-        };
-        timed.backoff[try_ix]
-            .iter()
-            .filter(|(wait, _)| (((age_s + wait) * 1e9).round() as u64) <= deadline)
-            .map(|(_, share)| share)
-            .sum()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1926,18 +1942,16 @@ impl Client {
         if r >= self.max_attempts {
             return;
         }
-        if let Some(patience) = &mut self.timed {
+        if let Some(timed) = &mut self.timed {
             let reply_delay_s = clock.until_reply(latency_s);
             let reply_age_s = clock.prior_s + clock.queued_s + reply_delay_s;
             let reply_at = k.saturating_add((reply_delay_s / self.dt_s).ceil() as usize);
-            let mut abandoned = 0.0;
-            let mut abandoned_visits = Vec::new();
             let mut tracked = 0.0;
             let override_probe = [(override_s, 1.0)];
             let backoff = if override_s > 0.0 {
                 &override_probe[..]
             } else {
-                &patience.backoff[r - 1]
+                &timed.backoff[r - 1]
             };
             let mut start = 0.0;
             for &(wait_s, share) in backoff {
@@ -1945,9 +1959,6 @@ impl Client {
                 start += share;
                 let mut part = mass * share;
                 let age_s = reply_age_s + wait_s;
-                let gives_up = patience
-                    .deadline_ns
-                    .is_some_and(|deadline| (age_s * 1e9).round() as u64 > deadline);
                 let delay = (((reply_delay_s + wait_s) / self.dt_s).ceil() as usize).max(1);
                 let at = k.saturating_add(delay);
                 if let Some(draw) = &mut self.draw_retries
@@ -1959,7 +1970,6 @@ impl Client {
                         // the next tick at the earliest.
                         send_at: at.max(reply_at.saturating_add(1)),
                         age_s,
-                        abandoned: gives_up,
                     };
                     for visit in visits.iter().filter(|v| v.live_try(try_ix)) {
                         if !draw.tracks(visit) {
@@ -1980,18 +1990,6 @@ impl Client {
                         }
                     }
                 }
-                if gives_up {
-                    abandoned += part;
-                    if self.room_visit_departures.is_some() {
-                        abandoned_visits.extend(
-                            visits
-                                .iter()
-                                .filter(|visit| visit.live_try(try_ix))
-                                .filter_map(|visit| visit.slice(slice_start, share)),
-                        );
-                    }
-                    continue;
-                }
                 if at < self.total_ticks && part > 0.0 {
                     let mut clock = clock;
                     clock.room_share = clock.valid_room(at as f64 * self.dt_s);
@@ -2009,21 +2007,9 @@ impl Client {
                 }
             }
             if reply_at < self.total_ticks {
-                patience.decisions.add(
-                    k,
-                    reply_at,
-                    [(mass - tracked - abandoned).max(0.0), abandoned, 0.0],
-                );
-                if abandoned > 0.0 {
-                    self.complete_room_session(
-                        k,
-                        try_ix,
-                        abandoned,
-                        reply_delay_s,
-                        clock,
-                        &abandoned_visits,
-                    );
-                }
+                timed
+                    .decisions
+                    .add(k, reply_at, [(mass - tracked).max(0.0), 0.0]);
             }
             return;
         }
@@ -2063,15 +2049,12 @@ impl Client {
             let [timed_out] = line.take(k);
             self.bot_result(TIMEOUT, timed_out, m, h);
         }
-        if let Some(patience) = &mut self.timed {
-            let [mut retry, mut abandoned, timed_out] = patience.decisions.take(k);
+        if let Some(timed) = &mut self.timed {
+            let [mut retry, timed_out] = timed.decisions.take(k);
             if let Some(draw) = &mut self.draw_retries {
-                let [draw_retry, draw_abandoned] = draw.finish_replies(k, self.total_ticks);
-                retry += draw_retry;
-                abandoned += draw_abandoned;
+                retry += draw.finish_replies(k, self.total_ticks);
             }
             super::server::add_counter(m, h.buyer_retries, &mut self.retries, retry);
-            super::server::add_counter(m, h.buyer_abandoned, &mut patience.abandoned, abandoned);
             if timed_out > 0.0 {
                 self.record(
                     TIMEOUT,

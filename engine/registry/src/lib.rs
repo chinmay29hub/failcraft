@@ -72,13 +72,15 @@ fn exact_only(engine: EngineKind) -> Result<(), String> {
 pub fn buyer_schedule(request_json: &str) -> Result<String, String> {
     let req: RunRequest =
         serde_json::from_str(request_json).map_err(|e| format!("invalid request: {e}"))?;
-    let opts = EngineOptions::from_request(&req)?;
+    EngineOptions::from_request(&req)?;
     if req.sim != failcraft_sim_flashsale::SIM_ID {
         return Err(no_real_mode(&req.sim));
     }
     exact_only(req.engine)?;
     let (params, _) = failcraft_sim_flashsale::parse_and_validate(&req)?;
-    let schedule = failcraft_sim_flashsale::real::schedule(&params, req.seed, opts.end.as_ns());
+    // The wire schedule stops at duration_ms: a drain is model-only.
+    let schedule =
+        failcraft_sim_flashsale::real::schedule(&params, req.seed, req.duration_ms * 1_000_000);
     serde_json::to_string(&schedule).map_err(|e| format!("serialize: {e}"))
 }
 

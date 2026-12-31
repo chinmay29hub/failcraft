@@ -13,7 +13,6 @@ import {
   SCENARIOS,
   type ScenarioSetup,
   SIM_ID,
-  validateDesign,
   validateParams,
 } from "@failcraft/sim-flashsale-ui";
 import { engineAvailable, unavailableEngineNotice } from "../engine";

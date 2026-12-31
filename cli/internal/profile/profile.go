@@ -15,6 +15,10 @@ const idPattern = "^[a-z0-9][a-z0-9-]{0,63}$"
 
 var idRE = regexp.MustCompile(idPattern)
 
+// DefaultHTTPHopNS is what the engine charges per HTTP hop when a design sets no http_hop_ns; MaxHTTPHopNS is the
+// engine's bound.
+const DefaultHTTPHopNS, MaxHTTPHopNS uint64 = 1_000_000, 1_000_000_000
+
 func ValidID(id string) bool { return idRE.MatchString(id) }
 
 func Validate(p engine.Profile) error {
@@ -32,6 +36,9 @@ func Validate(p engine.Profile) error {
 	}
 	if _, err := time.Parse(time.RFC3339, p.Created); err != nil {
 		return fmt.Errorf("profile created %q is not an RFC 3339 time", p.Created)
+	}
+	if p.HTTPHopNS != nil && *p.HTTPHopNS > MaxHTTPHopNS {
+		return fmt.Errorf("http_hop_ns must be at most %d", MaxHTTPHopNS)
 	}
 	seen := make(map[string]bool, len(p.Components))
 	for _, c := range p.Components {

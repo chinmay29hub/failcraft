@@ -18,6 +18,10 @@ pub enum EngineKind {
 pub struct RunOptions {
     pub bucket_ms: u32,
     pub max_events: u64,
+    /// Exact engine only: the model keeps handling in-flight work this long after `duration_ms`,
+    /// while no client sends start, as a real run drains. 0 (the default) means none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub drain_ms: u64,
 }
 
 impl Default for RunOptions {
@@ -25,8 +29,14 @@ impl Default for RunOptions {
         Self {
             bucket_ms: 100,
             max_events: 50_000_000,
+            drain_ms: 0,
         }
     }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn is_zero(v: &u64) -> bool {
+    *v == 0
 }
 
 /// u64 JSON fields must stay <= 2^53-1 (JavaScript number precision).
@@ -166,9 +176,22 @@ mod tests {
             r.options,
             RunOptions {
                 bucket_ms: 100,
-                max_events: 50_000_000
+                max_events: 50_000_000,
+                drain_ms: 0,
             }
         );
+    }
+
+    /// A zero drain is left out, so requests (and their hashes) without one are unchanged.
+    #[test]
+    fn zero_drain_is_not_serialized() {
+        let json = serde_json::to_value(RunOptions::default()).unwrap();
+        assert!(json.get("drain_ms").is_none());
+        let with = RunOptions {
+            drain_ms: 5,
+            ..RunOptions::default()
+        };
+        assert_eq!(serde_json::to_value(with).unwrap()["drain_ms"], 5);
     }
     #[test]
     fn inputs_reject_unknown_fields() {

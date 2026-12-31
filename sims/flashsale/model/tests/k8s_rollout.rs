@@ -7,7 +7,7 @@ use common::{
     with_deployment, with_rollout,
 };
 
-fn roll(replicas: u32, set_to: Option<u32>, buyers: u32) -> common::Run {
+fn roll_request(replicas: u32, set_to: Option<u32>, buyers: u32) -> failcraft_schema::RunRequest {
     let mut d = tiny(json!({"kind": "conditional_update"}), "read_committed");
     set(&mut d, "/boxes/1/replicas", json!(replicas));
     let d = with_rollout(
@@ -17,26 +17,38 @@ fn roll(replicas: u32, set_to: Option<u32>, buyers: u32) -> common::Run {
         25,
         set_to,
     );
-    run(&request(
+    request(
         d,
         scenario(buyers, 1_000_000, 60_000),
         "000000000000002a",
         60_000,
-    ))
+    )
+}
+
+fn roll(replicas: u32, set_to: Option<u32>, buyers: u32) -> common::Run {
+    run(&roll_request(replicas, set_to, buyers))
 }
 
 #[test]
 fn rolling_update_dip_and_finish_d4() {
     let r = roll(4, None, 100);
     let dep = &k8s(&r).deployments[0];
+    // 25%/25% of 4 (at most 5 pods, 3 available): the first old pod scaled down frees room for
+    // a second new one, so two 5 s pod starts run side by side and the rollout ends at 20 s
     assert_eq!(
         (
             dep.min_ready_during_rollout,
             dep.rollout_done_ns,
             dep.final_ready
         ),
-        (Some(3), Some(30_000_000_000), 4)
+        (Some(3), Some(20_000_000_000), 4)
     );
+    let mut req = roll_request(4, None, 100);
+    req.engine = failcraft_schema::EngineKind::Flow;
+    let flow: failcraft_schema::FlashSaleSummary =
+        serde_json::from_value(run_flow(&req).summary.sim_summary).unwrap();
+    let done = flow.k8s.unwrap().deployments[0].rollout_done_ns.unwrap();
+    assert!(done.abs_diff(20_000_000_000) < 200_000_000, "flow {done}");
     assert!(r.buckets.iter().all(|b| {
         b.gauges
             .get(r#"pods_desired{box="dep"}"#)

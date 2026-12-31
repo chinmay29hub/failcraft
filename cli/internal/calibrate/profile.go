@@ -191,7 +191,14 @@ func Resolve(home, arg string, published []byte) (engine.Profile, error) {
 	if strings.HasSuffix(arg, ".json") {
 		return readProfile(os.Stat, os.Open, arg)
 	}
-	return engine.Profile{}, fmt.Errorf("no profile %q: use auto, published, a profile id from failcraft calibrate, or a .json path", arg)
+	if profiles, err := listProfiles(home, func(string, error) {}); err == nil { // the newest profile with this --name
+		for _, p := range profiles {
+			if p.Source == "calibrated" && p.Name == arg {
+				return p, nil
+			}
+		}
+	}
+	return engine.Profile{}, fmt.Errorf("no profile %q: use auto, published, a profile name or id from failcraft calibrate, or a .json path", arg)
 }
 
 func resolveID(home, id string) (engine.Profile, error) {

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -33,20 +34,40 @@ func newListCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			table := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 			for _, p := range presets {
 				verdict := "real"
 				if d, err := flashsale.ParseDesign(p.Raw); err != nil {
 					verdict = "simulation only (" + err.Error() + ")"
 				} else if msgs := d.Unsupported(); len(msgs) > 0 {
 					verdict = "simulation only (" + strings.Join(msgs, "; ") + ")"
+					if onlyK8s(msgs) {
+						verdict = "real only with --target k8s (a kind cluster); on Docker, simulation only"
+						if k8s := append(d.UnsupportedFor("k8s"), d.KubeSimulationOnly()...); len(k8s) > 0 {
+							verdict = "simulation only (" + strings.Join(k8s, "; ") + ")"
+						}
+					}
 				}
-				_, _ = fmt.Fprintf(out, "  %d  %-24s %s\n", p.Number, p.ID, verdict)
+				_, _ = fmt.Fprintf(table, "  %d\t%s\t%s\n", p.Number, p.ID, verdict)
+			}
+			if err := table.Flush(); err != nil {
+				return err
 			}
 			_, _ = fmt.Fprintf(out, "\nSTACK\n  %s\n", a.stackLine(cmd, flashsale.SimID))
 			a.printRuns(out)
 			return nil
 		},
 	}
+}
+
+// onlyK8s reports whether every reason is "runs only on the Kubernetes target", so list can say it once.
+func onlyK8s(msgs []string) bool {
+	for _, m := range msgs {
+		if !strings.Contains(m, "--target k8s") {
+			return false
+		}
+	}
+	return true
 }
 
 // printRuns lists the latest five saved runs with their check statuses.
@@ -82,6 +103,9 @@ func (a *app) stackLine(cmd *cobra.Command, sim string) string {
 	if err != nil {
 		return err.Error()
 	}
+	if st.Target == "k8s" { // Compose knows nothing about the pods
+		return a.kubeStackLine(cmd.Context(), home, sim, st)
+	}
 	cs, err := a.docker.In(stack.Dir(home, sim)).ComposePs(cmd.Context(), st.Project)
 	if err != nil {
 		return fmt.Sprintf("design %s (docker unavailable: %v)", st.DesignID, err)
@@ -95,9 +119,13 @@ func (a *app) stackLine(cmd *cobra.Command, sim string) string {
 			healthy++
 		}
 	}
-	age := "<1m"
+	return fmt.Sprintf("design %s, up %s, %d/%d healthy", st.DesignID, upFor(st), healthy, len(cs))
+}
+
+// upFor is how long the stack has been up, in minutes.
+func upFor(st stack.State) string {
 	if d := time.Since(st.CreatedAt).Round(time.Minute); d >= time.Minute {
-		age = strings.TrimSuffix(d.String(), "0s") // 1h30m0s → 1h30m
+		return strings.TrimSuffix(d.String(), "0s") // 1h30m0s → 1h30m
 	}
-	return fmt.Sprintf("design %s, up %s, %d/%d healthy", st.DesignID, age, healthy, len(cs))
+	return "<1m"
 }

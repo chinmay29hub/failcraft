@@ -1,10 +1,10 @@
 {
   "cases": [
     {
-      "engine_version": "0.1.0",
-      "events_processed": 15163,
+      "engine_version": "0.2.0",
+      "events_processed": 26106,
       "name": "preset-01-naive-rmw-seed42",
-      "output_hash": "cf68cf256695699b",
+      "output_hash": "019f3020e4111cb2",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -141,13 +141,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "032b613935498179"
+      "result_hash": "d13ad6f93537d870"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 14492,
+      "engine_version": "0.2.0",
+      "events_processed": 22682,
       "name": "preset-02-select-for-update-seed42",
-      "output_hash": "f30ccec424d2944e",
+      "output_hash": "e378f92784d0fa98",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -284,13 +284,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "38f941126c6b0b04"
+      "result_hash": "580ebfb8c1abe108"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 15334,
+      "engine_version": "0.2.0",
+      "events_processed": 26751,
       "name": "preset-03-optimistic-retry-seed42",
-      "output_hash": "88078f01e30eba0e",
+      "output_hash": "924eb6d3c0f3fd1e",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -428,13 +428,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "98a641cedc5284d3"
+      "result_hash": "cc6adee73f2019e7"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 13757,
+      "engine_version": "0.2.0",
+      "events_processed": 25000,
       "name": "preset-04-conditional-update-seed42",
-      "output_hash": "c3296da32bc55074",
+      "output_hash": "ff5a2874e9904fb1",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -571,13 +571,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "8b1d1ce8ec19c0ac"
+      "result_hash": "52dceba95cdb075f"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 15454,
+      "engine_version": "0.2.0",
+      "events_processed": 26818,
       "name": "preset-01-naive-rmw-repeatable-read-seed42",
-      "output_hash": "9be4882d07867b60",
+      "output_hash": "ffe69cf830e7247b",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -714,13 +714,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "db168b3d9bc639ee"
+      "result_hash": "1c5a341b54a57eff"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 2187,
+      "engine_version": "0.2.0",
+      "events_processed": 3811,
       "name": "undersell-demo-seed363",
-      "output_hash": "a6781010ab468690",
+      "output_hash": "bab5ab7180c2841f",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -853,7 +853,7 @@
         "seed": "000000000000016b",
         "sim": "flashsale"
       },
-      "result_hash": "6c4be911a557452d"
+      "result_hash": "34348eccf2d316ec"
     }
   ]
 }

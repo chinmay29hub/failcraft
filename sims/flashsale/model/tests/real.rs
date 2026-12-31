@@ -78,7 +78,8 @@ fn fixture_checks_match_expected() {
         (s.initial, s.confirmed, s.true_remaining, s.row_value),
         (2, 3, -1, 0)
     );
-    assert_eq!(sim.latency.count, 6);
+    // Gate ("queued") replies and bots are not buyer checkout latency.
+    assert_eq!(sim.latency.count, 5);
 }
 
 #[test]

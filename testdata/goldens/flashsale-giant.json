@@ -1,10 +1,10 @@
 {
   "cases": [
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 180000,
       "name": "giant-double11-peak",
-      "output_hash": "5fab98020fb1df5c",
+      "output_hash": "df446e09510946c0",
       "request": {
         "duration_ms": 900000,
         "engine": "flow",
@@ -141,13 +141,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "64a069694fa10245"
+      "result_hash": "f09b1f887d402a7b"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 120000,
       "name": "giant-double11-2012",
-      "output_hash": "a034093bdf77a9b1",
+      "output_hash": "7768880bf7e26637",
       "request": {
         "duration_ms": 600000,
         "engine": "flow",
@@ -284,13 +284,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "98802a645fde90e5"
+      "result_hash": "501b020a4f7c0524"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 180000,
       "name": "giant-double11-waves",
-      "output_hash": "a99357a0c250dcd6",
+      "output_hash": "07dd26a14b6d0257",
       "request": {
         "duration_ms": 900000,
         "engine": "flow",
@@ -430,7 +430,7 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "f0969473deff0410"
+      "result_hash": "7cfcd3c590e75fb1"
     }
   ]
 }

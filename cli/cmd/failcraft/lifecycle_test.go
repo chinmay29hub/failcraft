@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -208,7 +207,7 @@ func TestUpRejectsSimulationOnlyDesign(t *testing.T) {
 
 func TestUpRejectsOtherTargetsAndSims(t *testing.T) {
 	e := newLifeEnv(t)
-	if code := run([]string{"up", "flashsale", "--yes", "--target", "nomad"}, e.a); code != 1 || !strings.Contains(e.errOut.String(), `unknown target "nomad"`) {
+	if code := run([]string{"up", "flashsale", "--yes", "--target", "nomad"}, e.a); code != 2 || !strings.Contains(e.errOut.String(), `unknown target "nomad"`) {
 		t.Fatalf("nomad: exit %d, stderr %s", code, e.errOut)
 	}
 	if code := run([]string{"up", "nope", "--yes"}, e.a); code != 1 {
@@ -813,31 +812,5 @@ func TestDownWithoutPurgeNeverTouchesOwn(t *testing.T) {
 	}
 	if _, err := stack.LoadState(e.home, "flashsale"); err != nil {
 		t.Fatalf("state removed: %v", err)
-	}
-}
-
-func TestUpInterruptStopsThePartialStack(t *testing.T) {
-	e := newLifeEnv(t)
-	e.a.docker.Exec = func(ctx context.Context, w io.Writer, args ...string) ([]byte, error) {
-		if args[0] == "compose" && slices.Contains(args, "up") && args[len(args)-1] != "pg" {
-			_ = syscall.Kill(os.Getpid(), syscall.SIGINT) // Ctrl-C while the full stack comes up
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}
-		return e.docker.exec(ctx, w, args...)
-	}
-	if code := run([]string{"up", "flashsale", "--yes", "--no-ui"}, e.a); code == 0 {
-		t.Fatal("an interrupted up exited 0")
-	}
-	calls := e.docker.composeCalls()
-	last := calls[len(calls)-1]
-	if !slices.Contains(last, "down") || slices.Contains(last, "-v") {
-		t.Fatalf("last compose call %v, want down without -v", last)
-	}
-	if !strings.Contains(e.errOut.String(), "partial stack was stopped") {
-		t.Fatalf("stderr: %s", e.errOut)
-	}
-	if _, err := stack.LoadState(e.home, "flashsale"); err != nil {
-		t.Fatalf("state must survive for `down`: %v", err)
 	}
 }

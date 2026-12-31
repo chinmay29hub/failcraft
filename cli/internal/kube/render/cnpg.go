@@ -42,8 +42,11 @@ func cnpg(ns string, labels map[string]string, s stack.Service) []Manifest {
 			}}},
 	}
 	if s.CPUs > 0 {
-		spec["resources"] = map[string]any{"limits": map[string]any{
-			"cpu": resource.NewMilliQuantity(int64(math.Round(s.CPUs*1000)), resource.DecimalSI).String()}}
+		limit := int64(math.Round(s.CPUs * 1000))
+		spec["resources"] = map[string]any{
+			"limits":   map[string]any{"cpu": resource.NewMilliQuantity(limit, resource.DecimalSI).String()},
+			"requests": map[string]any{"cpu": resource.NewMilliQuantity(CapRequestMilli(limit), resource.DecimalSI).String()},
+		}
 	}
 	c := gatewayManifest(cnpgAPI, "Cluster", ns, s.Name, spec)
 	c.Obj.(map[string]any)["metadata"].(map[string]any)["labels"] = toAnyMap(labels)

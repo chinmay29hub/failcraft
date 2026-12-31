@@ -52,7 +52,7 @@
       "name": "p1-naive-restore-undersell",
       "preset": "flashsale/presets/01-naive-rmw.json",
       "scenario": "flashsale/scenarios/undersell-demo.json",
-      "seed": "000000000000016b",
+      "seed": "00000000000000bf",
       "patch": {
         "/boxes/4/latency": { "kind": "exponential", "mean_ns": 100000000 },
         "/boxes/4/fail_prob": 0.2,

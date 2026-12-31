@@ -101,7 +101,9 @@ fn gate_refusals_with_no_backoff_still_finish() {
 }
 
 // Pinned by `find_undersell_seed` (first seed in 1..=1000 that undersells).
-const UNDERSELL_SEED: &str = "000000000000016b";
+const UNDERSELL_SEED: &str = "00000000000000bf";
+// The golden case keeps the seed it was recorded with, from before the idempotency key writes.
+const GOLDEN_UNDERSELL_SEED: &str = "000000000000016b";
 
 fn undersell_request(seed: &str) -> RunRequest {
     let mut d = preset("01-naive-rmw");
@@ -179,10 +181,10 @@ fn golden_cases() -> Vec<(String, RunRequest)> {
             60_000,
         ),
     ));
-    let seed = u64::from_str_radix(UNDERSELL_SEED, 16).unwrap();
+    let seed = u64::from_str_radix(GOLDEN_UNDERSELL_SEED, 16).unwrap();
     cases.push((
         format!("undersell-demo-seed{seed}"),
-        undersell_request(UNDERSELL_SEED),
+        undersell_request(GOLDEN_UNDERSELL_SEED),
     ));
     cases
 }

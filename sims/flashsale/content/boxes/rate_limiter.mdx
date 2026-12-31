@@ -36,7 +36,7 @@ sources:
 - `scope` (tagged union on `kind`): `global`, `per_instance` (`instances` u32, `1..=1024`), or `per_client`.
 - `on_backend_down` (`fail_open`, `fail_closed`): fallback when a linked `ratelimit_backend` is down.
 - `backend_rtt` (Dist, ns): network round-trip per decision when linked to a `ratelimit_backend`.
-- `retry_after_ms` (optional u32, ms, `> 0`): `Retry-After` delay returned on `429`.
+- `retry_after_ms` (optional u32, ms, `> 0`): `Retry-After` delay returned on `429`, Buyers wait it instead of their retry backoff. The model waits the exact milliseconds; real mode sends whole seconds (rounded up, at least 1 s), so a value below a whole second waits longer in real mode; without it a `429` carries no `Retry-After` and buyers keep their backoff.
 
 ## Failure modes
 

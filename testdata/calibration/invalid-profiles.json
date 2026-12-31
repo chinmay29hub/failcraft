@@ -104,6 +104,13 @@
         }
       },
       "error": "component \"postgres\" appears twice"
+    },
+    {
+      "name": "HTTP hop over one second",
+      "set": {
+        "/http_hop_ns": 1000000001
+      },
+      "error": "http_hop_ns"
     }
   ]
 }

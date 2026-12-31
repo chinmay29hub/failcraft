@@ -290,6 +290,20 @@ func TestRenderRateLimiterFailMode(t *testing.T) {
 	}
 }
 
+// Without a retry_after_ms hint the model's 429 carries no Retry-After, so no real limiter sends one:
+// the loadgen honours the header in place of the buyer's backoff.
+func TestRenderRateLimiterRetryAfterOnlyWithHint(t *testing.T) {
+	noHint := func(b map[string]any) { delete(b, "retry_after_ms") }
+	for _, tc := range []struct{ tech, alg string }{{"", "token_bucket"}, {"", "fixed_window"}, {"apisix", "token_bucket"}, {"haproxy", "sliding_window"}} {
+		d := edgeDesign(t, lbBox("", "round_robin", 0), limiterBox(tc.tech, tc.alg, map[string]any{"kind": "global"}, noHint))
+		path := ""
+		if tc.tech == "apisix" {
+			path = "/usr/local/apisix/conf/apisix.yaml"
+		}
+		wantNone(t, tc.tech+" "+tc.alg, conf(t, byName(t, renderEdge(t, d), "limiter"), path), "Retry-After")
+	}
+}
+
 func TestRenderRateLimiters(t *testing.T) {
 	global, perClient := map[string]any{"kind": "global"}, map[string]any{"kind": "per_client"}
 	nginxConf := func(alg string, scope map[string]any) string {

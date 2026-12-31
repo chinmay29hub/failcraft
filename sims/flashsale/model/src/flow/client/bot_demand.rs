@@ -1,4 +1,4 @@
-//! Bot account sends driven by the attempt's outcome.
+//! Bot account sends on the real plan's fixed schedule, and their per-account retries.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -86,11 +86,9 @@ pub(super) struct BotDemand {
     dt_s: f64,
     accounts: u32,
     max_tries: u32,
-    adapt: bool,
     gap: Delays,
     pending: BTreeMap<usize, Pending>,
     waiting: BTreeMap<(usize, u32), Vec<WaitingRetry>>,
-    resolved: BTreeMap<(usize, u32), Vec<Range<f64>>>,
     checkout: BTreeMap<usize, Vec<(BotVisit, Option<Outcome>)>>,
     pub(super) room_departures: Option<Vec<BotVisit>>,
     horizon: usize,
@@ -120,11 +118,9 @@ impl BotDemand {
             dt_s,
             accounts: cfg.accounts_per_bot,
             max_tries: cfg.attempts_per_account,
-            adapt: cfg.adapt,
             gap: delays(gap, dt_s),
             pending: BTreeMap::new(),
             waiting: BTreeMap::new(),
-            resolved: BTreeMap::new(),
             checkout: BTreeMap::new(),
             room_departures: None,
             horizon,
@@ -133,13 +129,8 @@ impl BotDemand {
 
     pub(super) fn sends(&mut self, k: usize) -> Vec<BotVisit> {
         for (mut visit, outcome) in self.checkout.remove(&k).unwrap_or_default() {
-            if visit.issued_share.is_some() {
-                self.resolve_checkout(k, visit, outcome);
-            } else {
-                visit.reset_checkout |=
-                    matches!(outcome, Some(Outcome::Error | Outcome::NotStarted));
-                self.after(k, outcome, [visit]);
-            }
+            visit.reset_checkout |= matches!(outcome, Some(Outcome::Error | Outcome::NotStarted));
+            self.after(k, outcome, [visit]);
         }
         let now = k as f64 * self.dt_s;
         let arrivals = (self.law.cdf(now + self.dt_s) - self.law.cdf(now)) * self.law.n as f64;
@@ -174,7 +165,7 @@ impl BotDemand {
                 previous = Some(account);
             }
             let to = from + mass;
-            retries.push(BotVisit {
+            let visit = BotVisit {
                 origin: k,
                 from,
                 to,
@@ -187,7 +178,10 @@ impl BotDemand {
                 tarpitted: false,
                 issued_share: None,
                 gap,
-            });
+            };
+            // as real.rs `append_bot_plans`: the next account sends one gap after this send
+            self.rotate(visit, k + gap);
+            retries.push(visit);
             from = to;
         }
         retries
@@ -199,43 +193,29 @@ impl BotDemand {
         outcome: Option<Outcome>,
         visits: impl IntoIterator<Item = BotVisit>,
     ) {
-        let advance = match outcome {
-            Some(Outcome::NotSelected | Outcome::SoldOut) => {
-                for visit in visits
-                    .into_iter()
-                    .filter(|v| !v.timed_out && v.issued_share.is_none())
-                {
-                    self.remove_waiter(visit);
-                    self.finish_room_visit(visit);
-                }
-                return;
-            }
-            Some(Outcome::Error | Outcome::NotStarted | Outcome::Throttled { .. }) | None => false,
-            Some(Outcome::Blocked) => self.adapt,
-            Some(_) => true,
-        };
+        // as the exact model's `next_try`: an account re-sends only an error or a timeout; any
+        // other reply (blocked, sold out, not selected too) ends it
+        let advance = !matches!(
+            outcome,
+            Some(Outcome::Error | Outcome::NotStarted | Outcome::Throttled { .. }) | None
+        );
         let floor = self.retry_floor(outcome);
-        for visit in visits.into_iter().filter(|v| !v.timed_out) {
-            if visit.issued_share.is_some() {
-                self.schedule_checkout(k, 0.0, visit, outcome);
-                continue;
+        // as the exact model's bot notice: one shot that leaves its account's own sends alone
+        // shortcut: a notice is never retried, where a real lottery poll that errors is; retry it
+        // if notice errors matter
+        for visit in visits
+            .into_iter()
+            .filter(|v| !v.timed_out && v.issued_share.is_none())
+        {
+            self.remove_waiter(visit);
+            let attempt = visit.attempt + 1;
+            let finished = advance || attempt >= self.max_tries;
+            if finished && outcome != Some(Outcome::Entered) {
+                self.finish_room_visit(visit);
             }
-            for visit in self.unresolved(visit) {
-                self.remove_waiter(visit);
-                let attempt = visit.attempt + 1;
-                let finished = advance || attempt >= self.max_tries;
-                if finished && outcome != Some(Outcome::Entered) {
-                    self.finish_room_visit(visit);
-                }
-                let at = k.saturating_add(visit.gap.max(floor));
-                if at >= self.horizon {
-                    continue;
-                }
-                if finished {
-                    self.rotate(visit, at);
-                } else {
-                    self.queue_retry(BotVisit { attempt, ..visit }, at);
-                }
+            if !finished {
+                let at = k.saturating_add(retry_wait(visit.gap, floor));
+                self.queue_retry(BotVisit { attempt, ..visit }, at);
             }
         }
     }
@@ -270,59 +250,6 @@ impl BotDemand {
         }
     }
 
-    fn resolve_checkout(&mut self, k: usize, visit: BotVisit, outcome: Option<Outcome>) {
-        let stop = matches!(outcome, Some(Outcome::SoldOut | Outcome::NotSelected));
-        let advance = (self.adapt && matches!(outcome, Some(Outcome::Blocked)))
-            || matches!(
-                outcome,
-                Some(
-                    Outcome::Ok
-                        | Outcome::Pending
-                        | Outcome::LimitExceeded
-                        | Outcome::PaymentFailed
-                )
-            );
-        let floor = self.retry_floor(outcome);
-        let Some(waiters) = self.waiting.get(&account_key(visit)) else {
-            return;
-        };
-        let overlaps: Vec<_> = waiters
-            .iter()
-            .filter_map(|w| Some((overlap(visit, w.visit)?, w.due, w.visit.attempt)))
-            .collect();
-        for (part, due, attempt) in overlaps {
-            if !advance && !stop && due >= k {
-                continue;
-            }
-            self.remove_waiter(part);
-            if stop || advance || attempt + 1 >= self.max_tries {
-                self.resolved
-                    .entry(account_key(part))
-                    .or_default()
-                    .push(part.from..part.to);
-            }
-            let after_result = k.saturating_add(part.gap.max(floor));
-            if !stop && (advance || attempt + 1 >= self.max_tries) {
-                // A scheduled send wakes the current account, even if the notice has rotated it.
-                let at = if due >= k {
-                    due.min(after_result)
-                } else {
-                    after_result
-                };
-                self.rotate(part, at);
-            } else if !stop {
-                self.queue_retry(
-                    BotVisit {
-                        attempt: attempt + 1,
-                        issued_share: None,
-                        ..part
-                    },
-                    after_result,
-                );
-            }
-        }
-    }
-
     fn retry_floor(&self, outcome: Option<Outcome>) -> usize {
         match outcome {
             Some(Outcome::Throttled { retry_after_ms }) => {
@@ -330,19 +257,6 @@ impl BotDemand {
             }
             _ => 0,
         }
-    }
-
-    fn unresolved(&self, visit: BotVisit) -> Vec<BotVisit> {
-        let mut parts = vec![visit];
-        if let Some(ranges) = self.resolved.get(&account_key(visit)) {
-            for range in ranges {
-                parts = parts
-                    .into_iter()
-                    .flat_map(|part| subtract(part, range))
-                    .collect();
-            }
-        }
-        parts
     }
 
     fn remove_waiter(&mut self, visit: BotVisit) {
@@ -379,6 +293,11 @@ impl BotDemand {
                 .push(WaitingRetry { visit, due: at });
         }
     }
+}
+
+/// A 429's Retry-After replaces the backoff, as the loadgen's buyer.
+fn retry_wait(gap: usize, retry_after: usize) -> usize {
+    if retry_after > 0 { retry_after } else { gap }
 }
 
 fn account_key(visit: BotVisit) -> (usize, u32) {

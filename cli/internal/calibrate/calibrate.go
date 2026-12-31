@@ -1,5 +1,6 @@
 // Package calibrate measures the real costs a calibration profile (P7) records: how long Postgres takes for the
-// checkout's conditional update and for a row lock held through a transaction, and what fakepay adds to a call.
+// checkout's conditional update and for a row lock held through a transaction, what fakepay adds to a call, and what
+// one HTTP hop through the stack costs.
 package calibrate
 
 import (
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/chinmay29hub/failcraft/cli/internal/engine"
+	"github.com/chinmay29hub/failcraft/cli/internal/flashsale"
 	realrun "github.com/chinmay29hub/failcraft/cli/internal/run"
 )
 
@@ -228,6 +230,53 @@ func FakepayOverhead(ctx context.Context, c *http.Client, base string, ops int) 
 	return m, nil
 }
 
+// LBHops counts the HTTP hops a request to the stack's first load balancer crosses to reach a checkout: the client's
+// entry plus each load balancer on the way, as the model counts them. 0: the path meets another kind of box first,
+// or the design has a gateway or service mesh (on k8s the entry port is the gateway, and a mesh adds a proxy hop on
+// the way to the checkout, so the measured round trip would cross hops this count misses).
+func LBHops(d flashsale.Design) int {
+	lbs := d.IDsOfKind("load_balancer")
+	if len(lbs) == 0 || len(d.IDsOfKind("gateway")) > 0 || len(d.IDsOfKind("service_mesh")) > 0 {
+		return 0
+	}
+	id, hops := lbs[0], 1
+	for range d.Boxes { // bounds a looping design
+		b, ok := d.Box(id)
+		switch {
+		case !ok:
+			return 0
+		case b.Kind == "checkout":
+			return hops
+		case b.Kind != "load_balancer":
+			return 0
+		}
+		id, hops = d.HTTPNext(id), hops+1
+	}
+	return 0
+}
+
+// HTTPHop measures the network cost of one HTTP hop: `ops` sequential GET /healthz through `base` (the load balancer),
+// which the checkout answers without database work, each round trip divided by the `hops` it crossed (LBHops).
+// shortcut: one hop's cost is the path's average, so a host-to-container hop and a container-to-container hop
+// count the same; upgrade if the model ever charges hop kinds differently.
+func HTTPHop(ctx context.Context, c *http.Client, base string, hops, ops int) (Measurement, error) {
+	if hops < 1 || ops < 1 {
+		return Measurement{}, errors.New("calibrate: need hops ≥ 1 and ops ≥ 1")
+	}
+	h := newHist()
+	start := time.Now()
+	for range ops {
+		t0 := time.Now()
+		if _, err := do(ctx, c, http.MethodGet, base+"/healthz", "", nil); err != nil {
+			return Measurement{}, err
+		}
+		record(h, time.Since(t0)/time.Duration(hops))
+	}
+	m := measurement("hop_ns", 1, h, time.Since(start))
+	m.Component = "http"
+	return m, nil
+}
+
 // do sends one request and returns the body of a 2xx answer.
 func do(ctx context.Context, c *http.Client, method, url, key string, body []byte) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
@@ -250,7 +299,7 @@ func do(ctx context.Context, c *http.Client, method, url, key string, body []byt
 		return nil, err
 	}
 	if resp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("fakepay %s %s: status %d", method, req.URL.Path, resp.StatusCode)
+		return nil, fmt.Errorf("%s %s: status %d", method, url, resp.StatusCode)
 	}
 	return out, nil
 }

@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use failcraft_schema::Seed;
+use failcraft_schema::{RunRequest, Seed};
 use failcraft_sim_flashsale::bot_schedule;
 use failcraft_sim_flashsale::checks::{
     CheckFacts, OrderFacts, OrderState, SkuFacts, Undersold, evaluate,
@@ -138,4 +138,78 @@ fn owner_groups_per_user_limit() {
     owners[8] = 7;
     f.owners = owners;
     assert_eq!(limit(evaluate(&f)), failcraft_schema::CheckStatus::Fail);
+}
+
+/// Bots whose replies take 300 ms, behind a lb whose forwards are counted per 1 ms bucket.
+fn slow_reply_bots(gap: Value) -> RunRequest {
+    let mut design = base_design();
+    set(&mut design, "/boxes/2/app_time/ns", json!(300_000_000));
+    let mut traffic = scenario(1, 100, 1);
+    traffic["skus"][0]["per_user_limit"] = json!(1);
+    // the one human sends after the run, so every forward is a bot's
+    traffic["buyers"]["think_time"] = json!({"kind": "constant", "ns": 2_000_000_000u64});
+    let (design, traffic) = with_bots(
+        design,
+        traffic,
+        "lb",
+        json!({
+            "count": 2, "accounts_per_bot": 5, "arrival": {"kind": "uniform", "window_ms": 1},
+            "attempts_per_account": 3, "gap": gap, "solve_prob": 1.0, "adapt": true
+        }),
+    );
+    let mut req = request(design, traffic, "000000000000002a", 400);
+    req.options.bucket_ms = 1;
+    req
+}
+
+/// Bot requests forwarded per 1 ms bucket start, in ms.
+fn forward_times(buckets: &[failcraft_schema::BucketSnapshot]) -> Vec<u64> {
+    let id = r#"requests_total{box="lb",outcome="forwarded"}"#;
+    buckets
+        .iter()
+        .flat_map(|b| {
+            let n = b.counters.get(id).copied().unwrap_or(0);
+            std::iter::repeat_n(b.start_ns / 1_000_000, n as usize)
+        })
+        .collect()
+}
+
+#[test]
+/// Real mode's bot plan sends each account one gap after the previous account's first send,
+/// whatever it was answered: slow replies leave the exact and flow schedules unchanged.
+fn slow_bot_replies_keep_the_real_send_schedule() {
+    // Random gaps: the exact sends land where real mode's plan puts them.
+    let req =
+        slow_reply_bots(json!({"kind": "uniform", "min_ns": 5_000_000, "max_ns": 15_000_000}));
+    let exact = run(&req);
+    let params: failcraft_schema::FlashSaleParams =
+        serde_json::from_value(req.params.clone()).unwrap();
+    let mut planned: Vec<u64> =
+        failcraft_sim_flashsale::real::schedule(&params, req.seed, 400_000_000)
+            .plans
+            .iter()
+            .filter(|p| p.bot)
+            .map(|p| p.send_ns / 1_000_000)
+            .collect();
+    planned.sort_unstable();
+    assert_eq!(planned.len(), 10);
+    assert_eq!(forward_times(&exact.buckets), planned);
+
+    // A constant 10 ms gap: both engines send every account by 40 ms, long before a reply.
+    let req = slow_reply_bots(json!({"kind": "constant", "ns": 10_000_000}));
+    let exact = forward_times(&run(&req).buckets);
+    assert_eq!(exact, [0, 0, 10, 10, 20, 20, 30, 30, 40, 40]);
+    let mut flow_req = req.clone();
+    flow_req.engine = failcraft_schema::EngineKind::Flow;
+    let flow = run_flow(&flow_req);
+    let id = r#"requests_total{box="lb",outcome="forwarded"}"#;
+    for t in [0u64, 10, 20, 30, 40] {
+        let sent: u64 = flow
+            .buckets
+            .iter()
+            .filter(|b| (t..t + 10).contains(&(b.start_ns / 1_000_000)))
+            .map(|b| b.counters.get(id).copied().unwrap_or(0))
+            .sum();
+        assert_eq!(sent, 2, "flow forwards in [{t}, {}) ms", t + 10);
+    }
 }

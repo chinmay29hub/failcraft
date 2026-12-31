@@ -624,3 +624,19 @@ func TestNewSecret(t *testing.T) {
 		t.Fatalf("secrets %q %q", a, b)
 	}
 }
+
+func TestCheckDevUIAcceptsOnlyLoopbackHTTP(t *testing.T) {
+	for raw, ok := range map[string]bool{
+		"http://127.0.0.1:3000": true, "http://localhost:3000": true, "http://[::1]:3000": true,
+		"http://evil.com": false, "https://127.0.0.1:3000": false, "http://127.0.0.1@evil.com": false,
+		"http://127.0.0.1.evil.com": false, "javascript:alert(1)": false, "file:///etc/passwd": false,
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := CheckDevUI(u) == nil; got != ok {
+			t.Errorf("CheckDevUI(%q) accepted = %v, want %v", raw, got, ok)
+		}
+	}
+}

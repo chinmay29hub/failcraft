@@ -131,6 +131,21 @@ func (d Design) UnsupportedFor(target string) []string {
 	return out
 }
 
+// KubeSimulationOnly lists what keeps a design from a real run on --target k8s although it renders:
+// a scheduled rolling update (up refuses it when it plans the workloads).
+func (d Design) KubeSimulationOnly() []string {
+	var out []string
+	for _, b := range d.Boxes {
+		var w struct {
+			Rollout struct{ Kind string } `json:"rollout"`
+		}
+		if b.Kind == "deployment" && json.Unmarshal(b.Raw, &w) == nil && w.Rollout.Kind == "rolling_update" {
+			out = append(out, fmt.Sprintf("box %s: scheduled rolling updates run in simulation only", b.ID))
+		}
+	}
+	return out
+}
+
 func (d Design) linkTarget(from, role string) string {
 	for _, l := range d.Links {
 		if l.From == from && l.Role == role {

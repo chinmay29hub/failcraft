@@ -394,7 +394,7 @@
         "timeout": "3s",
         "retries": 120
       },
-      "cpus": 4,
+      "cpus": 8,
       "volumes": [
         "pg-data:/var/lib/postgresql"
       ],

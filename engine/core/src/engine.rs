@@ -110,18 +110,26 @@ impl EngineOptions {
         if bucket_ms == 0 {
             return Err("options.bucket_ms must be > 0".into());
         }
-        if req.duration_ms > MAX_DURATION_MS {
-            return Err(format!(
-                "duration_ms must be <= {MAX_DURATION_MS} (its end in ns must fit a JavaScript number)"
-            ));
-        }
-        if req.duration_ms.div_ceil(bucket_ms) > MAX_BUCKETS {
-            return Err(format!(
-                "duration_ms / bucket_ms exceeds {MAX_BUCKETS} buckets"
-            ));
+        // The run ends after the drain; no client send starts after duration_ms (the sim's concern).
+        let what = if req.options.drain_ms == 0 {
+            "duration_ms"
+        } else {
+            "(duration_ms + options.drain_ms)"
+        };
+        let end_ms = req
+            .duration_ms
+            .checked_add(req.options.drain_ms)
+            .filter(|&ms| ms <= MAX_DURATION_MS)
+            .ok_or_else(|| {
+                format!(
+                    "{what} must be <= {MAX_DURATION_MS} (its end in ns must fit a JavaScript number)"
+                )
+            })?;
+        if end_ms.div_ceil(bucket_ms) > MAX_BUCKETS {
+            return Err(format!("{what} / bucket_ms exceeds {MAX_BUCKETS} buckets"));
         }
         Ok(Self {
-            end: SimTime::from_millis(req.duration_ms),
+            end: SimTime::from_millis(end_ms),
             max_events: req.options.max_events,
             bucket_ns: bucket_ms * 1_000_000,
         })
@@ -539,6 +547,7 @@ mod tests {
             options: RunOptions {
                 bucket_ms,
                 max_events: 9,
+                drain_ms: 0,
             },
         };
         assert_eq!(
@@ -557,6 +566,15 @@ mod tests {
         assert!(EngineOptions::from_request(&req(MAX_DURATION_MS, u32::MAX)).is_ok());
         assert!(err(req(MAX_DURATION_MS + 1, u32::MAX)).contains("duration_ms must be <="));
         assert!(err(req(10, 0)).contains("bucket_ms"));
+        // A drain extends the end and counts toward both limits.
+        let mut d = req(1500, 100);
+        d.options.drain_ms = 500;
+        assert_eq!(
+            EngineOptions::from_request(&d).unwrap().end,
+            SimTime(2_000_000_000)
+        );
+        d.duration_ms = MAX_DURATION_MS;
+        assert!(err(d).contains("(duration_ms + options.drain_ms) must be <="));
         let mut r = req(10, 1);
         r.schema_version = 99;
         assert!(err(r).contains("schema_version"));

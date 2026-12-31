@@ -1799,6 +1799,16 @@
           },
           "type": "array"
         },
+        "http_hop_ns": {
+          "description": "Network round trip of one HTTP hop (client entry, load balancer, gateway, mesh proxy), in ns;\nabsent is 1 ms. A calibration profile's `http_hop_ns` sets it.",
+          "format": "uint64",
+          "maximum": 1000000000,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "links": {
           "items": {
             "$ref": "#/$defs/Link"

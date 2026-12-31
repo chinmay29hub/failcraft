@@ -21,7 +21,7 @@ sources:
 - A FIFO thread queue per replica; requests wait while all threads are busy. `app_time` is CPU time.
 - Then a DB connection from the replica pool (FIFO), recorded as `pool_wait`.
 - Executes the stock strategy set on the connected stock store, then calls payment, then confirms or cancels and restores stock.
-- Idempotency: a completed key returns the stored result; an in-flight key waits.
+- Idempotency: a completed key returns the stored result; an in-flight key waits. Claiming the key and storing the result are one autocommit write each (`stmt_time` plus `commit_time` of the SQL store), with the thread held; each takes a pool connection and a store core like any statement. A failed claim answers 503 at once; a failed result write is retried until it lands.
 - Per-user limit check (none, racy naive, or correct unique constraint).
 - Later: timeouts, retry budget, circuit breaker, adaptive concurrency, hedging.
 

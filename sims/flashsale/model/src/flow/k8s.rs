@@ -9,9 +9,10 @@ use failcraft_engine_flow::dist::mean_s;
 use failcraft_engine_flow::series::Carry;
 use failcraft_engine_flow::station::{Service, Station};
 use failcraft_schema::{
-    AutoscalerConfig, Broker, ChaosFault, ChaosTarget, ClusterConfig, CpuSource, DeploymentConfig,
-    Dist, GatewayConfig, HealthProbesConfig, Ident, K8sSummary, LbAlgorithm, NodeAutoscaler,
-    PodEvent, PodEventKind, ProbeCheck, Rollout, ScaleEvent, ScaleMetric, ServiceMeshConfig,
+    AutoscalerConfig, Backoff, Broker, ChaosFault, ChaosTarget, ClusterConfig, CpuSource,
+    DeploymentConfig, Dist, GatewayConfig, HealthProbesConfig, Ident, K8sSummary, LbAlgorithm,
+    NodeAutoscaler, PodEvent, PodEventKind, ProbeCheck, Rollout, ScaleEvent, ScaleMetric,
+    ServiceMeshConfig,
 };
 
 use super::server::add_counter;
@@ -219,6 +220,8 @@ pub(crate) struct MeshFlow {
     ejection_pressure: f64,
     retry_budget_hits: f64,
     window_reqs: f64,
+    /// The share of the last tick's arrivals the sidecar refused: failed tries a retry sees.
+    overflow_frac: f64,
 }
 
 pub(crate) struct GatewayFlow {
@@ -259,6 +262,9 @@ pub(crate) struct K8sFlow {
     pub(crate) meshes: Vec<MeshFlow>,
     round_robin_checkout: Option<usize>,
     pub(crate) gateways: Vec<GatewayFlow>,
+    /// This tick's expected time a request spends in failed gateway and mesh tries before its
+    /// last one (`step_http_retries`).
+    pub(crate) retry_wait_s: f64,
     chaos: Vec<ChaosFlow>,
     scrape_ticks: usize,
     scale_events: Vec<ScaleEvent>,
@@ -476,6 +482,7 @@ impl K8sFlow {
                     ejection_pressure: 0.0,
                     retry_budget_hits: 0.0,
                     window_reqs: 0.0,
+                    overflow_frac: 0.0,
                 }
             })
             .collect();
@@ -540,6 +547,7 @@ impl K8sFlow {
             meshes,
             round_robin_checkout,
             gateways,
+            retry_wait_s: 0.0,
             chaos,
             scrape_ticks,
             scale_events,
@@ -672,6 +680,13 @@ impl K8sFlow {
         self.deps[d].mesh
     }
 
+    /// The proxy's time on a request it answers with an error itself (overflow, no endpoint,
+    /// a reset or bad release behind it), as Exact's `proxy_reject_ns`; 0 off the mesh.
+    pub(crate) fn proxy_reject_s(&self, c: usize) -> f64 {
+        self.mesh_for_checkout(c)
+            .map_or(0.0, |m| self.meshes[m].sidecar_svc_s)
+    }
+
     pub(crate) fn app_cpu_scale(&self, c: usize) -> f64 {
         let Some(d) = self.deployment_for_checkout(c) else {
             return 1.0;
@@ -686,11 +701,14 @@ impl K8sFlow {
     }
 
     /// Sidecar admission & CPU delay for checkout `c` receiving total arrival rate `inflow_tot`.
+    /// `pod_err` is the share of requests the pods behind it fail, which outlier detection counts.
     /// Returns `(admitted_tot, overflow_tot, extra_sidecar_lat_s)`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn step_sidecar(
         &mut self,
         c: usize,
         inflow_tot: f64,
+        pod_err: f64,
         checkout_times_s: (f64, f64),
         k: usize,
         m: &mut Metrics,
@@ -746,6 +764,11 @@ impl K8sFlow {
                 );
             }
             mesh.window_reqs += inflow_tot;
+            mesh.overflow_frac = if inflow_tot > 0.0 {
+                overflow / inflow_tot
+            } else {
+                0.0
+            };
             (
                 admitted,
                 overflow,
@@ -761,7 +784,8 @@ impl K8sFlow {
             let already_ejected = pods.iter().filter(|p| p.ejected_until_tick > k).count();
             let cap = (endpoints * outlier.max_ejection_pct as usize / 100).max(1);
             if already_ejected < cap {
-                let failed = (overflow / inflow_tot).clamp(0.0, 1.0);
+                // Envoy does not count its own overflow 503s toward ejection.
+                let failed = pod_err.clamp(0.0, 1.0);
                 let threshold = f64::from(outlier.consecutive_5xx);
                 let streak = libm::pow(failed, threshold);
                 // Expected completed error streaks per request. The limit at
@@ -845,10 +869,30 @@ impl K8sFlow {
         m: &mut Metrics,
         h: &Handles,
     ) -> f64 {
+        self.retry_wait_s = 0.0;
         let Some(kh) = &h.k8s else {
             return 1.0;
         };
         let mut amp = 1.0;
+        // a failed try costs the request's latency, cut at the per-try timeout, then the backoff
+        let try_wait_s = |pto_s: f64, backoff: &Backoff, max_r: u32, fail_share: f64| {
+            let (mut wait, mut p) = (0.0, fail_share);
+            for r in 1..=max_r as usize {
+                wait += p * (req_lat_s.min(pto_s) + super::server::backoff_mean_s(backoff, r));
+                p *= fail_share;
+            }
+            wait
+        };
+        let mut wait_s = 0.0;
+        // Exact's gateway retries a sidecar overflow, so an overflowed request's earlier tries count here.
+        // shortcut: the overflow lengthens the wait only, not `amp` or the retry counters (Flow
+        // undercounts them against Exact), and an overflowed try is charged a full try's latency;
+        // feed it into `fail_share` once Flow's overflow no longer runs away under the extra load
+        let overflow = self
+            .meshes
+            .iter()
+            .map(|m| m.overflow_frac)
+            .fold(0.0, f64::max);
         for (g_ix, gw) in self.gateways.iter_mut().enumerate() {
             let max_r = gw.cfg.retry.retries;
             if max_r == 0 || checkout_inflow <= 0.0 {
@@ -859,11 +903,16 @@ impl K8sFlow {
             } else {
                 f64::from(gw.cfg.timeout_ms) / 1e3
             };
-            let fail_share = if req_lat_s > pto_s {
-                1.0
+            let (fail_share, wait_share) = if req_lat_s > pto_s {
+                (1.0, 1.0)
             } else {
-                err_frac.clamp(0.0, 1.0)
+                (
+                    err_frac.clamp(0.0, 1.0),
+                    (err_frac + overflow).clamp(0.0, 1.0),
+                )
             };
+            wait_s += try_wait_s(pto_s, &gw.cfg.retry.backoff, max_r, wait_share)
+                .min(f64::from(gw.cfg.timeout_ms) / 1e3);
             if fail_share > 0.0 {
                 let mut extra = 0.0;
                 let mut p = fail_share;
@@ -888,11 +937,13 @@ impl K8sFlow {
             } else {
                 f64::INFINITY
             };
+            // The mesh never retries its own overflow, so only real errors cost it tries.
             let fail_share = if req_lat_s > pto_s {
                 1.0
             } else {
                 err_frac.clamp(0.0, 1.0)
             };
+            wait_s += try_wait_s(pto_s, &mesh.cfg.retry.backoff, max_r, fail_share);
             if fail_share > 0.0 {
                 let budget_frac = f64::from(mesh.cfg.retry_budget_pct) / 100.0;
                 let mut extra = 0.0;
@@ -911,6 +962,9 @@ impl K8sFlow {
             }
         }
         let _ = k;
+        // shortcut: gateway and mesh waits add up rather than nest (mesh tries inside each
+        // gateway try); nest them if a design with both retrying ever needs the tail right
+        self.retry_wait_s = wait_s;
         amp
     }
 
@@ -1565,7 +1619,8 @@ fn reconcile_dep(
             } => (max_surge_pct, max_unavailable_pct),
             _ => (25, 25),
         };
-        for _ in 0..2 {
+        // as Exact's `reconcile_rollout`: re-sync until neither ReplicaSet can scale
+        for _ in 0..4 {
             let mut counts = RsCounts {
                 old: 0,
                 old_ready: 0,
@@ -1609,7 +1664,7 @@ fn reconcile_dep(
                     k, now_ns, df, true, true, grace, nodes, cpu_req, mem_req, pod_events,
                 );
             }
-            if step.create_new > 0 || (step.delete_old_unready == 0 && step.delete_old_ready == 0) {
+            if step.create_new == 0 && step.delete_old_unready == 0 && step.delete_old_ready == 0 {
                 break;
             }
         }

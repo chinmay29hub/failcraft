@@ -1,10 +1,10 @@
 {
   "cases": [
     {
-      "engine_version": "0.1.0",
-      "events_processed": 27769,
+      "engine_version": "0.2.0",
+      "events_processed": 37957,
       "name": "preset-09-waiting-room-kylie-seed42",
-      "output_hash": "1c96a086c9cca44b",
+      "output_hash": "5748066fef947d8b",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -204,13 +204,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "25acc1505c51591e"
+      "result_hash": "3e647080443d19e9"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 13183,
+      "engine_version": "0.2.0",
+      "events_processed": 15919,
       "name": "preset-10-lottery-snkrs-seed42",
-      "output_hash": "717532994f4c2d32",
+      "output_hash": "34097aadebc66b3e",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -436,13 +436,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "50dec448b58bb4d3"
+      "result_hash": "43ef2b662f6d8142"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 10895,
+      "engine_version": "0.2.0",
+      "events_processed": 19669,
       "name": "preset-04-flipkart-skew-seed42",
-      "output_hash": "c3b933f9648ad6d8",
+      "output_hash": "ee5a50b005e55001",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -583,13 +583,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "831c9dfbd3dabb73"
+      "result_hash": "3c0a5edb5c71a872"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 17861,
+      "engine_version": "0.2.0",
+      "events_processed": 32569,
       "name": "preset-04-faults-seed42",
-      "output_hash": "4279daf7b30c5ff5",
+      "output_hash": "f9cad66e24d258e1",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -744,7 +744,7 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "756a9d5e51805243"
+      "result_hash": "421ab23723073dc8"
     }
   ]
 }

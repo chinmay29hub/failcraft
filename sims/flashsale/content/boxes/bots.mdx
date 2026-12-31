@@ -2,7 +2,7 @@
 kind: bots
 title: "Bots"
 category: traffic
-summary: "Automated buyers that bypass the UI, ignore per-user limits and adapt to defences."
+summary: "Automated buyers that bypass the UI, ignore per-user limits and send on a fixed schedule."
 real_default: "Failcraft traffic generator (bot profiles)"
 real_alternatives: []
 model_only: false
@@ -18,7 +18,7 @@ sources:
 
 - Bots ignore per-user purchase limits.
 - They call the API directly.
-- They adapt to defences.
+- They send on a fixed schedule, whatever the replies.
 - A configurable share of total traffic.
 
 ## Settings
@@ -28,10 +28,10 @@ The bots box carries no fields of its own. Bot traffic lives in the scenario, in
 - `count` (u32): number of automated bot actors (`buyers.count + count × accounts_per_bot <= 5_000_000`).
 - `accounts_per_bot` (u32, `1..=1000`): identity accounts owned by each bot actor.
 - `arrival` (`Arrival`): bot actor start-time distribution (`spike`, `uniform`, `waves` in ms).
-- `attempts_per_account` (u32, `1..=10`): retries per account before rotating.
-- `gap` (Dist, ns): delay between consecutive requests from a bot actor.
+- `attempts_per_account` (u32, `1..=10`): sends per account, the first included.
+- `gap` (Dist, ns): delay from one account's first send to the next account's, and each retry's backoff.
 - `solve_prob` (f64, `0..=1`): probability a bot clears a `bot_filter` challenge.
-- `adapt` (bool): rotate to the next account immediately upon `blocked`.
+- `adapt` (bool): kept for older files, no effect. As the real generator's bot plan does, each account sends on a fixed schedule, whatever the earlier accounts were answered. An account re-sends only errors and timeouts, one `gap` draw after the reply, or after a 429's `Retry-After`.
 
 ## Failure modes
 

@@ -4,10 +4,11 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { EmbedPlayer } from "@/components/embed/embed-player";
+import { ENGINE_VERSION } from "@/lib/engine-version.generated";
 import { fixtureRun, presetDoc } from "./fixtures";
 
 /** A hand-built engine client (run-controller.test.ts's pattern): the test drives the run. */
-function fakeClient(info = { engine_version: "0.1.0", sims: ["flashsale"] }) {
+function fakeClient(info = { engine_version: ENGINE_VERSION, sims: ["flashsale"] }) {
   const f = {
     started: false,
     onUpdates: (_u: RunUpdate[]) => {},
@@ -74,11 +75,11 @@ test("the player lands on the final state under reduced motion", async () => {
 });
 
 test("the player shows the engine error", async () => {
-  const fake = fakeClient({ engine_version: "0.1.0", sims: ["toy.single-queue"] });
+  const fake = fakeClient({ engine_version: ENGINE_VERSION, sims: ["toy.single-queue"] });
   render(<EmbedPlayer client={() => fake.client} />);
   await userEvent.click(await screen.findByRole("button", { name: "Run simulation" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "This engine build (v0.1.0) has no FlashSale simulation.",
+    `This engine build (v${ENGINE_VERSION}) has no FlashSale simulation.`,
   );
   expect(fake.started).toBe(false);
 });

@@ -349,7 +349,7 @@ impl Edge {
                     }
                     (Stage::Filter(filter), EdgeHandles::BotFilter(fh)) => {
                         let (next, blocked, expired) = filter.step(k, sends, m, fh, client);
-                        client.edge_result(k, blocked, Outcome::Blocked, 0.0, m, h);
+                        client.edge_result(k, blocked, Outcome::Blocked, filter.inspect_s(), m, h);
                         if expired.total() > 0.0 {
                             client.edge_timeouts(k, expired, m, h);
                         }
@@ -359,7 +359,9 @@ impl Edge {
                         let effect = backend.map(|ix| faults.effect(ix));
                         let (next, rejected, expired) =
                             limiter.step(k, sends, effect, m, lh, client);
-                        client.edge_throttled(k, rejected, limiter.retry_after_ms(), m, h);
+                        let rtt_s = limiter.backend_ns(effect) as f64 / 1e9;
+                        let ra = limiter.retry_after_ms();
+                        client.edge_throttled(k, rejected, ra, rtt_s, m, h);
                         if expired.total() > 0.0 {
                             client.edge_timeouts(k, expired, m, h);
                         }

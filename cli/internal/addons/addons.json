@@ -85,29 +85,32 @@
     "mem_mib": 0,
     "namespace": "istio-system",
     "release": "istio-base",
-    "repo": "https://istio-release.storage.googleapis.com/charts",
+    "repo": "https://blob.istio.io/istio-release/charts",
     "requires": [],
     "sha256": "1bcfc72b952b59b99dbd3d2fe6388be4ed4fa4e505238164438a0c95a7dd4ff7",
-    "source": "https://istio-release.storage.googleapis.com/charts/base-1.30.8.tgz",
+    "source": "https://blob.istio.io/istio-release/charts/base-1.30.8.tgz",
     "values": {},
     "version": "1.30.8"
   },
   "istio-cni": {
     "chart": "cni",
     "images": [
-      "registry.istio.io/release/install-cni:1.30.8-distroless"
+      "docker.io/istio/install-cni:1.30.8-distroless"
     ],
     "license": "Apache-2.0",
     "mem_mib": 100,
     "namespace": "istio-system",
     "release": "istio-cni",
-    "repo": "https://istio-release.storage.googleapis.com/charts",
+    "repo": "https://blob.istio.io/istio-release/charts",
     "requires": [
       "istiod"
     ],
     "sha256": "7886c7b3b261a64af02820872c8ebec71010dd452159ddd0b5a46467a8f06de1",
-    "source": "https://istio-release.storage.googleapis.com/charts/cni-1.30.8.tgz",
+    "source": "https://blob.istio.io/istio-release/charts/cni-1.30.8.tgz",
     "values": {
+      "global": {
+        "hub": "docker.io/istio"
+      },
       "profile": "ambient"
     },
     "version": "1.30.8"
@@ -116,19 +119,22 @@
     "chart": "istiod",
     "images": [
       "busybox:1.28",
-      "registry.istio.io/release/pilot:1.30.8-distroless"
+      "docker.io/istio/pilot:1.30.8-distroless"
     ],
     "license": "Apache-2.0",
     "mem_mib": 500,
     "namespace": "istio-system",
     "release": "istiod",
-    "repo": "https://istio-release.storage.googleapis.com/charts",
+    "repo": "https://blob.istio.io/istio-release/charts",
     "requires": [
       "istio-base"
     ],
     "sha256": "f14f7c5c41de2d2ec0dde99723f52335e3661b0daca1e400eaa046664f937f36",
-    "source": "https://istio-release.storage.googleapis.com/charts/istiod-1.30.8.tgz",
+    "source": "https://blob.istio.io/istio-release/charts/istiod-1.30.8.tgz",
     "values": {
+      "global": {
+        "hub": "docker.io/istio"
+      },
       "profile": "ambient"
     },
     "version": "1.30.8"
@@ -250,19 +256,21 @@
   "ztunnel": {
     "chart": "ztunnel",
     "images": [
-      "registry.istio.io/release/ztunnel:1.30.8"
+      "docker.io/istio/ztunnel:1.30.8"
     ],
     "license": "Apache-2.0",
     "mem_mib": 200,
     "namespace": "istio-system",
     "release": "ztunnel",
-    "repo": "https://istio-release.storage.googleapis.com/charts",
+    "repo": "https://blob.istio.io/istio-release/charts",
     "requires": [
       "istio-cni"
     ],
     "sha256": "79b390f6b8de44b805b56fce92c6e061def8301277b95afcf3d946b4ef881372",
-    "source": "https://istio-release.storage.googleapis.com/charts/ztunnel-1.30.8.tgz",
-    "values": {},
+    "source": "https://blob.istio.io/istio-release/charts/ztunnel-1.30.8.tgz",
+    "values": {
+      "hub": "docker.io/istio"
+    },
     "version": "1.30.8"
   }
 }

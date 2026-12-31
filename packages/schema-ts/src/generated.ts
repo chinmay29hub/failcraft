@@ -1022,6 +1022,11 @@ export interface DeploymentOutcome {
 }
 export interface Design {
   boxes: BoxSpec[];
+  /**
+   * Network round trip of one HTTP hop (client entry, load balancer, gateway, mesh proxy), in ns;
+   * absent is 1 ms. A calibration profile's `http_hop_ns` sets it.
+   */
+  http_hop_ns?: number | null;
   links: Link[];
 }
 export interface Link {
@@ -1066,6 +1071,11 @@ export interface RunRequest {
  */
 export interface RunOptions {
   bucket_ms?: number;
+  /**
+   * Exact engine only: the model keeps handling in-flight work this long after `duration_ms`,
+   * while no client sends start, as a real run drains. 0 (the default) means none.
+   */
+  drain_ms?: number;
   max_events?: number;
 }
 export interface DomainEvent {
@@ -1229,6 +1239,10 @@ export interface Profile {
    * RFC 3339 timestamp.
    */
   created: string;
+  /**
+   * Network round trip of one HTTP hop, in ns; absent (profiles saved before it) is 1 ms.
+   */
+  http_hop_ns?: number | null;
   id: string;
   machine?: Environment | null;
   measurements?: Measurement[];

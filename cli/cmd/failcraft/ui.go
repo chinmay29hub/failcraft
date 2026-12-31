@@ -40,7 +40,16 @@ func (f *uiFlags) register(cmd *cobra.Command) {
 
 func (f uiFlags) validate() error {
 	if f.port < 0 || f.port > 65535 {
-		return fmt.Errorf("invalid --ui-port %d: use 0 (a free port) or 1..65535", f.port)
+		return exitError{code: 2, err: fmt.Errorf("invalid --ui-port %d: use 0 (a free port) or 1..65535", f.port)}
+	}
+	if f.devUI != "" { // checked here so a bad URL fails before `up` starts any container
+		u, err := url.Parse(f.devUI)
+		if err != nil {
+			return exitError{code: 2, err: fmt.Errorf("invalid --dev-ui: %w", err)}
+		}
+		if err := server.CheckDevUI(u); err != nil {
+			return exitError{code: 2, err: err}
+		}
 	}
 	return nil
 }

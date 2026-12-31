@@ -16,7 +16,7 @@ use hdrhistogram::Histogram;
 
 use crate::edge::{EdgeState, EdgeStep};
 use crate::entities::{
-    Attempt, Bot, Buyer, EvKind, Idem, NONE, Order, OrderStatus, Outcome, Slab, TxnKind,
+    Attempt, Bot, Buyer, EvKind, Idem, KeyWrite, NONE, Order, OrderStatus, Outcome, Slab, TxnKind,
 };
 use crate::expiry::Expiry;
 use crate::faults::{self, Faults};
@@ -35,7 +35,7 @@ use crate::resources::{Gate, Pool, PoolGrant, Servers};
 use crate::sql::{Db, Effect, End, times};
 use crate::traffic::bot_schedule;
 use crate::truth::{SummaryInput, Truth, build_summary};
-use crate::validate::{StoreCfg, Target, Topology};
+use crate::validate::{EdgeCfg, StoreCfg, Target, Topology};
 use crate::worker::{Job, Worker};
 
 pub(crate) const MS: u64 = 1_000_000;
@@ -248,7 +248,7 @@ pub enum Event {
     EdgeNext {
         attempt: u32,
     },
-    /// P2c D7/D16: bot's next attempt.
+    /// P2c D7/D16: a bot's next account sends.
     BotNext {
         bot: u32,
     },
@@ -294,6 +294,13 @@ pub enum Event {
     /// P2c D13/D16: timed scenario fault ends.
     FaultEnd {
         fault: u16,
+    },
+    /// A drain's end of sends, where its fault cut may be due (`FlashSale::cut_due`).
+    FaultCut,
+    /// A rejection decided at an edge box or proxy reaches the caller after that hop's own time.
+    Reply {
+        attempt: u32,
+        outcome: Outcome,
     },
 }
 
@@ -357,6 +364,8 @@ impl Traceable for Event {
             Event::OriginDone { edge, fetch } => (49, u32::from(edge), fetch),
             Event::FaultStart { fault } => (50, u32::from(fault), 0),
             Event::FaultEnd { fault } => (51, u32::from(fault), 0),
+            Event::FaultCut => (55, 0, 0),
+            Event::Reply { attempt, outcome } => (56, attempt, metrics::outcome_ix(outcome) as u32),
             Event::K8s(e) => e.trace_parts(),
         };
         // nested, so `second` never overlaps the bits of `kind` or `id`
@@ -601,6 +610,20 @@ pub(crate) struct Replica {
 }
 
 pub struct FlashSale {
+    /// No client send starts at or after this time (`duration_ms`); work in flight drains until
+    /// the engine's end, like a real run whose generator skips sends intended after its end.
+    /// `u64::MAX` without a drain.
+    pub(crate) sends_end_ns: u64,
+    /// A drain's fault cut: once no client has work left (`cut_due`), as when a real run's
+    /// generator returns and its faults are reverted; no fault starts from then on.
+    /// `u64::MAX` until then (always without a drain).
+    pub(crate) fault_cut_ns: u64,
+    /// Client attempts whose reply is awaited (`Attempt::awaiting`).
+    awaiting: u32,
+    /// Client attempts held in a waiting room (`Attempt::room_held`).
+    room_held: u32,
+    /// Pending `NextArrival`, `Send`, `ClientRetry`, `BotNext` and `TokenNotify` events.
+    pub(crate) client_events: u32,
     pub(crate) topo: Topology,
     pub(crate) scenario: Scenario,
     /// For `buyer_schedule` in `init`.
@@ -697,6 +720,11 @@ impl FlashSale {
         let faults = Faults::new(topo.box_ids.len(), topo.faults.len());
         let bot_vec = Vec::with_capacity(scenario.bots.as_ref().map_or(0, |b| b.count as usize));
         FlashSale {
+            sends_end_ns: u64::MAX,
+            fault_cut_ns: u64::MAX,
+            awaiting: 0,
+            room_held: 0,
+            client_events: 0,
             db: Db::new(
                 &scenario.skus,
                 topo.stores[topo.stock_store].cfg.strategy(),
@@ -869,14 +897,15 @@ impl FlashSale {
         let b = &mut self.buyers[buyer as usize];
         b.tries = 1;
         b.primary = a;
-        b.first_send_ns = now;
         let (double_click, delay) = (b.double_click, b.dc_delay_ns);
         self.send(ctx, a);
         if double_click {
             let dc = self.new_attempt(buyer);
+            self.count_client(now + delay);
             ctx.schedule_in(delay, Event::Send { attempt: dc });
         }
         if let Some(&(t, _)) = self.arrivals.get(cursor as usize + 1) {
+            self.count_client(t);
             ctx.schedule_at(SimTime(t), Event::NextArrival { cursor: cursor + 1 });
         }
     }
@@ -900,6 +929,7 @@ impl FlashSale {
         at.client_done = true;
         let buyer = at.buyer;
         let is_bot = self.buyers[buyer as usize].bot != NONE;
+        self.reply_resolved(a);
         self.timeout_http_root(a);
         self.counts.client_timeout += 1;
         let now = ctx.now().as_ns();
@@ -920,49 +950,41 @@ impl FlashSale {
         }
         let kind = EvKind::Rejected(RejectReason::ClientTimeout);
         self.truth.emit(now, source_box, buyer, a, kind);
-        if is_bot {
-            self.bot_next(ctx, buyer, None);
-        } else {
-            self.next_try(ctx, a, None);
-        }
+        self.next_try(ctx, a, None);
     }
 
     /// D4/D7: after a client-side result of the primary attempt (`None` = client timeout),
-    /// retry when retryable and tries remain, or abandon past `patience_ms`.
+    /// retry when retryable and tries remain. Patience never cuts a retry: the loadgen checks it
+    /// only before a waiting-room poll. A bot account is a loadgen buyer too.
     fn next_try(&mut self, ctx: &mut Ctx<Event>, a: u32, o: Option<Outcome>) {
+        // the loadgen's retry set: None is `timeout`; Error (5xx), Throttled (429) and NotStarted
+        // (the gate's 503) all classify as `error` there (loadgen/classify.go)
         let retryable = matches!(
             o,
             None | Some(Outcome::Error | Outcome::NotStarted | Outcome::Throttled { .. })
         );
         let buyer = self.attempts[a as usize].buyer;
-        let (retry_counter, abandoned_counter) =
-            (self.hd().buyer_retries, self.hd().buyer_abandoned);
-        let max_attempts = self.scenario.buyers.retry.max_attempts;
-        let patience = self.scenario.buyers.patience_ms;
+        let retry_counter = self.hd().buyer_retries;
         let b = &mut self.buyers[buyer as usize];
         if b.primary != a {
             return;
         }
-        if retryable && b.tries < max_attempts {
+        let is_bot = b.bot != NONE;
+        if retryable && (b.tries as usize) <= b.retry_backoff_ns.len() {
             let planned = b.retry_backoff_ns[(b.tries - 1) as usize];
             let d = match o.as_ref() {
                 Some(out) => retry_delay_ns(out, planned),
                 None => planned,
             };
-            if let Some(p_ms) = patience {
-                let deadline = b.first_send_ns.saturating_add(u64::from(p_ms) * MS);
-                if ctx.now().as_ns().saturating_add(d) > deadline {
-                    self.counts.abandoned += 1;
-                    ctx.metrics.inc(abandoned_counter, 1);
-                    let (now, buyers_box) = (ctx.now().as_ns(), self.topo.buyers as u16);
-                    let kind = EvKind::Rejected(RejectReason::Abandoned);
-                    self.truth.emit(now, buyers_box, buyer, a, kind);
-                    self.end_room_session(ctx, buyer);
-                    return;
-                }
+            // a drain: the real buyer would retry after the end, so it records nothing more
+            if ctx.now().as_ns().saturating_add(d) >= self.sends_end_ns {
+                return;
             }
-            self.counts.buyer_retries += 1;
-            ctx.metrics.inc(retry_counter, 1);
+            if !is_bot {
+                self.counts.buyer_retries += 1;
+                ctx.metrics.inc(retry_counter, 1);
+            }
+            self.count_client(ctx.now().as_ns() + d);
             ctx.schedule_in(d, Event::ClientRetry { buyer });
         } else if !matches!(o, Some(Outcome::Entered)) {
             self.end_room_session(ctx, buyer);
@@ -1006,6 +1028,7 @@ impl FlashSale {
             return;
         }
         self.attempts[a as usize].client_done = true;
+        self.reply_resolved(a);
         self.counts.abandoned += 1;
         ctx.metrics.inc(self.hd().buyer_abandoned, 1);
         let (now, buyers_box) = (ctx.now().as_ns(), self.topo.buyers as u16);
@@ -1061,12 +1084,80 @@ impl FlashSale {
             hop_try: 0,
             mesh_request: None,
             mesh_retry: None,
+            mesh_overflow: false,
             health_probe: None,
+            key_write: None,
             app_base_ns: 0,
             app_scaled_ns: 0,
             killed: false,
+            awaiting: false,
+            room_held: false,
         });
         a
+    }
+
+    /// A drain with scenario faults, chaos or an Argo rollout: they end at its fault cut.
+    fn cuts_faults(&self) -> bool {
+        self.sends_end_ns != u64::MAX
+            && !(self.topo.faults.is_empty()
+                && self.topo.k8s.chaos.is_empty()
+                && !self.topo.k8s.deployments.iter().any(|d| {
+                    matches!(
+                        d.cfg.rollout,
+                        failcraft_schema::Rollout::Canary { .. }
+                            | failcraft_schema::Rollout::BlueGreen { .. }
+                    )
+                }))
+    }
+
+    /// A drain's fault cut is due once no client has work left, as the real run's generator
+    /// returns once every buyer is done: none awaits a reply and, before the end, none polls a
+    /// waiting room or waits for a lottery draw, and no arrival, retry, bot step or token
+    /// notification is pending (after the end the generator skips them all).
+    fn cut_due(&self, now: u64) -> bool {
+        self.fault_cut_ns == u64::MAX
+            && self.awaiting == 0
+            && self.cuts_faults()
+            && (now >= self.sends_end_ns
+                || (self.client_events == 0
+                    && self.room_held == 0
+                    && !self.edge.lottery_waits(self.sends_end_ns)))
+    }
+
+    /// Counts a client event for `cut_due`; one due at or after the end is dropped by `handle`,
+    /// as the real generator never sends it, so it does not hold the cut back.
+    pub(crate) fn count_client(&mut self, due_ns: u64) {
+        if due_ns < self.sends_end_ns {
+            self.client_events += 1;
+        }
+    }
+
+    /// The client of `a` waits for its reply.
+    fn await_reply(&mut self, a: u32) {
+        self.reply_resolved(a); // a room-held attempt is sent on
+        let at = &mut self.attempts[a as usize];
+        at.awaiting = true;
+        self.awaiting += 1;
+    }
+
+    /// The client of `a` has its reply or gave up.
+    fn reply_resolved(&mut self, a: u32) {
+        let at = &mut self.attempts[a as usize];
+        if at.awaiting {
+            at.awaiting = false;
+            self.awaiting -= 1;
+        }
+        if at.room_held {
+            at.room_held = false;
+            self.room_held -= 1;
+        }
+    }
+
+    /// The client of `a` was told to wait in a room: it polls until admitted or it gives up.
+    fn hold_in_room(&mut self, a: u32) {
+        self.reply_resolved(a);
+        self.attempts[a as usize].room_held = true;
+        self.room_held += 1;
     }
 
     /// D15: a webhook or status-check result for `order` runs on the replica that served
@@ -1136,6 +1227,7 @@ impl FlashSale {
         self.attempts[a as usize].chain = u8::from(is_bot);
         let timeout = u64::from(self.scenario.buyers.timeout_ms) * MS;
         ctx.schedule_in(timeout, Event::ClientTimeout { attempt: a, tgen });
+        self.await_reply(a);
         if !is_bot
             && let Some(ref r) = self.scenario.buyers.refresh
             && self.buyers[buyer as usize].primary == a
@@ -1165,10 +1257,18 @@ impl FlashSale {
                     }
                 }
                 EdgeStep::Held => {
-                    let at = &mut self.attempts[a as usize];
-                    at.tgen = at.tgen.wrapping_add(1);
+                    // a waiting room answers "queued"; a CDN miss still owes the page, and in a
+                    // drain its client keeps the deadline of its send (`release_inner`)
+                    let cdn = matches!(self.topo.edges[edge_ix].cfg, EdgeCfg::Cdn(_));
+                    if !cdn || self.sends_end_ns == u64::MAX {
+                        let at = &mut self.attempts[a as usize];
+                        at.tgen = at.tgen.wrapping_add(1);
+                    }
+                    if !cdn {
+                        self.hold_in_room(a);
+                    }
                 }
-                EdgeStep::Reject(o) => self.edge_reject(ctx, edge_ix, a, o),
+                EdgeStep::Reject(o, after_ns) => self.edge_reject(ctx, edge_ix, a, o, after_ns),
             }
         } else {
             let target = self.topo.chains[chain].core;
@@ -1176,7 +1276,12 @@ impl FlashSale {
         }
     }
 
+    /// Admits a client-held waiting-room attempt; the real buyer then sends again (a poll), which
+    /// the generator skips after the end, so a drain leaves the attempt held without an outcome.
     pub(crate) fn release(&mut self, ctx: &mut Ctx<Event>, a: u32) {
+        if ctx.now().as_ns() >= self.sends_end_ns {
+            return;
+        }
         self.release_inner(ctx, a, true, 0);
     }
 
@@ -1186,6 +1291,9 @@ impl FlashSale {
 
     fn release_inner(&mut self, ctx: &mut Ctx<Event>, a: u32, reset_sent: bool, after_ns: u64) {
         let now = ctx.now().as_ns();
+        // A drain: the CDN-held attempt's timeout armed at its send still runs, as the real
+        // client's does (without a drain the deadline restarts here, kept for the hashes).
+        let new_deadline = reset_sent || self.sends_end_ns == u64::MAX;
         let tgen = {
             let at = &mut self.attempts[a as usize];
             if at.client_done {
@@ -1195,11 +1303,16 @@ impl FlashSale {
             if reset_sent {
                 at.sent_ns = now;
             }
-            at.tgen = at.tgen.wrapping_add(1);
+            if new_deadline {
+                at.tgen = at.tgen.wrapping_add(1);
+            }
             at.tgen
         };
-        let timeout = u64::from(self.scenario.buyers.timeout_ms) * MS;
-        ctx.schedule_in(timeout, Event::ClientTimeout { attempt: a, tgen });
+        if new_deadline {
+            let timeout = u64::from(self.scenario.buyers.timeout_ms) * MS;
+            ctx.schedule_in(timeout, Event::ClientTimeout { attempt: a, tgen });
+        }
+        self.await_reply(a);
         if after_ns == 0 {
             self.edge_next(ctx, a);
         } else {
@@ -1207,7 +1320,14 @@ impl FlashSale {
         }
     }
 
-    pub(crate) fn edge_reject(&mut self, ctx: &mut Ctx<Event>, edge_ix: usize, a: u32, o: Outcome) {
+    pub(crate) fn edge_reject(
+        &mut self,
+        ctx: &mut Ctx<Event>,
+        edge_ix: usize,
+        a: u32,
+        o: Outcome,
+        after_ns: u64,
+    ) {
         let now = ctx.now().as_ns();
         let buyer = self.attempts[a as usize].buyer;
         let box_ix = self.topo.edges[edge_ix].box_ix as u16;
@@ -1222,91 +1342,56 @@ impl FlashSale {
         };
         self.truth
             .emit(now, box_ix, buyer, a, EvKind::Rejected(reason));
-        self.client_result(ctx, a, o);
+        self.reply_after(ctx, a, o, after_ns);
     }
 
-    fn handle_bot_next(&mut self, ctx: &mut Ctx<Event>, bot_ix: u32) {
-        let acc = {
-            let b = &mut self.bots[bot_ix as usize];
-            if b.done || b.next_account >= b.account_count {
-                b.done = true;
-                return;
-            }
-            b.account_tries += 1;
-            b.first_account + b.next_account
-        };
-        let a = self.new_attempt(acc);
-        self.buyers[acc as usize].primary = a;
-        self.send(ctx, a);
-    }
-
-    pub(crate) fn bot_next(&mut self, ctx: &mut Ctx<Event>, account: u32, o: Option<Outcome>) {
-        let b_ix = self.buyers[account as usize].bot;
-        if b_ix == NONE {
-            return;
-        }
-        let Some(ref bt) = self.scenario.bots else {
-            return;
-        };
-        let (adapt, max_tries) = (bt.adapt, bt.attempts_per_account);
-        let (floor_ns, stop, finished_acc) = {
-            let bot = &mut self.bots[b_ix as usize];
-            if bot.done || bot.first_account + bot.next_account != account {
-                return;
-            }
-            let mut floor_ns = 0u64;
-            let mut stop = false;
-            let advance = match o {
-                Some(
-                    Outcome::Ok
-                    | Outcome::Pending
-                    | Outcome::LimitExceeded
-                    | Outcome::Entered
-                    | Outcome::PaymentFailed,
-                ) => true,
-                Some(Outcome::SoldOut | Outcome::NotSelected) => {
-                    bot.done = true;
-                    stop = true;
-                    true
-                }
-                Some(Outcome::Blocked) if adapt => true,
-                Some(Outcome::Throttled { retry_after_ms }) => {
-                    floor_ns = u64::from(retry_after_ms) * MS;
-                    bot.account_tries >= max_tries
-                }
-                None | Some(Outcome::Error | Outcome::NotStarted | Outcome::Blocked) => {
-                    bot.account_tries >= max_tries
-                }
+    /// Answers `a` with `o` once `after_ns` of the rejecting hop's own work has passed.
+    pub(crate) fn reply_after(&mut self, ctx: &mut Ctx<Event>, a: u32, o: Outcome, after_ns: u64) {
+        if after_ns == 0 {
+            self.http_result(ctx, a, o);
+        } else {
+            let ev = Event::Reply {
+                attempt: a,
+                outcome: o,
             };
-            if !stop && advance {
-                bot.next_account += 1;
-                bot.account_tries = 0;
-                if bot.next_account >= bot.account_count {
-                    bot.done = true;
-                    stop = true;
-                }
-            }
-            (floor_ns, stop, advance)
-        };
-        if finished_acc && !matches!(o, Some(Outcome::Entered)) {
-            self.end_room_session(ctx, account);
+            ctx.schedule_in(after_ns, ev);
         }
-        if stop {
+    }
+
+    /// The bot's next account sends on the real plan's schedule (real.rs `append_bot_plans`):
+    /// one gap after the previous account's first send, whatever that account was answered.
+    fn handle_bot_next(&mut self, ctx: &mut Ctx<Event>, bot_ix: u32) {
+        let Some(bt) = self.scenario.bots.as_ref() else {
+            return;
+        };
+        let b = &mut self.bots[bot_ix as usize];
+        if b.next_account >= b.account_count {
             return;
         }
-        let gap = self
-            .scenario
-            .bots
-            .as_ref()
-            .unwrap()
-            .gap
-            .sample_ns(&mut self.bots[b_ix as usize].stream);
-        ctx.schedule_in(gap.max(floor_ns), Event::BotNext { bot: b_ix });
+        let acc = b.first_account + b.next_account;
+        b.next_account += 1;
+        // the real plan's draw order: this account's retry backoffs, then the gap to the next
+        let backoff: Vec<u64> = (1..bt.attempts_per_account)
+            .map(|_| bt.gap.sample_ns(&mut b.stream))
+            .collect();
+        let gap = (b.next_account < b.account_count).then(|| bt.gap.sample_ns(&mut b.stream));
+        if let Some(gap) = gap {
+            self.count_client(ctx.now().as_ns() + gap);
+            ctx.schedule_in(gap, Event::BotNext { bot: bot_ix });
+        }
+        let a = self.new_attempt(acc);
+        let buyer = &mut self.buyers[acc as usize];
+        buyer.retry_backoff_ns = backoff;
+        buyer.tries = 1;
+        buyer.primary = a;
+        self.send(ctx, a);
     }
 
     fn handle_token_notify(&mut self, ctx: &mut Ctx<Event>, identity: u32) {
         let a = self.new_attempt(identity);
         let b = &mut self.buyers[identity as usize];
+        // shortcut: a bot's notice is one shot beside its account's own sends and retries, where
+        // a real lottery poll that errors is retried; make it the primary if notice errors matter
         if b.bot == NONE {
             b.tries = 1;
             b.primary = a;
@@ -1326,8 +1411,9 @@ impl FlashSale {
             Err(Route::Parked) => return,
             Err(Route::NoEndpoint) => {
                 self.attempts[a as usize].server_done = true;
+                let delay = self.proxy_reject_ns(a);
                 self.finish_mesh_request(ctx, a, None, false);
-                self.http_result(ctx, a, Outcome::Error);
+                self.reply_after(ctx, a, Outcome::Error, delay);
                 return;
             }
         };
@@ -1388,6 +1474,9 @@ impl FlashSale {
         let Some(d) = self.topo.k8s.managing(c) else {
             return false;
         };
+        if ctx.now().as_ns() >= self.fault_cut_ns {
+            return false; // a drain's fault cut rolled back to the stable version
+        }
         let now_ms = ctx.now().as_ns() / MS;
         let Some((weight, error_rate)) =
             crate::k8s::rollout::canary_state(&self.topo.k8s.deployments[d].cfg.rollout, now_ms)
@@ -1413,8 +1502,9 @@ impl FlashSale {
         self.drain_lb_queues(ctx);
         ctx.metrics
             .inc(self.hd().checkouts[c].errors[metrics::BAD_RELEASE], 1);
+        let delay = self.proxy_reject_ns(a);
         self.finish_mesh_request(ctx, a, Some(Outcome::Error), false);
-        self.http_result(ctx, a, Outcome::Error);
+        self.reply_after(ctx, a, Outcome::Error, delay);
     }
 
     fn fail_checkout_reset(&mut self, ctx: &mut Ctx<Event>, a: u32, g: usize, c: usize) {
@@ -1429,8 +1519,9 @@ impl FlashSale {
             a,
             EvKind::Abort(AbortReason::ConnectionReset),
         );
+        let delay = self.proxy_reject_ns(a);
         self.finish_mesh_request(ctx, a, Some(Outcome::Error), false);
-        self.http_result(ctx, a, Outcome::Error);
+        self.reply_after(ctx, a, Outcome::Error, delay);
     }
 
     fn deliver_to_replica(&mut self, ctx: &mut Ctx<Event>, a: u32, g: usize, c: usize) {
@@ -1668,6 +1759,45 @@ impl FlashSale {
             self.respond(ctx, a, Outcome::Blocked);
             return;
         }
+        if self.topo.checkouts[co_ix].cfg.idempotency {
+            self.key_write(ctx, a, KeyWrite::Claim);
+            return;
+        }
+        self.claimed(ctx, a);
+    }
+
+    /// D8: one autocommit write on the key, the thread held, through the order pool like the
+    /// real `side`: the claim's `INSERT … ON CONFLICT DO NOTHING` (every request, owner or
+    /// not), or the owner's finish (`UPDATE`/`DELETE`). It runs as a txn of one statement and
+    /// its commit, so it waits for a pool connection and a store core and fails on faults.
+    fn key_write(&mut self, ctx: &mut Ctx<Event>, a: u32, w: KeyWrite) {
+        self.attempts[a as usize].key_write = Some(w);
+        self.connect(ctx, a);
+    }
+
+    /// D8: a key write ended. A failed claim answers 503 at once, with no retry; a failed
+    /// finish is retried after the checkout backoff until it lands (the real `land`).
+    fn key_written(&mut self, ctx: &mut Ctx<Event>, a: u32, w: KeyWrite, ok: bool) {
+        match (w, ok) {
+            (KeyWrite::Claim, true) => self.claimed(ctx, a),
+            (KeyWrite::Claim, false) => self.respond(ctx, a, Outcome::Error),
+            (KeyWrite::Finish(o), true) => self.respond_now(ctx, a, o),
+            (KeyWrite::Finish(_), false) => {
+                let c = self.locate(a).0;
+                // shortcut: every retry waits the first backoff (land grows it per try); count
+                // the finish's tries if a long store outage under idempotency matters.
+                let d = self.retry_backoff_ns(c, a, 1).max(MS);
+                let at = &mut self.attempts[a as usize];
+                at.key_write = Some(w);
+                let r#gen = at.r#gen;
+                ctx.schedule_in(d, Event::Backoff { attempt: a, r#gen });
+            }
+        }
+    }
+
+    /// D8 once the claim is written: a finished key answers at once, an in-flight one parks
+    /// the attempt on its thread, a free one is taken and the purchase starts.
+    fn claimed(&mut self, ctx: &mut Ctx<Event>, a: u32) {
         if self.topo.checkouts[self.locate(a).0].cfg.idempotency {
             let buyer = self.attempts[a as usize].buyer as usize;
             match self.buyers[buyer].idem {
@@ -1706,7 +1836,11 @@ impl FlashSale {
         if self.kv_stock() {
             // shortcut: a kv stock store skips `stock_check` (D11 pre-checks SQL rows); add a kv
             // GET pre-check if a design ever needs one.
-            self.kv_reserve(ctx, a);
+            // The real kv checkout spends app_time before the reservation, sold-out ones too
+            // (checkout/kv.go `Reserve`); `AppDone` then sends `kv_reserve`.
+            self.effects.push_back(Effect::App {
+                caller: Caller::Attempt(a),
+            });
         } else if self.topo.checkouts[self.locate(a).0].cfg.stock_check == StockCheck::None {
             self.connect(ctx, a);
         } else {
@@ -2002,6 +2136,10 @@ impl FlashSale {
         };
         let retries = h.retries;
         ctx.metrics.inc(error, 1);
+        if let Some(w) = self.attempts[a as usize].key_write.take() {
+            self.key_written(ctx, a, w, false);
+            return;
+        }
         let retry = &self.topo.checkouts[c].cfg.retry;
         let at = &mut self.attempts[a as usize];
         at.db_tries += 1;
@@ -2145,6 +2283,12 @@ impl FlashSale {
                     self.release_attempt_conn(ctx, attempt);
                     if self.attempts[attempt as usize].health_probe.is_some() {
                         self.finish_probe(ctx, attempt, matches!(end, End::Committed(_)));
+                        return;
+                    }
+                    if let End::Committed(_) = end
+                        && let Some(w) = self.attempts[attempt as usize].key_write.take()
+                    {
+                        self.key_written(ctx, attempt, w, true);
                         return;
                     }
                     match end {
@@ -2306,10 +2450,27 @@ impl FlashSale {
         }
     }
 
+    /// D8: the key owner writes its finish before it answers, its thread held.
+    pub(crate) fn respond(&mut self, ctx: &mut Ctx<Event>, a: u32, o: Outcome) {
+        let at = &self.attempts[a as usize];
+        if !at.killed
+            && !at.system
+            && at.buyer != NONE
+            && matches!(self.buyers[at.buyer as usize].idem, Idem::InFlight { owner, .. } if owner == a)
+        {
+            if at.kv_claimed {
+                self.kv_give_up(ctx, a); // the real checkout returns the unit before the finish
+            }
+            self.key_write(ctx, a, KeyWrite::Finish(o));
+            return;
+        }
+        self.respond_now(ctx, a, o);
+    }
+
     /// D5 step 4: release the thread (a waiter starts at step 2) and record the outcome. The
     /// key owner settles its key first (D8), then its waiters get the same answer, FIFO. A
     /// system attempt (D15) only gives its thread back.
-    pub(crate) fn respond(&mut self, ctx: &mut Ctx<Event>, a: u32, o: Outcome) {
+    fn respond_now(&mut self, ctx: &mut Ctx<Event>, a: u32, o: Outcome) {
         if self.attempts[a as usize].killed {
             return;
         }
@@ -2440,8 +2601,13 @@ impl FlashSale {
             return;
         }
         at.client_done = true;
-        let waited = ctx.now().as_ns() - at.sent_ns;
-        let buyer = at.buyer;
+        let mut waited = ctx.now().as_ns() - at.sent_ns;
+        let (buyer, edge_hop) = (at.buyer, usize::from(at.edge_hop));
+        // an answer from the core crossed every hop to it; an edge answer is charged none
+        if edge_hop >= self.topo.chains[0].hops.len() {
+            waited += self.topo.core_net_hops(0) * self.topo.hop_ns;
+        }
+        self.reply_resolved(a);
         let is_bot = self.buyers[buyer as usize].bot != NONE;
         let source_box = if is_bot {
             self.topo.bots.expect("bot needs bots box") as u16
@@ -2469,13 +2635,10 @@ impl FlashSale {
             let (outcome, latency) = (h.buyers[metrics::outcome_ix(o)], h.buyer_latency);
             ctx.metrics.inc(outcome, 1);
             ctx.metrics.observe_ns(latency, waited);
-            self.next_try(ctx, a, Some(o));
-        } else {
-            if let Some(bots_h) = self.hd().bots {
-                ctx.metrics.inc(bots_h[metrics::outcome_ix(o)], 1);
-            }
-            self.bot_next(ctx, buyer, Some(o));
+        } else if let Some(bots_h) = self.hd().bots {
+            ctx.metrics.inc(bots_h[metrics::outcome_ix(o)], 1);
         }
+        self.next_try(ctx, a, Some(o));
     }
 }
 
@@ -2675,7 +2838,6 @@ impl Model for FlashSale {
                 dc_delay_ns: p.double_click_delay_ns,
                 tries: 0,
                 primary: NONE,
-                first_send_ns: 0,
                 refreshes: 0,
                 owner: p.buyer,
                 bot: NONE,
@@ -2697,7 +2859,6 @@ impl Model for FlashSale {
                         dc_delay_ns: 0,
                         tries: 0,
                         primary: NONE,
-                        first_send_ns: 0,
                         refreshes: 0,
                         owner: first_acc,
                         bot: b,
@@ -2709,12 +2870,11 @@ impl Model for FlashSale {
                     first_account: first_acc,
                     account_count: per_bot,
                     next_account: 0,
-                    account_tries: 0,
-                    done: false,
                     stream: ctx.stream(&format!("bot/{b}")),
                 });
             }
             for p in bot_schedule(&self.scenario, self.seed) {
+                self.count_client(p.arrive_ns);
                 ctx.schedule_at(SimTime(p.arrive_ns), Event::BotNext { bot: p.bot });
             }
         }
@@ -2727,15 +2887,64 @@ impl Model for FlashSale {
         }
         faults::schedule(ctx, &self.topo.faults); // D21: none without scenario faults (D1)
         self.init_k8s(ctx);
+        if self.cuts_faults() {
+            ctx.schedule_at(SimTime(self.sends_end_ns), Event::FaultCut);
+        }
         for q in 0..self.queues.len() {
             self.kafka_assign_initial(q);
         }
         if let Some(&(t, _)) = self.arrivals.first() {
+            self.count_client(t);
             ctx.schedule_at(SimTime(t), Event::NextArrival { cursor: 0 });
         }
     }
 
     fn handle(&mut self, ctx: &mut Ctx<Event>, event: Event) {
+        // Never true without a drain (`sends_end_ns`, `fault_cut_ns` are u64::MAX). In a drain, as
+        // in a real run: no client send or give-up after the end, no fault starts after the cut,
+        // and the ones running end at it (`cut_faults`).
+        let now = ctx.now().as_ns();
+        if matches!(
+            event,
+            Event::NextArrival { .. }
+                | Event::Send { .. }
+                | Event::ClientRetry { .. }
+                | Event::BotNext { .. }
+                | Event::TokenNotify { .. }
+        ) && now < self.sends_end_ns
+        {
+            self.client_events -= 1;
+        }
+        if (now >= self.sends_end_ns
+            && matches!(
+                event,
+                Event::NextArrival { .. }
+                    | Event::Send { .. }
+                    | Event::ClientRetry { .. }
+                    | Event::Refresh { .. }
+                    | Event::BotNext { .. }
+                    | Event::RoomPoll { .. }
+                    | Event::TokenNotify { .. }
+                    | Event::Abandon { .. }
+            ))
+            || (now >= self.fault_cut_ns
+                && matches!(
+                    event,
+                    Event::FaultStart { .. }
+                        | Event::FaultFire { .. }
+                        | Event::K8s(K8sEvent::ChaosStart { .. })
+                ))
+            || (now > self.fault_cut_ns
+                && matches!(
+                    event,
+                    Event::FaultEnd { .. } | Event::K8s(K8sEvent::ChaosEnd { .. })
+                ))
+        {
+            return;
+        }
+        if self.faults.was_released(&event, now) {
+            return; // the drain's fault cut ran it early (`Faults::hold`)
+        }
         match event {
             Event::NextArrival { cursor } => self.next_arrival(ctx, cursor),
             Event::Send { attempt } => self.send(ctx, attempt),
@@ -2743,7 +2952,10 @@ impl Model for FlashSale {
                 if r#gen == self.attempts[attempt as usize].r#gen
                     && !self.attempts[attempt as usize].killed =>
             {
-                if self.attempts[attempt as usize].txn == NONE {
+                if self.attempts[attempt as usize].txn == NONE && self.kv_stock() {
+                    self.k8s_app_done(ctx, attempt);
+                    self.kv_reserve(ctx, attempt);
+                } else if self.attempts[attempt as usize].txn == NONE {
                     self.stock_check_read(ctx, attempt) // D11: the pre-check's hold is over
                 } else {
                     self.k8s_app_done(ctx, attempt);
@@ -2838,12 +3050,21 @@ impl Model for FlashSale {
             }
             Event::FaultStart { fault } => self.fault_start(ctx, usize::from(fault)),
             Event::FaultEnd { fault } => self.fault_end(ctx, usize::from(fault)),
+            Event::FaultCut => {} // `cut_due` below
+            Event::Reply { attempt, outcome } => self.http_result(ctx, attempt, outcome),
             Event::AppDone { .. } | Event::Backoff { .. } | Event::PoolTimeout { .. } => {} // stale
             Event::ClientTimeout { attempt, tgen } => self.client_timeout(ctx, attempt, tgen),
             Event::ClientRetry { buyer } => self.client_retry(ctx, buyer),
         }
-        while let Some(e) = self.effects.pop_front() {
-            self.react(ctx, e);
+        loop {
+            while let Some(e) = self.effects.pop_front() {
+                self.react(ctx, e);
+            }
+            // after the event, not inside it; at most once, as the cut sets `fault_cut_ns`
+            if !self.cut_due(now) {
+                break;
+            }
+            self.cut_faults(ctx);
         }
     }
 

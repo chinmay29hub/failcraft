@@ -98,7 +98,11 @@ pub fn build(
     if probe_bound.saturating_add(child_bound) > validate::MAX_ATTEMPTS_TOTAL {
         return Err("design: probes and retries exceed the attempt budget".into());
     }
-    let model = FlashSale::new(topo, params, req.seed);
+    let mut model = FlashSale::new(topo, params, req.seed);
+    if req.options.drain_ms > 0 {
+        // Left at u64::MAX otherwise, so a run without a drain schedules nothing new.
+        model.sends_end_ns = req.duration_ms.saturating_mul(model::MS);
+    }
     Ok(Engine::new(model, req.seed, SIM_ID, engine_version, opts))
 }
 
@@ -119,6 +123,9 @@ pub fn build_flow(
 /// Flow duration cap, params parse, and design/scenario validation for `req.engine`.
 /// Request options are the registry's concern (ruling P2a-10).
 pub fn parse_and_validate(req: &RunRequest) -> Result<(FlashSaleParams, Topology), String> {
+    if req.engine == EngineKind::Flow && req.options.drain_ms > 0 {
+        return Err("options.drain_ms works only with the exact engine".into());
+    }
     if req.engine == EngineKind::Flow && req.duration_ms > flow::MAX_FLOW_DURATION_MS {
         return Err(format!(
             "duration_ms must be ≤ {} for the flow engine",

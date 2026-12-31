@@ -16,6 +16,11 @@ use crate::Dist;
 pub struct Design {
     pub boxes: Vec<BoxSpec>,
     pub links: Vec<Link>,
+    /// Network round trip of one HTTP hop (client entry, load balancer, gateway, mesh proxy), in ns;
+    /// absent is 1 ms. A calibration profile's `http_hop_ns` sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 1_000_000_000))]
+    pub http_hop_ns: Option<u64>,
 }
 
 // serde cannot combine `deny_unknown_fields` with `flatten`; unknown fields are

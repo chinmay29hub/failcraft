@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"path/filepath"
 	"slices"
@@ -151,7 +152,7 @@ func (a *app) kubePlan(ctx context.Context, d flashsale.Design, project, profile
 		return nil, nil, nil, false, err
 	}
 	if mesh != nil {
-		for _, n := range render.MeshNotes(*mesh) {
+		for _, n := range render.MeshNotes(*mesh, svcs) {
 			_, _ = fmt.Fprintln(a.out, "! "+n)
 		}
 	}
@@ -179,9 +180,42 @@ func needMiB(svcs []stack.Service) int {
 		if s.Kube != nil {
 			mem = max(mem, s.Kube.Requests.MemMiB)
 		}
-		n += mem * max(1, s.Replicas)
+		n += mem * s.StartReplicas()
 	}
 	return n
+}
+
+// needCPUMilli is the CPU the workloads request from the nodes, as the render sets it: a workload's modeled
+// request, or a capped service's one CPU.
+func needCPUMilli(svcs []stack.Service) int {
+	n := 0
+	for _, s := range svcs {
+		cpu := 0
+		if s.CPUs > 0 {
+			cpu = int(render.CapRequestMilli(int64(math.Round(s.CPUs * 1000))))
+		}
+		switch {
+		case s.Kube == nil:
+		case s.Kube.Requests.CPUMilli > 0:
+			cpu = s.Kube.Requests.CPUMilli
+		case s.Kube.Limits.CPUMilli > 0: // Kubernetes requests the limit when only a limit is set
+			cpu = s.Kube.Limits.CPUMilli
+		}
+		n += cpu * s.StartReplicas()
+	}
+	return n
+}
+
+// laterPodNeeds is what the pods created after the cluster check request, as measured on kind: Envoy
+// Gateway's proxy per gateway (envoy 100m/512Mi plus shutdown-manager 10m/32Mi) and Istio's waypoint
+// for a mesh (100m, 128Mi).
+func laterPodNeeds(d flashsale.Design) (cpuMilli, mib int) {
+	g := len(d.IDsOfKind("gateway"))
+	cpuMilli, mib = 110*g, 544*g
+	if len(d.IDsOfKind("service_mesh")) > 0 {
+		cpuMilli, mib = cpuMilli+100, mib+128
+	}
+	return cpuMilli, mib
 }
 
 func needsHPAMetrics(svcs []stack.Service) bool {
@@ -208,16 +242,17 @@ func renderKubeDesign(ns, sim string, d flashsale.Design, svcs []stack.Service) 
 		return nil, err
 	}
 	if mesh != nil {
-		var hosts []string
+		var hosts []stack.Service
 		for _, s := range svcs {
 			if s.Kind == "checkout" || s.Kind == "payment" {
-				hosts = append(hosts, s.Name)
+				hosts = append(hosts, s)
 			}
 		}
 		policy, err := render.Mesh(ns, *mesh, hosts)
 		if err != nil {
 			return nil, err
 		}
+		render.OffWaypoint(ms, hosts)
 		ms = append(ms, policy...)
 	}
 	chaos, err := flashsale.ChaosOf(d)
@@ -361,7 +396,11 @@ func (a *app) upKube(ctx context.Context, sim string, f upFlags) error {
 	if err := cat.Install(ctx, runner, names, filepath.Join(home, "charts"), a.errOut); err != nil {
 		return err
 	}
-	cr := preflight.EvaluateCluster(preflight.GatherCluster(ctx, c), needMiB(svcs), needsHPAMetrics(svcs), len(gateways) != 0)
+	if needsHPAMetrics(svcs) {
+		preflight.WaitMetricsAPI(ctx, c, 3*time.Minute)
+	}
+	laterCPU, laterMiB := laterPodNeeds(d)
+	cr := preflight.EvaluateCluster(preflight.GatherCluster(ctx, c), needMiB(svcs)+laterMiB, needCPUMilli(svcs)+laterCPU, needsHPAMetrics(svcs), len(gateways) != 0)
 	printClusterChecks(a.out, cr)
 	if cr.Refused() {
 		return exitError{code: 2, err: errors.New("the cluster cannot host this design")}
@@ -489,7 +528,8 @@ func (a *app) doctorKube(ctx context.Context, sim string, d flashsale.Design, pr
 		if err != nil {
 			_, _ = fmt.Fprintf(a.out, "! cluster %s: %v\n", project, err)
 		} else {
-			cr := preflight.EvaluateCluster(preflight.GatherCluster(ctx, c), needMiB(svcs), needsHPAMetrics(svcs), len(d.IDsOfKind("gateway")) != 0)
+			laterCPU, laterMiB := laterPodNeeds(d)
+			cr := preflight.EvaluateCluster(preflight.GatherCluster(ctx, c), needMiB(svcs)+laterMiB, needCPUMilli(svcs)+laterCPU, needsHPAMetrics(svcs), len(d.IDsOfKind("gateway")) != 0)
 			printClusterChecks(a.out, cr)
 			refused = refused || cr.Refused()
 		}
@@ -498,6 +538,27 @@ func (a *app) doctorKube(ctx context.Context, sim string, d flashsale.Design, pr
 		return exitError{code: 2, err: errors.New("doctor found problems that block a run")}
 	}
 	return nil
+}
+
+// kubeStackLine is list's STACK line for a k8s stack, from its pods.
+func (a *app) kubeStackLine(ctx context.Context, home, sim string, st stack.State) string {
+	where := fmt.Sprintf("design %s on kind cluster %s", st.DesignID, st.Project)
+	c, err := a.stateCluster(ctx, home, st)
+	if err != nil {
+		return fmt.Sprintf("%s (cluster unavailable: %v)", where, err)
+	}
+	pods, err := c.Client.CoreV1().Pods(c.Namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Sprintf("%s (cannot list pods: %v)", where, err)
+	}
+	if len(pods.Items) == 0 {
+		return fmt.Sprintf("%s, stopped (cluster kept; run `failcraft up %s --target k8s --design %s` to start it)", where, sim, st.DesignID)
+	}
+	ready, err := c.ReadyPods(ctx, "")
+	if err != nil {
+		return fmt.Sprintf("%s (cannot list pods: %v)", where, err)
+	}
+	return fmt.Sprintf("%s, up %s, %d/%d pods ready", where, upFor(st), len(ready), len(pods.Items))
 }
 
 // stateCluster opens the cluster a k8s stack.json names; a name that is not failcraft's own is exit 2.
@@ -573,7 +634,7 @@ func (a *app) kubeStackDeps(ctx context.Context, st stack.State) (deps realrun.D
 			return nil, err
 		}
 		if len(pods) == 0 {
-			return nil, fmt.Errorf("postgres %q has no ready pod", pg)
+			return nil, fmt.Errorf("postgres %q has no ready pod: if the stack is down, run failcraft up %s --target k8s --design %s", pg, st.Sim, st.DesignID)
 		}
 		hostport, stopFwd, err := a.portForward(ctx, c, pods[0], postgresPort)
 		if err != nil {

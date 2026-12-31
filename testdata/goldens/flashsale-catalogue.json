@@ -1,10 +1,10 @@
 {
   "cases": [
     {
-      "engine_version": "0.1.0",
-      "events_processed": 17224,
+      "engine_version": "0.2.0",
+      "events_processed": 28748,
       "name": "lb-ewma-seed42",
-      "output_hash": "92c9a86d58b13f16",
+      "output_hash": "12f6bf1e8f691136",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -151,13 +151,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "2c3df19474909e4a"
+      "result_hash": "50fbf45321488c3a"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 17224,
+      "engine_version": "0.2.0",
+      "events_processed": 28835,
       "name": "lb-peak-ewma-seed42",
-      "output_hash": "9cfae1dccf73cb6a",
+      "output_hash": "0709de2df428441a",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -303,13 +303,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "6589fbf09e09ab9d"
+      "result_hash": "421c2c90ea286a1f"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 17198,
+      "engine_version": "0.2.0",
+      "events_processed": 28983,
       "name": "lb-ring-hash-seed42",
-      "output_hash": "16be5662f704a4a5",
+      "output_hash": "1557899d339eb2b6",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -456,13 +456,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "85e939b4bc5643e6"
+      "result_hash": "50eb8d171081bc28"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 16300,
+      "engine_version": "0.2.0",
+      "events_processed": 34669,
       "name": "lb-haproxy-max-conn-seed42",
-      "output_hash": "8d34ef7080ebfd8e",
+      "output_hash": "a4e5138bb77134f2",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -610,13 +610,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "e93c0464711a5f91"
+      "result_hash": "480a899d76921109"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 17871,
+      "engine_version": "0.2.0",
+      "events_processed": 27677,
       "name": "dsql-vitess-seed42",
-      "output_hash": "04ca1a4a18d284ce",
+      "output_hash": "50ecfe2478559492",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -761,13 +761,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "0bfdd53ab709615c"
+      "result_hash": "fc1d5541421bf53b"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 17219,
+      "engine_version": "0.2.0",
+      "events_processed": 29057,
       "name": "dsql-cockroachdb-seed42",
-      "output_hash": "eba990900ba74d27",
+      "output_hash": "e70cd4dd1a693286",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -912,13 +912,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "2466b8873e602077"
+      "result_hash": "ceb0850d38d4fada"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 16955,
+      "engine_version": "0.2.0",
+      "events_processed": 28420,
       "name": "dsql-aurora-seed42",
-      "output_hash": "a3f69abf132d11b2",
+      "output_hash": "a032b731af3666c0",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -1063,13 +1063,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "cac16c11f6e30644"
+      "result_hash": "43e5b3c475da30a1"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 17965,
+      "engine_version": "0.2.0",
+      "events_processed": 29612,
       "name": "dsql-aurora-dsql-seed42",
-      "output_hash": "23a39218424511d7",
+      "output_hash": "793aba647ed06c20",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -1214,13 +1214,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "0b4c861137225a04"
+      "result_hash": "cb2a4f2a1c6874f5"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 18876,
+      "engine_version": "0.2.0",
+      "events_processed": 30947,
       "name": "dsql-spanner-seed42",
-      "output_hash": "c1ab6adcc4bf6342",
+      "output_hash": "5be1e501e2a9aafa",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -1369,13 +1369,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "fde4052907632fa8"
+      "result_hash": "a3d7918f0835efd2"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 11268,
+      "engine_version": "0.2.0",
+      "events_processed": 19433,
       "name": "nosql-aerospike-ap-seed42",
-      "output_hash": "8397cc277a783c50",
+      "output_hash": "81d943004c8dcd1b",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -1508,13 +1508,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "2ef7061256767ad7"
+      "result_hash": "d1789471e9d1a7d0"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 20993,
+      "engine_version": "0.2.0",
+      "events_processed": 30422,
       "name": "dsql-aurora-failover-seed42",
-      "output_hash": "1373d24d5689e8e1",
+      "output_hash": "ab0dce6df4740b45",
       "request": {
         "duration_ms": 120000,
         "engine": "exact",
@@ -1668,13 +1668,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "5dd62a7d3ddaddfd"
+      "result_hash": "a7ebb78ba2514736"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 9234,
+      "engine_version": "0.2.0",
+      "events_processed": 22339,
       "name": "kv-sync-failover-seed42",
-      "output_hash": "e6dc6729ea477999",
+      "output_hash": "1dd115d9f54f2c0c",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -1849,13 +1849,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "88c82dc93a4777db"
+      "result_hash": "fe94c443df3f6182"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 8721,
+      "engine_version": "0.2.0",
+      "events_processed": 21918,
       "name": "kv-memcached-sold-out-seed42",
-      "output_hash": "b5e53fd5fbc6eb12",
+      "output_hash": "12871870c818bc9c",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -2015,13 +2015,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "d501f9a69d974ce6"
+      "result_hash": "81202d353c9658a2"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 12576,
+      "engine_version": "0.2.0",
+      "events_processed": 20737,
       "name": "nosql-aerospike-partition-seed42",
-      "output_hash": "7e1f577b34c92838",
+      "output_hash": "050ca5ed5cd25245",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -2164,13 +2164,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "b88f27f7424c1190"
+      "result_hash": "9d8d169425a9cca3"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 22794,
+      "engine_version": "0.2.0",
+      "events_processed": 46427,
       "name": "pg-async-failover-seed42",
-      "output_hash": "a990b2ea3e78a1cc",
+      "output_hash": "a49494b2f3dc780e",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -2324,13 +2324,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "e9cce0fad89280cd"
+      "result_hash": "30aef1c84308f969"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 19202,
+      "engine_version": "0.2.0",
+      "events_processed": 22927,
       "name": "pg-sync-failover-seed42",
-      "output_hash": "ff1046976022a4f8",
+      "output_hash": "8e720c89fe55cb45",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -2484,13 +2484,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "ea74fb0062af6c06"
+      "result_hash": "f3e54c76c994fae1"
     },
     {
-      "engine_version": "0.1.0",
+      "engine_version": "0.2.0",
       "events_processed": 60000,
       "name": "pg-async-failover-flow-seed42",
-      "output_hash": "ee1c013dd64e699a",
+      "output_hash": "5c0fe2d3a86b21fc",
       "request": {
         "duration_ms": 60000,
         "engine": "flow",
@@ -2644,13 +2644,13 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "36b5745c6a2732b6"
+      "result_hash": "9db033a6480400f8"
     },
     {
-      "engine_version": "0.1.0",
-      "events_processed": 14783,
+      "engine_version": "0.2.0",
+      "events_processed": 25601,
       "name": "order-saga-seed42",
-      "output_hash": "d3dfb6a2f8beaa29",
+      "output_hash": "16cd339250410606",
       "request": {
         "duration_ms": 60000,
         "engine": "exact",
@@ -2804,7 +2804,7 @@
         "seed": "000000000000002a",
         "sim": "flashsale"
       },
-      "result_hash": "1451e51157105223"
+      "result_hash": "a3d49e04fb5ec505"
     }
   ]
 }
