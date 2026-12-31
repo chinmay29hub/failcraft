@@ -1,6 +1,16 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+
+// The toy lab is a static page: until React hydrates, Run is a plain form submit that reloads the
+// page with the default seed, so wait for React to own the Seed input before typing.
+async function gotoToyLab(page: Page) {
+  await page.goto("/lab/toy/");
+  await page.waitForFunction(() => {
+    const seed = document.querySelector("input");
+    return seed !== null && Object.keys(seed).some((k) => k.startsWith("__reactProps"));
+  });
+}
 
 interface GoldenCase {
   name: string;
@@ -33,7 +43,7 @@ for (const f of files) {
 
 test("toy lab form runs the first toy golden", async ({ page }) => {
   const c = load("toy-single-queue.json")[0];
-  await page.goto("/lab/toy/");
+  await gotoToyLab(page);
   await page.getByLabel("Seed").fill(c.request.seed);
   await page.getByRole("button", { name: "Run" }).click();
   await expect(page.getByTestId("status")).toHaveText("Done", { timeout: 30_000 });
@@ -42,7 +52,7 @@ test("toy lab form runs the first toy golden", async ({ page }) => {
 });
 
 test("toy lab cancels a long run", async ({ page }) => {
-  await page.goto("/lab/toy/");
+  await gotoToyLab(page);
   await page.getByLabel("Duration (ms)").fill("100000000");
   await page.getByRole("button", { name: "Run" }).click();
   await expect(page.getByTestId("status")).toHaveText("Running");
@@ -53,7 +63,7 @@ test("toy lab cancels a long run", async ({ page }) => {
 });
 
 test("invalid seed shows an inline error and does not run", async ({ page }) => {
-  await page.goto("/lab/toy/");
+  await gotoToyLab(page);
   await page.getByLabel("Seed").fill("xyz");
   await page.getByRole("button", { name: "Run" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "Seed" })).toContainText(
