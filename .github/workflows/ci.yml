@@ -11,7 +11,8 @@ permissions:
 jobs:
   ci:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # make ci runs every suite on one runner; green runs take ~36 min, so 45 left no headroom
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
