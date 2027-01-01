@@ -10,7 +10,7 @@ You can expect an acknowledgement within a few days. Failcraft is maintained on 
 
 ## Supported versions
 
-Failcraft is early (engine 0.1.0). Only the latest release and the latest commit on `main` are supported.
+Failcraft is early (engine 0.2.0). Only the latest release and the latest commit on `main` are supported.
 
 ## What is in scope
 

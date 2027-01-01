@@ -211,7 +211,7 @@ Found a vulnerability? Please follow [SECURITY.md](SECURITY.md) and do not open 
 
 ## 🚧 Status
 
-Failcraft is **early** (engine 0.1.0). Designs, checks and results can still change between versions, and the engine version is bumped when behaviour changes. The CLI is published for macOS, Linux and Windows (see [Install the CLI](#-install-the-cli)). See the [changelog](CHANGELOG.md) for what is new.
+Failcraft is **early** (engine 0.2.0). Designs, checks and results can still change between versions, and the engine version is bumped when behaviour changes. The CLI is published for macOS, Linux and Windows (see [Install the CLI](#-install-the-cli)). See the [changelog](CHANGELOG.md) for what is new.
 
 ## 🤝 Contributing
 
