@@ -13,6 +13,14 @@ By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md). Re
 
 A pull request should pass `make ci`, include a test for new behaviour, and follow the [commit message](#commit-messages) rules. The pull request template lists the rest.
 
+## Setup tiers
+
+You do not need the full toolchain for every change:
+
+- **Docs and stories only** (this file, `apps/web/content/docs/`, `sims/flashsale/content/stories/`): Node 22.12 or newer and pnpm 11.22.0, then `pnpm install`. Run `pnpm lint` before opening a pull request.
+- **Web UI or engine**: add Rust and Go 1.26 (below; `make setup` installs golangci-lint with Go) and run `make setup`, then `make test`.
+- **CLI, real mode or Kubernetes**: add Docker (below).
+
 ## Prerequisites
 
 - Rust via [rustup](https://rustup.rs). `rust-toolchain.toml` pins 1.99.1, rustfmt, clippy and the `wasm32-unknown-unknown` and `wasm32-wasip1` targets.
@@ -141,6 +149,17 @@ To inspect a running cluster, point your tool at failcraft's file only:
 KUBECONFIG=<FAILCRAFT_HOME>/kube/failcraft-flashsale.kubeconfig <your-tool> get pods -A
 ```
 
+## Add a failure scenario (story)
+
+The easiest first contribution: turn a real, publicly documented incident into a story page. No engine changes needed.
+
+1. Open a [scenario issue](https://github.com/chinmay29hub/failcraft/issues/new/choose) with the post-mortem link first, so we agree it fits.
+2. Add research notes under `research/` citing primary sources where possible. Facts in the story come only from these notes.
+3. Create `sims/flashsale/content/stories/<slug>.mdx`. Follow the frontmatter contract and body sections in [`sims/flashsale/content/stories/README.md`](sims/flashsale/content/stories/README.md): slug, title, company, year, summary, linked preset ids, tags, sources, and `verified: false` when any claim rests on secondary-only material.
+4. Keep it 250 to 500 words, plain English, no logos, no quote longer than one sentence. Label anything unverified as **Unverified**, and end with the not-affiliated note from the contract.
+5. Link the presets that reproduce the mechanism (ids are listed in the contract). If no preset fits, use `presets: []` and say so in the issue; a new preset is a separate, larger change.
+6. Run `pnpm lint` and the web tests for the content (`pnpm --filter @failcraft/web test` if your change touches rendering). A story-only change does not alter goldens, so no engine version bump is needed.
+
 ## Determinism rules
 
 The same request (sim, params, seed, duration, options) and engine version must give an identical `result_hash` and `output_hash` natively, in wasm (Node), and in Chromium, Firefox and WebKit.
@@ -182,10 +201,10 @@ Use [Conventional Commits](https://www.conventionalcommits.org): `type(scope): s
 
 ## Releasing
 
-Nothing here has been run yet. Steps for the first release:
+Releases so far: v0.1.0 and v0.2.0. Steps for the next release:
 
 1. `make freeze-goldens` (once per engine version), then commit `testdata/goldens/released/<version>/`.
 2. `make release-check` (needs Go; runs actionlint and GoReleaser by pinned version). `make release-snapshot` is a local dry run that publishes nothing.
-3. On GitHub, open Releases > Draft a new release. Create a new tag `v<version>` (it must equal the engine version in `Cargo.toml`, for example `v0.1.0`), target `main`, write or generate the notes, and click Publish release. That is the only trigger: the `release` workflow then builds the multi-arch `failcraft-services` image, signs it with cosign, and runs GoReleaser (archives, `checksums.txt`, Homebrew cask, `install.sh` as a release asset), attaching everything to your release. Pushes never release.
+3. On GitHub, open Releases > Draft a new release. Create a new tag `v<version>` (it must equal the engine version in `Cargo.toml`, for example `v0.2.0`), target `main`, write or generate the notes, and click Publish release. That is the only trigger: the `release` workflow then builds the multi-arch `failcraft-services` image, signs it with cosign, and runs GoReleaser (archives, `checksums.txt`, Homebrew cask, `install.sh` as a release asset), attaching everything to your release. Pushes never release.
 
 Secrets and settings: `HOMEBREW_TAP_TOKEN` (a `homebrew-tap` repo).
