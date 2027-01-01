@@ -15,7 +15,7 @@ import {
   validateRunFile,
 } from "@failcraft/sim-flashsale-ui";
 import { DocError, parseDoc, type WorkspaceDoc } from "./doc";
-import { params } from "./load";
+import { params, reconcileScenario } from "./load";
 import { modeOf, type RunRecord } from "./storage";
 
 export const MAX_FILE_BYTES = 16 * 1024 * 1024;
@@ -227,7 +227,7 @@ export async function readImport(
     const doc = { v: 1, name: v.name, request: v.request, layout: v.layout };
     try {
       const parsed = parseDoc("preset" in v ? { ...doc, preset: v.preset } : doc, validateParams);
-      return { kind: "design", doc: parsed };
+      return { kind: "design", doc: reconcileScenario(parsed) };
     } catch (e) {
       if (e instanceof DocError) throw invalid(DESIGN_INVALID + e.message);
       throw e;
@@ -237,7 +237,10 @@ export async function readImport(
   const request = structuredClone(current.request);
   request.params = { ...(request.params as FlashSaleParams), design: v as unknown as Design };
   const name = nameOf(file, [".json"], "Imported design");
-  return { kind: "design", doc: docWithAutoLayout({ v: 1, name, request }, DESIGN_INVALID) };
+  return {
+    kind: "design",
+    doc: reconcileScenario(docWithAutoLayout({ v: 1, name, request }, DESIGN_INVALID)),
+  };
 }
 
 /** Lowercase runs of `[a-z0-9]` joined by `-`, at most 60 characters; `"failcraft"` when empty. */

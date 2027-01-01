@@ -37,13 +37,39 @@ export function docFromPreset(
   const preset = PRESETS.find((p) => p.id === id);
   const request = presetRequest(id, scenario, setup);
   if (!preset || !request) return undefined;
-  return {
+  return reconcileScenario({
     v: 1,
     name: preset.name,
     preset: id,
     request,
     layout: autoLayout(preset.design),
-  };
+  });
+}
+
+/**
+ * Drops scenario parts the design cannot run: `scenario.bots` without a bots
+ * box, and faults whose target role has no box in this design. The engine
+ * rejects both, and a carried or saved scenario can outlive its boxes.
+ * Fault kinds the target box does not support still surface as engine errors.
+ */
+export function reconcileScenario(doc: WorkspaceDoc): WorkspaceDoc {
+  const p = params(doc);
+  const scenario = { ...p.scenario };
+  let changed = false;
+  if (scenario.bots != null && !p.design.boxes.some((b) => b.kind === "bots")) {
+    delete scenario.bots;
+    changed = true;
+  }
+  if (scenario.faults?.length) {
+    const played = new Set(p.design.links.map((l) => l.role));
+    const faults = scenario.faults.filter((f) => f.target !== "http" && played.has(f.target));
+    if (faults.length !== scenario.faults.length) {
+      scenario.faults = faults;
+      changed = true;
+    }
+  }
+  if (!changed) return doc;
+  return { ...doc, request: { ...doc.request, params: { ...p, scenario } } };
 }
 
 export function defaultDoc(): WorkspaceDoc {
@@ -105,7 +131,7 @@ const STALE_FORMAT = "A saved design could not be opened because its format chan
 async function fromShare(payload: string, deps: LoadDeps): Promise<LoadResult> {
   try {
     const p = await decodeShare(payload, validateParams);
-    const result: LoadResult = { doc: p.doc };
+    const result: LoadResult = { doc: reconcileScenario(p.doc) };
     if (p.engine_version === ENGINE_VERSION) return result;
     if (!(await deps.engineAvailable(p.engine_version))) {
       return { ...result, notice: unavailableEngineNotice(p.engine_version) };
@@ -165,7 +191,7 @@ export async function loadFromFragment(
           "A measured run can't be opened on the canvas. Compare it with other runs in the Compare tab.",
         );
       try {
-        const doc = parseDoc(rec.doc, validateParams);
+        const doc = reconcileScenario(parseDoc(rec.doc, validateParams));
         return {
           doc,
           run: { runId: rec.id, summary: rec.summary, buckets: rec.buckets, mode: rec.mode },
@@ -190,7 +216,7 @@ export async function loadFromFragment(
 
 function openDesign(rec: DesignRecord): LoadResult {
   try {
-    return { doc: parseDoc(rec.doc, validateParams), designId: rec.id };
+    return { doc: reconcileScenario(parseDoc(rec.doc, validateParams)), designId: rec.id };
   } catch (e) {
     if (e instanceof DocError) return fallback(STALE_FORMAT);
     throw e;
