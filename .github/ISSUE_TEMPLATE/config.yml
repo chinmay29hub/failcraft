@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Ask a question or share an idea
+    url: https://github.com/chinmay29hub/failcraft/discussions
+    about: Questions and ideas belong in Discussions, once enabled in repository settings.
   - name: Report a security vulnerability
     url: https://github.com/chinmay29hub/failcraft/security/advisories/new
     about: Please report security issues privately, not as a public issue.

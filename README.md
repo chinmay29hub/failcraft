@@ -18,7 +18,7 @@ Then fix it, and run it again. Same seed, same result, every time.
 <br>
 
 <img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-22d3ee?style=flat-square">
-<img alt="Status: early" src="https://img.shields.io/badge/status-early%20%C2%B7%200.1-f59e0b?style=flat-square">
+<img alt="Status: early" src="https://img.shields.io/badge/status-early%20%C2%B7%200.2-f59e0b?style=flat-square">
 <img alt="Runs in your browser" src="https://img.shields.io/badge/runs%20in-your%20browser-22d3ee?style=flat-square&logo=googlechrome&logoColor=white">
 <img alt="Deterministic" src="https://img.shields.io/badge/results-deterministic-22c55e?style=flat-square">
 <img alt="PRs welcome" src="https://img.shields.io/badge/PRs-welcome-22c55e?style=flat-square">
@@ -215,7 +215,7 @@ Failcraft is **early** (engine 0.2.0). Designs, checks and results can still cha
 
 ## 🤝 Contributing
 
-Bug reports, new boxes, new failure scenarios and docs fixes are all welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Open an [issue](https://github.com/chinmay29hub/failcraft/issues/new/choose) before a large change so we can agree on the approach.
+Bug reports, new boxes, new failure scenarios and docs fixes are all welcome. New here? Pick a [good first issue](https://github.com/chinmay29hub/failcraft/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Open an [issue](https://github.com/chinmay29hub/failcraft/issues/new/choose) before a large change so we can agree on the approach.
 
 Got a real outage story? A public post-mortem makes the best scenario. Tell us about it. 📝
 

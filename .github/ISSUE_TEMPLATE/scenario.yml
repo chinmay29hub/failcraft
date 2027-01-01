@@ -1,0 +1,36 @@
+name: Failure scenario
+description: Propose a real incident to turn into a ready-made scenario
+labels: [enhancement, scenario]
+body:
+  - type: input
+    id: incident
+    attributes:
+      label: Company and incident
+      description: For example "Ticketmaster, Eras Tour presale, 2022"
+    validations:
+      required: true
+  - type: input
+    id: postmortem
+    attributes:
+      label: Post-mortem or source link
+      description: A public post-mortem or primary source is best. Secondary reporting is fine, say so.
+    validations:
+      required: true
+  - type: textarea
+    id: mechanism
+    attributes:
+      label: Why did it break?
+      description: The mechanism in plain words, for example a hot row, retry storm or connection limit.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How would Failcraft reproduce it?
+      description: Which existing preset or design comes closest, or what new box or check would be needed?
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to write this scenario myself
