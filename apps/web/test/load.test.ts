@@ -6,7 +6,13 @@ import { readContent } from "@/lib/content/read";
 import { ENGINE_VERSION } from "@/lib/engine-version.generated";
 import { canonical, type WorkspaceDoc } from "@/lib/workspace/doc";
 import { parseFragment } from "@/lib/workspace/fragment";
-import { type LoadDeps, loadFromFragment, params, withLayout } from "@/lib/workspace/load";
+import {
+  docFromPreset,
+  type LoadDeps,
+  loadFromFragment,
+  params,
+  withLayout,
+} from "@/lib/workspace/load";
 import { encodeShare, type SharePayload } from "@/lib/workspace/share";
 import { presetDoc, runRecord } from "./fixtures";
 
@@ -292,4 +298,32 @@ test("an old autorun=1 is ignored: a link only loads the design", () => {
     kind: "preset",
     id: "01-naive-rmw",
   });
+});
+
+test("a carried bots scenario is dropped when the preset has no bots box", () => {
+  const botsScenario = params(presetDoc("10-lottery")).scenario;
+  expect(botsScenario.bots).not.toBeNull();
+  // Custom doc / preset 01 with a manually added Bots box, switched to 04:
+  // openPreset carries the scenario, docFromPreset must reconcile it.
+  const doc = docFromPreset("04-conditional-update", botsScenario);
+  expect(doc).toBeDefined();
+  expect(params(doc as WorkspaceDoc).scenario.bots ?? null).toBeNull();
+  expect(params(doc as WorkspaceDoc).design.boxes.some((b) => b.kind === "bots")).toBe(false);
+  // Reset to preset on an already-broken doc recovers the same way.
+  const reset = docFromPreset("04-conditional-update", params(doc as WorkspaceDoc).scenario);
+  expect(params(reset as WorkspaceDoc).scenario.bots ?? null).toBeNull();
+  // A preset with a bots box keeps its bots scenario.
+  const kept = docFromPreset("10-lottery", botsScenario);
+  expect(params(kept as WorkspaceDoc).scenario.bots).not.toBeNull();
+});
+
+test("a saved design with an orphan bots scenario self-heals on load", async () => {
+  const doc = structuredClone(presetDoc("04-conditional-update"));
+  params(doc).scenario.bots = params(presetDoc("10-lottery")).scenario.bots;
+  const r = await loadFromFragment(
+    { kind: "design", id: "d1" },
+    deps({ getDesign: async () => design(doc) }),
+  );
+  expect(params(r.doc).scenario.bots ?? null).toBeNull();
+  expect(r.doc.preset).toBe("04-conditional-update");
 });

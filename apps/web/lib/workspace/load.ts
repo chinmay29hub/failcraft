@@ -37,12 +37,27 @@ export function docFromPreset(
   const preset = PRESETS.find((p) => p.id === id);
   const request = presetRequest(id, scenario, setup);
   if (!preset || !request) return undefined;
-  return {
+  return reconcileBots({
     v: 1,
     name: preset.name,
     preset: id,
     request,
     layout: autoLayout(preset.design),
+  });
+}
+
+/**
+ * Drops `scenario.bots` when the design has no bots box: the engine rejects
+ * that pair, and a carried or saved scenario can outlive the box it came with.
+ */
+export function reconcileBots(doc: WorkspaceDoc): WorkspaceDoc {
+  const p = params(doc);
+  if (p.scenario.bots == null || p.design.boxes.some((b) => b.kind === "bots")) return doc;
+  const scenario = { ...p.scenario };
+  delete scenario.bots;
+  return {
+    ...doc,
+    request: { ...doc.request, params: { ...p, scenario } },
   };
 }
 
@@ -105,7 +120,7 @@ const STALE_FORMAT = "A saved design could not be opened because its format chan
 async function fromShare(payload: string, deps: LoadDeps): Promise<LoadResult> {
   try {
     const p = await decodeShare(payload, validateParams);
-    const result: LoadResult = { doc: p.doc };
+    const result: LoadResult = { doc: reconcileBots(p.doc) };
     if (p.engine_version === ENGINE_VERSION) return result;
     if (!(await deps.engineAvailable(p.engine_version))) {
       return { ...result, notice: unavailableEngineNotice(p.engine_version) };
@@ -165,7 +180,7 @@ export async function loadFromFragment(
           "A measured run can't be opened on the canvas. Compare it with other runs in the Compare tab.",
         );
       try {
-        const doc = parseDoc(rec.doc, validateParams);
+        const doc = reconcileBots(parseDoc(rec.doc, validateParams));
         return {
           doc,
           run: { runId: rec.id, summary: rec.summary, buckets: rec.buckets, mode: rec.mode },
@@ -190,7 +205,7 @@ export async function loadFromFragment(
 
 function openDesign(rec: DesignRecord): LoadResult {
   try {
-    return { doc: parseDoc(rec.doc, validateParams), designId: rec.id };
+    return { doc: reconcileBots(parseDoc(rec.doc, validateParams)), designId: rec.id };
   } catch (e) {
     if (e instanceof DocError) return fallback(STALE_FORMAT);
     throw e;
