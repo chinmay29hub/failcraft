@@ -327,3 +327,13 @@ test("a saved design with an orphan bots scenario self-heals on load", async () 
   expect(params(r.doc).scenario.bots ?? null).toBeNull();
   expect(r.doc.preset).toBe("04-conditional-update");
 });
+
+test("carried faults with no target role in the preset are dropped, supported ones kept", () => {
+  const scenario = structuredClone(params(presetDoc("08-redis-queue")).scenario);
+  scenario.faults = [
+    { at_ms: 1000, target: "queue_consumer", kind: { kind: "down", duration_ms: 1000 } },
+    { at_ms: 1000, target: "stock_store", kind: { kind: "down", duration_ms: 1000 } },
+  ] as typeof scenario.faults;
+  const doc = docFromPreset("04-conditional-update", scenario) as WorkspaceDoc;
+  expect(params(doc).scenario.faults?.map((f) => f.target)).toEqual(["stock_store"]);
+});
