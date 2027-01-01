@@ -18,8 +18,8 @@ A pull request should pass `make ci`, include a test for new behaviour, and foll
 You do not need the full toolchain for every change:
 
 - **Docs and stories only** (this file, `apps/web/content/docs/`, `sims/flashsale/content/stories/`): Node 22.12 or newer and pnpm 11.22.0, then `pnpm install`. Run `pnpm lint` before opening a pull request.
-- **Web UI or engine**: add Rust (below) and run `make setup`, then `make test`.
-- **CLI, real mode or Kubernetes**: add Go 1.26 and Docker (below).
+- **Web UI or engine**: add Rust and Go 1.26 (below; `make setup` installs golangci-lint with Go) and run `make setup`, then `make test`.
+- **CLI, real mode or Kubernetes**: add Docker (below).
 
 ## Prerequisites
 
