@@ -303,6 +303,7 @@ test("an old autorun=1 is ignored: a link only loads the design", () => {
 test("a carried bots scenario is dropped when the preset has no bots box", () => {
   const botsScenario = params(presetDoc("10-lottery")).scenario;
   expect(botsScenario.bots).not.toBeNull();
+  expect(botsScenario.bots).not.toBeUndefined();
   // Custom doc / preset 01 with a manually added Bots box, switched to 04:
   // openPreset carries the scenario, docFromPreset must reconcile it.
   const doc = docFromPreset("04-conditional-update", botsScenario);
@@ -312,9 +313,9 @@ test("a carried bots scenario is dropped when the preset has no bots box", () =>
   // Reset to preset on an already-broken doc recovers the same way.
   const reset = docFromPreset("04-conditional-update", params(doc as WorkspaceDoc).scenario);
   expect(params(reset as WorkspaceDoc).scenario.bots ?? null).toBeNull();
-  // A preset with a bots box keeps its bots scenario.
+  // A preset with a bots box keeps its bots scenario, unchanged.
   const kept = docFromPreset("10-lottery", botsScenario);
-  expect(params(kept as WorkspaceDoc).scenario.bots).not.toBeNull();
+  expect(params(kept as WorkspaceDoc).scenario.bots).toEqual(botsScenario.bots);
 });
 
 test("a saved design with an orphan bots scenario self-heals on load", async () => {
@@ -326,6 +327,16 @@ test("a saved design with an orphan bots scenario self-heals on load", async () 
   );
   expect(params(r.doc).scenario.bots ?? null).toBeNull();
   expect(r.doc.preset).toBe("04-conditional-update");
+  // A saved design that has a bots box keeps its bots scenario, unchanged.
+  const keptDoc = structuredClone(presetDoc("10-lottery"));
+  const keptBots = params(keptDoc).scenario.bots;
+  expect(keptBots).not.toBeNull();
+  expect(keptBots).not.toBeUndefined();
+  const kept = await loadFromFragment(
+    { kind: "design", id: "d1" },
+    deps({ getDesign: async () => design(keptDoc) }),
+  );
+  expect(params(kept.doc).scenario.bots).toEqual(keptBots);
 });
 
 test("carried faults with no target role in the preset are dropped, supported ones kept", () => {
