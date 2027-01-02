@@ -80,4 +80,39 @@ mod tests {
         assert_eq!(splitmix64(0), 0xe220a8397b1dcdaf);
         assert_eq!(splitmix64(42), 0xbdd732262feb6e95);
     }
+
+    #[test]
+    fn write_u64_is_stable_and_distinguishes_inputs() {
+        let hash_one = |v: u64| {
+            let mut h = TraceHasher::new();
+            h.write_u64(v);
+            h.finish()
+        };
+        let h0 = hash_one(0);
+        let h1 = hash_one(1);
+        let h_large = hash_one(u64::MAX);
+
+        assert_eq!(h0, fnv1a64(&0u64.to_le_bytes()));
+        assert_eq!(h_large, fnv1a64(&u64::MAX.to_le_bytes()));
+        assert_eq!(h0, hash_one(0));
+        assert_eq!(h_large, hash_one(u64::MAX));
+        assert_ne!(h0, h1);
+        assert_ne!(h0, h_large);
+        assert_ne!(h1, h_large);
+
+        let mut seq_a = TraceHasher::new();
+        seq_a.write_u64(0);
+        seq_a.write_u64(u64::MAX);
+
+        let mut seq_b = TraceHasher::new();
+        seq_b.write_u64(0);
+        seq_b.write_u64(u64::MAX);
+
+        let mut swapped = TraceHasher::new();
+        swapped.write_u64(u64::MAX);
+        swapped.write_u64(0);
+
+        assert_eq!(seq_a.finish(), seq_b.finish());
+        assert_ne!(seq_a.finish(), swapped.finish());
+    }
 }
