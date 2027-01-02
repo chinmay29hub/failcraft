@@ -12,6 +12,7 @@ import {
 import { EmbedSnippet } from "@/components/workspace/embed-snippet";
 import { useWorkspace, useWorkspaceStore } from "@/components/workspace/workspace-provider";
 import { download, encodeFile, exportName, toDesignFile } from "@/lib/workspace/files";
+import { copyShortcut } from "@/lib/workspace/platform";
 import { encodeShare, MAX_SHARE_URL, shareUrl } from "@/lib/workspace/share";
 
 type Link = { url: string; encoded: string } | "error" | null;
@@ -126,7 +127,7 @@ export function ShareDialog({
             </div>
             {copy === "failed" && (
               <p role="status" className="text-[13px] text-gray-900">
-                Press Ctrl+C to copy
+                Press {copyShortcut()} to copy
               </p>
             )}
             <div>{fileButton}</div>
