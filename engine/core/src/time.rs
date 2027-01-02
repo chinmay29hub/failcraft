@@ -26,4 +26,14 @@ mod tests {
     fn sim_time_saturates() {
         assert_eq!(SimTime(u64::MAX - 1).add_ns(10), SimTime(u64::MAX));
     }
+
+    #[test]
+    fn from_millis_saturates_at_and_above_u64_max() {
+        let max_exact_ms = u64::MAX / 1_000_000;
+        let just_below = SimTime::from_millis(max_exact_ms);
+        assert_eq!(just_below.as_ns(), max_exact_ms * 1_000_000);
+        assert!(just_below.as_ns() < u64::MAX);
+        assert_eq!(SimTime::from_millis(max_exact_ms + 1), SimTime(u64::MAX));
+        assert_eq!(SimTime::from_millis(u64::MAX), SimTime(u64::MAX));
+    }
 }
