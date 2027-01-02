@@ -50,6 +50,19 @@ async function play(fake = fakeClient()) {
   return fake;
 }
 
+test("the player shows a loading status until the controls are ready", async () => {
+  const { container } = render(<EmbedPlayer />);
+  const status = screen.getByRole("status");
+  expect(status).toBeVisible();
+  expect(status).toHaveTextContent("Loading player");
+  expect(container.querySelector('[aria-busy="true"]')).toBeInTheDocument();
+  expect(status.closest('[aria-busy="true"]')).toBeNull();
+
+  expect(await screen.findByRole("button", { name: "Run simulation" })).toBeVisible();
+  expect(screen.queryByText(/Loading player/)).not.toBeInTheDocument();
+  expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+});
+
 test("the player shows four key metrics", async () => {
   await play();
   for (const id of ["orders", "oversold", "stock_left", "p99"])

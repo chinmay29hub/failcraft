@@ -160,7 +160,10 @@ test("the embed shows a link to the workspace when JavaScript is off", async ({ 
   const ctx = await browser.newContext({ javaScriptEnabled: false });
   const page = await ctx.newPage();
   await page.goto("http://localhost:4173/embed/#preset=01-naive-rmw");
-  await expect(page.getByRole("link", { name: /Open in Failcraft/ })).toBeVisible();
+  await expect(page.getByText("Loading player…")).toBeHidden();
+  const link = page.getByRole("link", { name: /Open in Failcraft/ });
+  await expect(link).toBeVisible();
+  await expect(link).toBeInViewport();
   await ctx.close();
 });
 

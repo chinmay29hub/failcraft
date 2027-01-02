@@ -85,8 +85,7 @@ export function EmbedPlayer({
     };
   }, [client]);
 
-  if (!ready) return <div aria-busy="true" className="min-h-dvh bg-bg-100" />;
-  return (
+  const player = ready && (
     <WorkspaceProvider store={ready.store}>
       <Player
         href={ready.href}
@@ -95,6 +94,20 @@ export function EmbedPlayer({
         engineError={engineError}
       />
     </WorkspaceProvider>
+  );
+
+  return (
+    <div className="noscript:hidden">
+      {!ready && (
+        <p
+          role="status"
+          className="grid min-h-dvh place-items-center bg-bg-100 p-4 text-center text-sm text-gray-900"
+        >
+          Loading player…
+        </p>
+      )}
+      <div aria-busy={!ready}>{player}</div>
+    </div>
   );
 }
 
