@@ -158,3 +158,46 @@ test("a flow run is reported as an estimate", () => {
   render(withStore(<ReportTab sources={EMPTY} />, store));
   expect(screen.getByText(/^Estimated \(flow\) · engine/)).toBeInTheDocument();
 });
+
+test("the report verdict icon matches clean pass, warning, and unavailable states", () => {
+  const cases = [
+    {
+      name: "clean pass",
+      checks: [{ id: "oversold", status: "pass", value: 0, witnesses: [] }],
+      text: "All 1 checks passed.",
+      tone: "text-green",
+      icon: "lucide-circle-check",
+    },
+    {
+      name: "warning",
+      checks: [
+        { id: "oversold", status: "pass", value: 0, witnesses: [] },
+        { id: "undersold", status: "warn", value: 1, witnesses: [] },
+      ],
+      text: "No check failed; 1 of 2 warned.",
+      tone: "text-amber",
+      icon: "lucide-triangle-alert",
+    },
+    {
+      name: "unavailable",
+      checks: undefined,
+      text: "Checks are unavailable for this run.",
+      tone: "text-gray-900",
+      icon: "lucide-circle-minus",
+    },
+  ] as const;
+
+  for (const c of cases) {
+    const doc = presetDoc();
+    const store = createWorkspaceStore(doc);
+    const { summary, buckets } = fixtureRun(doc);
+    const sim_summary = c.checks ? { ...(summary.sim_summary as object), checks: c.checks } : {};
+    store.getState().loadRun(doc, { ...summary, sim_summary }, buckets, "r1");
+    const { unmount } = render(withStore(<ReportTab sources={EMPTY} />, store));
+    const heading = screen.getByRole("heading", { level: 2, name: "Summary" });
+    const verdict = within(heading.parentElement as HTMLElement).getByText(c.text);
+    expect(verdict, c.name).toHaveClass(c.tone);
+    expect(verdict.querySelector("svg"), c.name).toHaveClass(c.icon);
+    unmount();
+  }
+});
