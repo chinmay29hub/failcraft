@@ -1,5 +1,5 @@
-name: Feature or scenario idea
-description: A new box, failure mode, preset, check or improvement
+name: Feature request
+description: A new box, failure mode, preset, check, or workspace/CLI improvement (for real incidents, use Failure scenario)
 labels: [enhancement]
 body:
   - type: textarea

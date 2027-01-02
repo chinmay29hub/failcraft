@@ -1,5 +1,5 @@
 name: Failure scenario
-description: Propose a real incident to turn into a ready-made scenario
+description: Propose a real, publicly documented incident to turn into a story page (for new boxes or engine changes, use Feature request)
 labels: [enhancement, scenario]
 body:
   - type: input
@@ -27,7 +27,7 @@ body:
     id: reproduce
     attributes:
       label: How would Failcraft reproduce it?
-      description: Which existing preset or design comes closest, or what new box or check would be needed?
+      description: Which existing preset or design comes closest? For a new box, preset, or check, open a Feature request instead.
   - type: checkboxes
     id: help
     attributes:
