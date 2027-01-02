@@ -133,6 +133,12 @@ function Results() {
   );
 }
 
+/** Keep keyboard focus in the workspace after a dismissible banner or guide unmounts. */
+export function restoreFocusAfterDismiss(from: HTMLElement) {
+  const target = from.closest('[role="tabpanel"]')?.querySelector<HTMLElement>("h1[tabindex='-1']");
+  target?.focus({ preventScroll: true });
+}
+
 export function NoticeBanner({
   className = "",
   onRerun,
@@ -161,7 +167,14 @@ export function NoticeBanner({
           </Button>
         )
       ) : (
-        <Button variant="outline" size="sm" onClick={() => store.getState().setNotice(null)}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={(e) => {
+            restoreFocusAfterDismiss(e.currentTarget);
+            store.getState().setNotice(null);
+          }}
+        >
           Dismiss
         </Button>
       )}

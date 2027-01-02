@@ -126,7 +126,9 @@ export function TitleRow({
     <>
       <div className="flex flex-wrap items-start justify-between gap-6">
         <div className="min-w-0 flex-1 basis-[420px]">
-          <h1 className="text-[32px] leading-10 font-semibold tracking-[-1.28px]">{v.name}</h1>
+          <h1 tabIndex={-1} className="text-[32px] leading-10 font-semibold tracking-[-1.28px]">
+            {v.name}
+          </h1>
           <p className="mt-2 max-w-[720px] text-base leading-6 text-gray-900">
             {lede(v.scenario, v.preset)}
           </p>
