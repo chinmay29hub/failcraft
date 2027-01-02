@@ -2,6 +2,8 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The engine version in `Cargo.toml` names the versioned engine assets, and it changes whenever simulation results change.
 
+## [Unreleased]
+
 ## [0.2.0] - 2027-01-01
 
 Simulation results change in this release, so the engine version is now 0.2.0. Runs and share links saved on 0.1.0 still open on the 0.1.0 engine.
@@ -59,3 +61,8 @@ The first release. It is live as a website at <https://failcraft.vercel.app>, an
 - The canvas no longer collapses to zero height on desktop (it did for a short time after a layout change).
 - The CLI stops its relay and watcher goroutines, and waits for them, before tearing a stack down.
 - Several inspector bugs: a number field silently reverting, stale errors after an edit, and a Getting-started strip that lost its progress when you left the Workspace tab.
+
+
+[Unreleased]: https://github.com/chinmay29hub/failcraft/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/chinmay29hub/failcraft/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/chinmay29hub/failcraft/releases/tag/v0.1.0
