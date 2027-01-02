@@ -44,47 +44,32 @@ test("Copy link copies the URL and confirms", async () => {
   expect(await screen.findByRole("button", { name: "Copied" })).toBeVisible();
 });
 
-test("a failed copy asks for Ctrl+C on non-Mac platforms with the link selected", async () => {
-  const user = userEvent.setup();
-  vi.stubGlobal("navigator", {
-    ...navigator,
-    platform: "Win32",
-    clipboard: {
-      writeText: async () => {
-        throw new Error("denied");
+test.each([
+  ["Win32", "Press Ctrl+C to copy"],
+  ["MacIntel", "Press Command+C to copy"],
+])(
+  "a failed copy on %s shows %s with the link selected and in the embed snippet",
+  async (platform, hint) => {
+    const user = userEvent.setup();
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      platform,
+      clipboard: {
+        writeText: async () => {
+          throw new Error("denied");
+        },
       },
-    },
-  });
-  render(withStore(<ShareDialog open onOpenChange={vi.fn()} />));
-  const input = (await screen.findByLabelText("Share link")) as HTMLInputElement;
-  await user.click(screen.getByRole("button", { name: "Copy link" }));
-  expect(await screen.findByText("Press Ctrl+C to copy")).toBeVisible();
-  expect(input.selectionEnd).toBe(input.value.length);
-  expect(input.selectionStart).toBe(0);
-  await user.click(screen.getByRole("button", { name: "Copy embed code" }));
-  expect(await screen.findAllByText("Press Ctrl+C to copy")).toHaveLength(2);
-});
-
-test("a failed copy asks for Command+C on macOS in share dialog and embed snippet", async () => {
-  const user = userEvent.setup();
-  vi.stubGlobal("navigator", {
-    ...navigator,
-    platform: "MacIntel",
-    clipboard: {
-      writeText: async () => {
-        throw new Error("denied");
-      },
-    },
-  });
-  render(withStore(<ShareDialog open onOpenChange={vi.fn()} />));
-  const input = (await screen.findByLabelText("Share link")) as HTMLInputElement;
-  await user.click(screen.getByRole("button", { name: "Copy link" }));
-  expect(await screen.findByText("Press Command+C to copy")).toBeVisible();
-  expect(input.selectionEnd).toBe(input.value.length);
-  expect(input.selectionStart).toBe(0);
-  await user.click(screen.getByRole("button", { name: "Copy embed code" }));
-  expect(await screen.findAllByText("Press Command+C to copy")).toHaveLength(2);
-});
+    });
+    render(withStore(<ShareDialog open onOpenChange={vi.fn()} />));
+    const input = (await screen.findByLabelText("Share link")) as HTMLInputElement;
+    await user.click(screen.getByRole("button", { name: "Copy link" }));
+    expect(await screen.findByText(hint)).toBeVisible();
+    expect(input.selectionEnd).toBe(input.value.length);
+    expect(input.selectionStart).toBe(0);
+    await user.click(screen.getByRole("button", { name: "Copy embed code" }));
+    expect(await screen.findAllByText(hint)).toHaveLength(2);
+  },
+);
 
 test("a design too large for a link offers a design file", async () => {
   const user = userEvent.setup();
