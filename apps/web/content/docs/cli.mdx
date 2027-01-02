@@ -1,0 +1,138 @@
+---
+title: CLI reference
+description: Commands, flags, defaults, and examples for the failcraft command line tool.
+---
+
+The `failcraft` CLI runs real-mode designs locally, executes scenarios against them, calibrates models, and exports saved runs. Use `failcraft --version` to print the version and `failcraft <command> --help` for command-specific help.
+
+For installation and workflow background, see [Run locally](/docs/run-locally/).
+
+## `failcraft up`
+
+`failcraft up <sim>` validates a design and starts its local containers or kind cluster. Currently `<sim>` must be `flashsale`. By default it also serves the local web UI and opens a browser.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--design` | `"1"` | Preset number, preset ID, or path to a design file |
+| `--target` | `"docker"` | Where to run: `docker`, or `k8s` (local kind cluster) |
+| `--profile` | `"lean"` | Kubernetes cluster size: `lean` (1 node) or `full` (3 nodes; used with `--target k8s`) |
+| `--postgres` | `""` | Local Postgres DSN (loopback or private address; Docker only; uses schema `failcraft_flashsale`) |
+| `--mysql` | `""` | Local MySQL 8 DSN (loopback or private address, go-sql-driver DSN; Docker only; uses database `failcraft_flashsale`) |
+| `--opt-in` | none | Comma-separated list of non-OSI or heavy images to allow (Docker only) |
+| `--emulate-amd64` | `false` | Run amd64-only images under x86 emulation on arm64 (Docker only) |
+| `--observability` | `false` | Also start the Grafana LGTM stack (Docker only) |
+| `--no-ui` | `false` | Do not serve the web UI after the stack is up |
+| `--no-open` | `false` | Do not open a browser |
+| `--ui-port` | `0` | Port for the web UI on `127.0.0.1` (`0` picks a free port) |
+| `--dev-ui` | `""` | Serve the UI from a local dev server such as `http://127.0.0.1:3000` |
+| `--yes` | `false` | Confirm prompts non-interactively |
+
+```bash
+failcraft up flashsale --design 1 --yes
+```
+
+## `failcraft run`
+
+`failcraft run [sim]` executes a scenario against the stack that is up, records real metrics, and checks correctness invariants. `[sim]` defaults to `flashsale`.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--scenario` | `""` | Scenario name or path to a scenario file (default `alibaba-2012-mini`, or `snkrs-draw-mini` when the design has `bots`) |
+| `--seed` | `"2a"` | Seed as up to 16 lowercase hexadecimal digits |
+| `--duration-ms` | `10000` | How long buyers keep arriving, in milliseconds (minimum `1`) |
+| `--max-lag` | `50ms` | Fail the run with exit code `3` when the generator sends a request later than this |
+| `--profile` | `"auto"` | Prediction calibration profile: `auto`, `published`, a profile name or ID, or a `.json` path |
+| `--json` | `false` | Print the run file as JSON to stdout |
+| `--fail-on-check` | `false` | Exit `4` when a correctness check fails (otherwise exits `0`) |
+
+```bash
+failcraft run flashsale --scenario alibaba-2012-mini --fail-on-check
+```
+
+## `failcraft ui`
+
+`failcraft ui [sim]` serves the web UI for a stack that is already running. `[sim]` defaults to `flashsale`.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--no-open` | `false` | Do not open a browser |
+| `--ui-port` | `0` | Port for the web UI on `127.0.0.1` (`0` picks a free port) |
+| `--dev-ui` | `""` | Serve the UI from a local dev server such as `http://127.0.0.1:3000` |
+
+```bash
+failcraft ui --no-open --ui-port 4321
+```
+
+## `failcraft down`
+
+`failcraft down [sim]` stops the running Compose containers, or uninstalls the Helm release on a kind cluster while keeping the cluster. `[sim]` defaults to `flashsale`.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--purge` | `false` | Also delete data volumes, saved stack state, the kind cluster (for `--target k8s`), and any created own-instance schema or database |
+| `--yes` | `false` | Confirm prompts non-interactively |
+
+```bash
+failcraft down flashsale --purge --yes
+```
+
+## `failcraft list`
+
+`failcraft list` prints available simulations, design presets with real-mode compatibility, the current stack status, and up to the five most recent saved runs. It takes no arguments or command-specific flags.
+
+```bash
+failcraft list
+```
+
+## `failcraft export`
+
+`failcraft export [run-id|latest]` writes a saved `.failcraft-run.json.gz` file. When no argument is passed, it exports `latest`.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-o`, `--output` | `""` | Output file path (defaults to `./<id>.failcraft-run.json.gz`) |
+| `--force` | `false` | Overwrite the output file if it already exists |
+
+```bash
+failcraft export latest -o ./my-run.failcraft-run.json.gz --force
+```
+
+## `failcraft prune`
+
+`failcraft prune` removes container images that Failcraft pulled or built. It takes no arguments.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--yes` | `false` | Confirm image removal non-interactively |
+
+```bash
+failcraft prune --yes
+```
+
+## `failcraft doctor`
+
+`failcraft doctor [sim]` runs preflight checks to verify whether this machine can run a design for real. `[sim]` defaults to `flashsale`.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--design` | `"1"` | Preset number, preset ID, or path to a design file |
+| `--target` | `"docker"` | Where to run: `docker`, or `k8s` (local kind cluster) |
+| `--profile` | `"lean"` | Kubernetes cluster size: `lean` (1 node) or `full` (3 nodes; valid only with `--target k8s`) |
+
+```bash
+failcraft doctor flashsale --design 1
+```
+
+## `failcraft calibrate`
+
+`failcraft calibrate [sim]` benchmarks a running Docker or own-Postgres stack and saves a calibration profile. `[sim]` defaults to `flashsale`. It refuses MySQL and Kubernetes stacks.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--quick` | `false` | Run fewer benchmark samples (faster, but predictions can be less accurate) |
+| `--out` | `""` | Also write the calibration profile JSON to this file path |
+| `--name` | `""` | Name for the saved profile (cannot be `auto`, `published`, or end in `.json`) |
+
+```bash
+failcraft calibrate --name local-pg --out ./profile.json
+```
