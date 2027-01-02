@@ -1,4 +1,4 @@
 {
   "title": "Docs",
-  "pages": ["index", "concepts", "flow-engine", "run-locally", "cli", "real-catalogue"]
+  "pages": ["index", "concepts", "flow-engine", "share-embed", "run-locally", "cli", "real-catalogue"]
 }
