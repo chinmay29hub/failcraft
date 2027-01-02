@@ -1,6 +1,6 @@
 import type { Design } from "@failcraft/schema-ts";
 import { fmtDuration, fmtSeconds, type ReportModel } from "@failcraft/sim-flashsale-ui";
-import { CircleCheck, OctagonX, TriangleAlert } from "lucide-react";
+import { CircleCheck, CircleMinus, OctagonX, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { LineChart } from "@/components/charts/line-chart";
 import { Card } from "@/components/ui/card";
@@ -98,6 +98,13 @@ export function ReportView({
   reproduceUrl: string | null | undefined;
 }) {
   const xs = model.series[0]?.x ?? [];
+  const { icon: VerdictIcon, tone: verdictTone } = model.verdict.fail
+    ? { icon: OctagonX, tone: "text-red" }
+    : model.verdict.warn
+      ? { icon: TriangleAlert, tone: "text-amber" }
+      : model.verdict.pass
+        ? { icon: CircleCheck, tone: "text-green" }
+        : { icon: CircleMinus, tone: "text-gray-900" };
   return (
     <article>
       <h1 className="text-xl font-semibold tracking-[-0.4px] wrap-anywhere">
@@ -114,14 +121,8 @@ export function ReportView({
       )}
 
       <Section title="Summary">
-        <p
-          className={`flex items-center gap-2 text-base font-medium ${model.verdict.fail ? "text-red" : model.verdict.warn ? "text-amber" : "text-green"}`}
-        >
-          {model.verdict.fail ? (
-            <OctagonX aria-hidden="true" className="size-5 shrink-0" />
-          ) : (
-            <CircleCheck aria-hidden="true" className="size-5 shrink-0" />
-          )}
+        <p className={`flex items-center gap-2 text-base font-medium ${verdictTone}`}>
+          <VerdictIcon aria-hidden="true" className="size-5 shrink-0" />
           {model.verdict.text}
         </p>
         {model.checks.some((c) => c.status !== "PASS") && (
