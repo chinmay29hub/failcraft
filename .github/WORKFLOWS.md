@@ -26,4 +26,4 @@
 
 - Permissions are read-only (`contents: read`); checkouts do not persist credentials.
 - Keep the Rust version in step with `rust-toolchain.toml` and the Go version with `cli/go.mod`.
-- On pull requests `ci.yml` runs the fast `check` job (fmt, clippy, `pnpm lint`, `make scripts-test`) so contributors get feedback in minutes; the full `make ci` job runs on push to `main` and manual dispatch, because it takes ~36 min. Reproduce locally with `make ci` before opening a pull request.
+- On pull requests `ci.yml` runs the fast `check` job (fmt, clippy, `pnpm lint`, the content tests, `make scripts-test`) so contributors get feedback in minutes; the full `make ci` job runs on push to `main` and manual dispatch, because it takes ~36 min. Reproduce locally with `make ci` before opening a pull request.
