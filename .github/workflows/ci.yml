@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 jobs:
-  # Fast feedback on pull requests: formatting, lints and script tests.
+  # Fast feedback on pull requests: formatting, lints, content tests and script tests.
   # The full suite below runs on push to main and on manual dispatch,
   # because `make ci` takes ~36 min on one runner.
   check:
@@ -39,6 +39,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
+      - run: pnpm --filter @failcraft/web exec vitest run test/content-files.test.ts test/content-schema.test.ts
       - run: make scripts-test
 
   ci:
