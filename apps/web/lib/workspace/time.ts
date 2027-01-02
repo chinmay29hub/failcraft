@@ -1,11 +1,17 @@
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
-  ["day", 86_400_000],
-  ["hour", 3_600_000],
-  ["minute", 60_000],
+  ["year", 365 * DAY],
+  ["month", 30 * DAY],
+  ["week", 7 * DAY],
+  ["day", DAY],
+  ["hour", HOUR],
+  ["minute", MINUTE],
 ];
 const rtf = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
 
-/** "2 hours ago", "yesterday", "now". */
+/** "2 hours ago", "yesterday", "last week", "last year", "now". */
 export function relativeTime(then: number, now = Date.now()): string {
   const dt = then - now;
   for (const [unit, ms] of UNITS)
