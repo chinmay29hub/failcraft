@@ -2,6 +2,7 @@ import type { EngineClient, RunHandle } from "@failcraft/engine-client";
 import type { RunRequest, RunSummary, RunUpdate } from "@failcraft/schema-ts";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { EmbedPlayer } from "@/components/embed/embed-player";
 import { ENGINE_VERSION } from "@/lib/engine-version.generated";
@@ -51,10 +52,16 @@ async function play(fake = fakeClient()) {
 }
 
 test("the player shows a loading status until the controls are ready", async () => {
-  const { container } = render(<EmbedPlayer />);
+  const container = document.body.appendChild(document.createElement("div"));
+  container.innerHTML = renderToString(<EmbedPlayer />);
+  expect(screen.getByText("Loading player…")).toBeVisible();
   const status = screen.getByRole("status");
+  expect(status).toBeEmptyDOMElement();
+
+  render(<EmbedPlayer />, { container, hydrate: true });
+  expect(screen.getByRole("status")).toBe(status);
   expect(status).toBeVisible();
-  expect(status).toHaveTextContent("Loading player");
+  expect(screen.getByText("Loading player…")).toBe(status);
   expect(container.querySelector('[aria-busy="true"]')).toBeInTheDocument();
   expect(status.closest('[aria-busy="true"]')).toBeNull();
 

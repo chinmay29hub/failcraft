@@ -21,6 +21,7 @@ import { frontierNs, usePlaybackClock } from "@/lib/workspace/playback";
 import { createRunController } from "@/lib/workspace/run-controller";
 import { createWorkspaceStore, type WorkspaceState } from "@/lib/workspace/store";
 
+const LOADING = "Loading player…";
 const IDS: StatId[] = ["orders", "oversold", "stock_left", "p99"];
 
 type Ready = {
@@ -39,10 +40,12 @@ export function EmbedPlayer({
 }: {
   client?: (version?: string) => EngineClient;
 }) {
+  const [hydrated, setHydrated] = useState(false);
   const [ready, setReady] = useState<Ready | null>(null);
   const [engineError, setEngineError] = useState<string | null>(null);
 
   useEffect(() => {
+    setHydrated(true);
     let live = true;
     let cancel = () => {};
     const state = embedState(location.hash, location.search);
@@ -99,11 +102,10 @@ export function EmbedPlayer({
   return (
     <div className="noscript:hidden">
       {!ready && (
-        <p
-          role="status"
-          className="grid min-h-dvh place-items-center bg-bg-100 p-4 text-center text-sm text-gray-900"
-        >
-          Loading player…
+        <p className="flex min-h-dvh items-center justify-center bg-bg-100 p-4 text-center text-sm text-gray-900">
+          {/* Show the text before scripts load, then move it into the existing live region. */}
+          {!hydrated && LOADING}
+          <span role="status">{hydrated && LOADING}</span>
         </p>
       )}
       <div aria-busy={!ready}>{player}</div>
