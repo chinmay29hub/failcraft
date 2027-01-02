@@ -5,7 +5,11 @@ import { Circle, CircleCheck, OctagonX, Play, X } from "lucide-react";
 import { useEffect, useReducer, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { type GuideProgress, useWorkspaceTabs } from "@/components/workspace/workspace";
+import {
+  type GuideProgress,
+  restoreFocusAfterDismiss,
+  useWorkspaceTabs,
+} from "@/components/workspace/workspace";
 import { useWorkspace, useWorkspaceStore } from "@/components/workspace/workspace-provider";
 import { cn } from "@/lib/utils";
 import { frontierNs } from "@/lib/workspace/playback";
@@ -197,10 +201,11 @@ export function GuideStrip({ onRun }: { onRun(): void }) {
     compared: compareSeen && doneRuns.length >= 2,
   };
   if (hidden) return null;
-  const dismiss = () => {
+  const dismiss = (e: React.MouseEvent<HTMLButtonElement>) => {
     try {
       localStorage.setItem(KEY, "1");
     } catch {}
+    restoreFocusAfterDismiss(e.currentTarget);
     setHidden(true);
   };
   const steps = [

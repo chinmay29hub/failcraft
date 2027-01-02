@@ -193,7 +193,9 @@ export default function CalibrationTab() {
   return (
     <section className="mx-auto flex max-w-[960px] flex-col gap-4">
       <div className="space-y-2">
-        <h1 className="text-xl font-semibold tracking-[-0.4px]">Calibration</h1>
+        <h1 tabIndex={-1} className="text-xl font-semibold tracking-[-0.4px]">
+          Calibration
+        </h1>
         <p className="max-w-[720px] text-sm text-gray-900">
           Create a profile with <code>failcraft calibrate</code> on your local stack, then import it
           here. Applying a profile updates the design’s Postgres settings, which travel with the

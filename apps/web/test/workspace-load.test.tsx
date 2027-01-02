@@ -22,7 +22,29 @@ const go = (hash: string) => {
 };
 
 beforeEach(wipeStorage);
-afterEach(() => go(""));
+afterEach(() => {
+  localStorage.clear();
+  go("");
+});
+
+test("dismissing the guide or a notice with the keyboard moves focus to the workspace heading", async () => {
+  go("#preset=02-select-for-update&scenario=nope");
+  const user = userEvent.setup();
+  render(<Workspace controller={fakeCtl()} />);
+  const heading = await screen.findByRole("heading", { level: 1, name: "select-for-update" });
+
+  const dismissNotice = await screen.findByRole("button", { name: "Dismiss" });
+  dismissNotice.focus();
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(heading).toHaveFocus();
+
+  const dismissGuide = screen.getByRole("button", { name: "Dismiss getting started" });
+  dismissGuide.focus();
+  await user.keyboard("{Enter}");
+  expect(screen.queryByTestId("guide")).toBeNull();
+  expect(heading).toHaveFocus();
+});
 
 test("a preset link opens the preset, shows a dismissible notice and does not auto-run", async () => {
   go("#preset=02-select-for-update&scenario=nope");
