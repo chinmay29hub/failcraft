@@ -22,19 +22,21 @@ export function ChartFrame({
   tooltipAt?: { x: number; y: number };
 }) {
   return (
-    <figure className="m-0 grid gap-2">
+    <figure className="m-0 grid min-w-0 gap-2">
       <h3 className="text-sm font-medium text-gray-1000">{title}</h3>
-      <div className="relative">
-        {children}
-        {tooltip !== null && (
-          <div
-            role="tooltip"
-            className="pointer-events-none absolute -translate-x-1/2 -translate-y-full whitespace-nowrap rounded-md bg-bg-100 px-2 py-1 font-mono text-xs tabular-nums text-gray-1000 shadow-[var(--line)]"
-            style={{ left: `${tooltipAt?.x ?? 50}%`, top: `${tooltipAt?.y ?? 0}%` }}
-          >
-            {tooltip}
-          </div>
-        )}
+      <div className="overflow-x-auto sm:overflow-visible">
+        <div className="relative min-w-[640px] sm:min-w-0">
+          {children}
+          {tooltip !== null && (
+            <div
+              role="tooltip"
+              className="pointer-events-none absolute -translate-x-1/2 -translate-y-full whitespace-nowrap rounded-md bg-bg-100 px-2 py-1 font-mono text-xs tabular-nums text-gray-1000 shadow-[var(--line)]"
+              style={{ left: `${tooltipAt?.x ?? 50}%`, top: `${tooltipAt?.y ?? 0}%` }}
+            >
+              {tooltip}
+            </div>
+          )}
+        </div>
       </div>
       {caption && <figcaption className="text-xs text-gray-900">{caption}</figcaption>}
     </figure>
