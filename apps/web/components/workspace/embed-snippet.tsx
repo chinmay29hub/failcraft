@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { embedSnippet } from "@/lib/workspace/embed";
+import { copyShortcut } from "@/lib/workspace/platform";
 
 /** The share dialog's iframe code, for a post or README. Same copy pattern as the link. */
 export function EmbedSnippet({ encoded, name }: { encoded: string; name: string }) {
@@ -42,7 +43,7 @@ export function EmbedSnippet({ encoded, name }: { encoded: string; name: string 
       </div>
       {copy === "failed" && (
         <p role="status" className="text-[13px] text-gray-900">
-          Press Ctrl+C or Command+C to copy
+          Press {copyShortcut()} to copy
         </p>
       )}
       <p className="text-[13px] text-gray-900">

@@ -31,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { useWorkspace, useWorkspaceStore } from "@/components/workspace/workspace-provider";
 import { useMediaQuery } from "@/lib/use-media";
 import { params } from "@/lib/workspace/load";
+import { isMac } from "@/lib/workspace/platform";
 import { AddBoxMenu } from "./add-box-menu";
 import {
   type BoxNodeData,
@@ -67,8 +68,6 @@ const FALLBACK_HANDLES = [
   { id: "r", type: "source", position: Position.Right, x: NODE_W, y: NODE_H / 2 },
   { id: "b", type: "source", position: Position.Bottom, x: NODE_W / 2, y: NODE_H },
 ] as const;
-
-const isMac = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
 // Fit to the graph, but not smaller than 60%: tiny boxes are unreadable.
 const FIT = { minZoom: 0.6, maxZoom: 1, padding: 0.08 };
