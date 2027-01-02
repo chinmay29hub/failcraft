@@ -1,0 +1,35 @@
+---
+title: Share & embed
+description: Share a Failcraft design as a link or embed a live player in another page.
+---
+
+## Share a link
+
+Click **Share** in the workspace header to build a shareable URL. The design travels in the URL fragment, the part after `#`. No server stores it. Copy the entire link, including the fragment.
+
+You can also deep-link any built-in preset directly:
+
+```text
+/sim/flashsale/#preset=04-conditional-update
+```
+
+Opening a shared link or preset link loads the design into the workspace without running it. Press **Run** (or `Ctrl/Cmd + Enter`) to simulate.
+
+## Embed in another page
+
+The `/embed/` route renders a minimal player meant for iframes and is the only route allowed to be framed. It reads `?preset=` and `?scenario=`, or a design from the URL fragment, touches no browser storage, and includes an **Open in Failcraft** link so readers can open and modify the design.
+
+Copy and adjust this snippet to embed a preset:
+
+```html
+<iframe
+  src="https://failcraft.vercel.app/embed/?preset=01-naive-rmw"
+  title="Failcraft: naive checkout oversells"
+  width="960"
+  height="300"
+  style="border:0"
+  loading="lazy"
+></iframe>
+```
+
+Replace `01-naive-rmw` with any preset id from the [scenario library](/scenarios/#presets).
