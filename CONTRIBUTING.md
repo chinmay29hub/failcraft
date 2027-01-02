@@ -36,15 +36,18 @@ You do not need the full toolchain for every change:
 
 | Command               | Does                                                                                                                                                                                                                           |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `make setup`          | Adds the wasm targets, installs `wasm-bindgen-cli` at the `Cargo.lock` version and golangci-lint, runs `pnpm install`, installs Playwright browsers                                                                            |
-| `make test`           | Rust tests, builds the wasm engine and worker, then JS tests                                                                                                                                                                   |
+| `make dev` | Runs `make setup` and `make engine-assets`, then starts the web app |
+ | `make setup`          | Adds the wasm targets, installs `wasm-bindgen-cli` at the `Cargo.lock` version and golangci-lint, runs `pnpm install`, installs Playwright browsers                                                                            |
+| `make engine-assets` | Builds the wasm engine (`make wasm`) and the engine worker |
+ | `make test`           | Rust tests, builds the wasm engine and worker, then JS tests                                                                                                                                                                   |
 | `make e2e`            | Builds the static site and runs Playwright on Chromium, Firefox and WebKit                                                                                                                                                     |
 | `make lighthouse`     | Audits the current static export with desktop Lighthouse and writes JSON reports to `tmp/lighthouse/`                                                                                                                          |
 | `make visual`         | Builds the site and compares the workspace screenshot with the committed baseline (Chromium only; baselines are per platform, so it is not part of `make ci`)                                                                  |
 | `make visual-update`  | Same, but rewrites the baseline in `apps/web/e2e/visual.spec.ts-snapshots/`. Review the new PNG before committing                                                                                                              |
 | `make goldens`        | Regenerates every golden file (`UPDATE_GOLDENS=1`). Review the diff: a changed golden means changed engine behaviour (see below)                                                                                               |
 | `make schema`         | Regenerates JSON Schemas and TypeScript types from the Rust types                                                                                                                                                              |
-| `make perf`           | Flash-sale performance smoke (release build, `#[ignore]`d test): the default scenario must run in under 1 s. Not part of `make ci`                                                                                             |
+| `make schema-check` | Checks the generated JSON Schemas and TypeScript types are up to date |
+ | `make perf`           | Flash-sale performance smoke (release build, `#[ignore]`d test): the default scenario must run in under 1 s. Not part of `make ci`                                                                                             |
 | `make cli-assets`     | Builds what the CLI embeds: the WASI engine, the flash-sale presets and scenarios, and the static site                                                                                                                         |
 | `make services-image` | Builds the `failcraft-services:dev` image (checkout and fakepay) that real mode runs                                                                                                                                           |
 | `make cli`            | Builds `cli-assets`, then `bin/failcraft`. Calls pnpm, so run it with Node 26 on `PATH`                                                                                                                                        |
@@ -57,7 +60,7 @@ You do not need the full toolchain for every change:
 | `make k8s-it`         | Owner only: runs the live Kubernetes suite on a real kind cluster (see Kubernetes target). Refuses when run by automation; not part of `make ci`                                                                               |
 | `make xval`           | Flow vs exact engine cross-validation (also in `make ci`)                                                                                                                                                                      |
 | `make scripts-test`   | `node --test scripts/*.test.mjs`                                                                                                                                                                                               |
-| `make ci`             | Everything CI runs: fmt, clippy, schema-check, tests, typechecks, lint, e2e, go-lint, go-test                                                                                                                                  |
+| `make ci`             | Everything CI runs: fmt, clippy, schema-check, tests, typechecks, lint, e2e, go-lint, go-test, scripts-test                                                                                                                                  |
 
 Run `make ci` before opening a pull request. `make e2e` checks the initial JavaScript for every exported public page against a 320 KiB gzip budget. The browser engine has a separate 1.5 MiB gzip budget.
 
