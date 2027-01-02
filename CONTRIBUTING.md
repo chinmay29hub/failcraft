@@ -11,15 +11,15 @@ By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md). Re
 - **Improve the docs.** The docs live in `apps/web/content/docs/` and the box pages cite their sources from `research/`.
 - **Fix something.** Open an issue first for anything larger than a small fix, so we agree on the approach before you spend the time.
 
-A pull request should pass `make ci`, include a test for new behaviour, and follow the [commit message](#commit-messages) rules. The pull request template lists the rest.
+A pull request should pass the checks for its [setup tier](#setup-tiers) below (`make ci` only where the tier requires it), include a test for new behaviour, and follow the [commit message](#commit-messages) rules. The pull request template lists the rest.
 
 ## Setup tiers
 
 You do not need the full toolchain for every change:
 
 - **Docs and stories only** (this file, `apps/web/content/docs/`, `sims/flashsale/content/stories/`): Node 22.12 or newer and pnpm 11.22.0, then `pnpm install`. Run `pnpm lint` before opening a pull request.
-- **Web UI or engine**: add Rust and Go 1.26 (below; `make setup` installs golangci-lint with Go) and run `make setup`, then `make test`.
-- **CLI, real mode or Kubernetes**: add Docker (below).
+- **Web UI or engine**: add Rust and Go 1.26 (below; `make setup` installs golangci-lint with Go) and run `make setup`, then `make test`, `pnpm lint`, `cargo fmt --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings`.
+- **CLI, real mode or Kubernetes**: add Docker (below), then run `make ci`.
 
 ## Prerequisites
 
@@ -59,7 +59,7 @@ You do not need the full toolchain for every change:
 | `make scripts-test`   | `node --test scripts/*.test.mjs`                                                                                                                                                                                               |
 | `make ci`             | Everything CI runs: fmt, clippy, schema-check, tests, typechecks, lint, e2e, go-lint, go-test                                                                                                                                  |
 
-Run `make ci` before opening a pull request. `make e2e` checks the initial JavaScript for every exported public page against a 320 KiB gzip budget. The browser engine has a separate 1.5 MiB gzip budget.
+Before opening a pull request, run the checks for your setup tier above; run `make ci` only for the CLI, real mode or Kubernetes tier. `make e2e` checks the initial JavaScript for every exported public page against a 320 KiB gzip budget. The browser engine has a separate 1.5 MiB gzip budget.
 
 The production deployment uses `@vercel/analytics` under the MIT license. Local and preview builds omit the analytics client.
 

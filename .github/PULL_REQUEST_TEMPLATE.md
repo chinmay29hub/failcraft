@@ -7,7 +7,7 @@
 Check the row matching your setup tier in `CONTRIBUTING.md`:
 
 - [ ] Docs and stories only: `pnpm lint` passes
-- [ ] Web UI or engine: `make test` passes
+- [ ] Web UI or engine: `make test`, `pnpm lint`, `cargo fmt --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` pass
 - [ ] CLI, real mode or Kubernetes: `make ci` passes locally
 - [ ] New behaviour has a test (unit, golden or Playwright)
 - [ ] UI changes: I looked at the page in a browser, on desktop and on a 375px-wide screen
