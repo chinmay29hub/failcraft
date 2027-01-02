@@ -1,1 +1,4 @@
-{ "title": "Docs", "pages": ["index", "concepts", "flow-engine", "run-locally", "real-catalogue"] }
+{
+  "title": "Docs",
+  "pages": ["index", "concepts", "flow-engine", "share-embed", "run-locally", "real-catalogue"]
+}
