@@ -105,3 +105,27 @@ test("Heatmap colours cells by sequential step and prints values", () => {
   fireEvent.pointerEnter(document.querySelectorAll("[data-cell]")[1]);
   expect(screen.getByRole("tooltip")).toHaveTextContent("r1 · b · 35");
 });
+
+test("ChartFrame keeps SVG readable via horizontal scroll on narrow screens", () => {
+  render(
+    <LineChart
+      title="Latency over time"
+      xLabel="Time"
+      yLabel="ms"
+      points={[
+        { x: 0, y: 10 },
+        { x: 1, y: 20 },
+      ]}
+      formatX={String}
+      formatY={String}
+    />,
+  );
+  const svg = screen.getByRole("img", { name: "Latency over time" });
+  const inner = svg.parentElement;
+  const scroller = inner?.parentElement;
+  const figure = scroller?.parentElement;
+  expect(svg).toHaveAttribute("viewBox", "0 0 640 260");
+  expect(inner).toHaveClass("min-w-[640px]", "sm:min-w-0");
+  expect(scroller).toHaveClass("overflow-x-auto", "sm:overflow-visible");
+  expect(figure).toHaveClass("min-w-0");
+});
