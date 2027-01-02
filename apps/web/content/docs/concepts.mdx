@@ -54,10 +54,16 @@ A design preset is a ready-made starting design, ordered from worst to best. Eac
 | --- | --- | --- |
 | `Ctrl/Cmd + Enter` | Run the simulation | Anywhere in the workspace |
 | `Ctrl/Cmd + K` | Open the Add smart box menu | **Workspace** tab at widths of 768 px or more when no other dialog is open |
-| `Ctrl/Cmd + Z` | Undo the last design edit | **Workspace** tab when no simulation is running and focus is outside text fields, selects, or editable content |
+| `Ctrl/Cmd + Z` | Undo the last workspace edit | **Workspace** tab when no simulation is running and focus is outside text fields, selects, or editable content |
 | `Ctrl/Cmd + Shift + Z` or `Ctrl/Cmd + Y` | Redo the last undone edit | **Workspace** tab when no simulation is running and focus is outside text fields, selects, or editable content |
-| `Backspace` or `Delete` | Remove selected boxes or links | **Workspace** tab canvas at widths of 768 px or more |
+| `Backspace` or `Delete` | Remove selected boxes or links | **Workspace** tab at widths of 768 px or more (works without canvas focus; ignores text inputs, selects, textareas, and editable content) |
 | `Shift`, `Ctrl` or `Cmd` + click | Select multiple boxes on the canvas | **Workspace** tab canvas |
+| `Enter` or `Space` | Select the focused box or link | **Workspace** tab canvas |
+| `Escape` | Deselect the selected box or link | **Workspace** tab canvas |
+| Arrow keys (`Shift` for larger steps) | Move a selected box | **Workspace** tab canvas at widths of 768 px or more |
+| `Space` | Toggle playback | Focused playback position slider |
+| Arrow keys | Seek one bucket | Focused playback position slider |
+| `Page Up` or `Page Down` | Seek ten buckets | Focused playback position slider |
 | `Enter` | Apply the edited seed | Inside the header seed input |
 
 Undo and redo shortcuts ignore presses that also hold `Alt`, and browser undo handles typing inside text fields.
