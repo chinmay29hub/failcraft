@@ -4,7 +4,11 @@
 
 ## How I checked it
 
-- [ ] `make ci` passes locally
+Check the row matching your setup tier in `CONTRIBUTING.md`:
+
+- [ ] Docs and stories only: `pnpm lint` passes
+- [ ] Web UI or engine: `make test` passes
+- [ ] CLI, real mode or Kubernetes: `make ci` passes locally
 - [ ] New behaviour has a test (unit, golden or Playwright)
 - [ ] UI changes: I looked at the page in a browser, on desktop and on a 375px-wide screen
 
